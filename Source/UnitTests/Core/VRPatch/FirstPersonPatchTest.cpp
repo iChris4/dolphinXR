@@ -8,9 +8,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
+#include <initializer_list>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -1341,4 +1344,284 @@ TEST(ShadowWideCullingPatch, RefusesOtherCode)
   for (const LogLine& line : cull.script.TakeLog())
     warned |= line.level == 1 && line.text.find("not installed") != std::string::npos;
   EXPECT_TRUE(warned);
+}
+
+// ---- Sonic Adventure DX: wide culling (Data/Sys/VRPatches/GXS/wide-culling.lua) ----
+
+namespace
+{
+constexpr u32 DX_TRANSFORM = 0x8004B530;
+constexpr u32 DX_TRANSFORM_ORIGINAL = 0x3CA0800C;  // lis r5, 0x800C
+constexpr u32 DX_SCRATCH = 0x80002E70;
+constexpr u32 DX_SCRATCH_SIZE = 0x180;
+constexpr u32 DX_MODE = DX_SCRATCH;
+constexpr u32 DX_MATRIX = DX_SCRATCH + 0x10;
+constexpr u32 DX_EYE = DX_SCRATCH + 0x34;
+constexpr u32 DX_SCREEN = 0x800A756C;
+constexpr u32 DX_DEPTH = 0x80661580;
+constexpr float DX_SX = 457.0593f, DX_SY = -319.9415f, DX_OX = 320.0f, DX_OY = 240.0f;
+// Address, the game's word, the former no-culling codes' word.
+constexpr std::array<std::array<u32, 3>, 8> DX_FORMER = {{{0x804DB170, 0x9421FFD0, 0x38600001},
+                                                          {0x804DB174, 0x7C0802A6, 0x4E800020},
+                                                          {0x804DB2C0, 0x9421FFD0, 0x38600001},
+                                                          {0x804DB2C4, 0x7C0802A6, 0x4E800020},
+                                                          {0x804D883C, 0x4182013C, 0x4800013C},
+                                                          {0x804CE80C, 0x41820140, 0x48000140},
+                                                          {0x804DB594, 0xD0241580, 0x60000000},
+                                                          {0x804DB598, 0xD0031584, 0x60000000}}};
+// The draw-distance list: the game's words and the patch's.
+constexpr std::array<std::array<u32, 3>, 2> DX_LIST = {
+    {{0x8034B654, 0xEFE30032, 0xFFE01890}, {0x8034B660, 0xD0210010, 0xD0410010}}};
+
+// Sonic Adventure DX's code around the culling tests, as a savestate made with the former
+// no-culling codes left it, and the PSVR2's eyes.
+struct SonicAdventureCulling
+{
+  SonicAdventureCulling()
+  {
+    constexpr std::array<std::array<u32, 2>, 12> code = {{{0x8004B534, 0xE0C30000},
+                                                          {0x8004B58C, 0x4E800020},
+                                                          {0x804DB1AC, 0x4BB70385},
+                                                          {0x804DB1B4, 0x3C608066},
+                                                          {0x804DB1B8, 0xC0031584},
+                                                          {0x804D8874, 0x4BB72CBD},
+                                                          {0x804D8880, 0xC0031584},
+                                                          {0x804DB57C, 0x38A37554},
+                                                          {0x8034B634, 0xC0670000},
+                                                          {0x8034B664, 0x4BCFFE39},
+                                                          {0x804DB1F4, 0x3883CC0C},
+                                                          {0x8052CC0C, 0xBF800000}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    memory.Write32(DX_TRANSFORM, DX_TRANSFORM_ORIGINAL);
+    for (const auto& word : DX_FORMER)
+      memory.Write32(word[0], word[2]);
+    for (const auto& word : DX_LIST)
+      memory.Write32(word[0], word[1]);
+    WriteF32s(0x800A7554, {3000.0f, 1.0f});
+    WriteF32s(DX_DEPTH,
+              {std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()});
+    WriteF32s(DX_SCREEN, {0, 0, 639, 479, DX_SX, DX_SY, DX_OX, DX_OY});
+    constexpr float RAD = 0.01745329252f;
+    input.eyes[0] = {true, {-61.5f * RAD, 43.4f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, 0, 0, 1}};
+    input.eyes[1] = {true, {-43.4f * RAD, 61.5f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, 0, 0, 1}};
+    input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    input.view_units_per_meter = 25.0f;
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "GXSE8P";
+    env.field = 1;
+    env.units_per_meter = 25;
+    env.scratch_base = DX_SCRATCH;
+    env.scratch_size = DX_SCRATCH_SIZE;
+  }
+
+  void WriteF32s(u32 address, std::initializer_list<float> values)
+  {
+    for (const float value : values)
+    {
+      memory.Write32(address, std::bit_cast<u32>(value));
+      address += 4;
+    }
+  }
+
+  float F32(u32 address) const { return std::bit_cast<float>(memory.Read32(address).value_or(0)); }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/GXS/wide-culling.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  void Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+  }
+
+  void SetSetting(const std::string& name, double value)
+  {
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting(name), value));
+  }
+
+  u32 Mode() const { return memory.Read32(DX_MODE).value_or(99); }
+
+  // The screen bounds the tests compare with: left, top, right, bottom.
+  std::array<float, 4> Screen() const
+  {
+    return {F32(DX_SCREEN), F32(DX_SCREEN + 4), F32(DX_SCREEN + 8), F32(DX_SCREEN + 12)};
+  }
+
+  // The bounds that keep the directions with these tangents (left, right, down, up).
+  static std::array<float, 4> ScreenFor(float left, float right, float down, float up)
+  {
+    // x = centre + factor * scale * x / z with factor -1: a tangent t = x / -z is centre + scale t.
+    const float x1 = DX_OX + DX_SX * left, x2 = DX_OX + DX_SX * right;
+    const float y1 = DX_OY + DX_SY * down, y2 = DX_OY + DX_SY * up;
+    return {std::min(x1, x2), std::min(y1, y2), std::max(x1, x2), std::max(y1, y2)};
+  }
+
+  bool Warned(const std::string& text)
+  {
+    bool warned = false;
+    for (const LogLine& line : script.TakeLog())
+      warned |= line.level == 1 && line.text.find(text) != std::string::npos;
+    return warned;
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"wide-culling"};
+};
+
+float TanDeg(float degrees)
+{
+  return std::tan(degrees * DEG);
+}
+
+void ExpectBounds(const std::array<float, 4>& actual, const std::array<float, 4>& expected)
+{
+  for (size_t i = 0; i < 4; ++i)
+  {
+    SCOPED_TRACE(i);
+    EXPECT_NEAR(actual[i], expected[i], 0.05f);
+  }
+}
+}  // namespace
+
+// The transform jumps to the patch's routine, the draw-distance list is centred at the camera,
+// and the former codes' words are the game's again; stopping restores the game's code.
+TEST(SonicAdventureWideCullingPatch, HooksTheTransformAndRestores)
+{
+  SonicAdventureCulling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"GXSE8P"}));
+  const u32 word = cull.memory.Read32(DX_TRANSFORM).value_or(0);
+  EXPECT_EQ(word & 0xFC000003, 0x48000000u);
+  const u32 routine = DX_TRANSFORM + ((word & 0x03FFFFFC) | 0xFC000000);
+  EXPECT_GE(routine, DX_SCRATCH);
+  EXPECT_LT(routine, DX_SCRATCH + DX_SCRATCH_SIZE);
+  for (const auto& w : DX_FORMER)
+    EXPECT_EQ(cull.memory.Read32(w[0]).value_or(0), w[1]) << std::hex << w[0];
+  for (const auto& w : DX_LIST)
+    EXPECT_EQ(cull.memory.Read32(w[0]).value_or(0), w[2]) << std::hex << w[0];
+  EXPECT_EQ(cull.F32(DX_DEPTH), -1.0f);
+  EXPECT_EQ(cull.F32(DX_DEPTH + 4), -3000.0f);
+
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
+  EXPECT_EQ(cull.memory.Read32(DX_TRANSFORM).value_or(0), DX_TRANSFORM_ORIGINAL);
+  for (const auto& w : DX_LIST)
+    EXPECT_EQ(cull.memory.Read32(w[0]).value_or(0), w[1]) << std::hex << w[0];
+  ExpectBounds(cull.Screen(), {0, 0, 639, 479});
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+// The test's frame is the head's (between the eyes), its apex half a meter behind the eyes, and the
+// screen edges keep what both eyes show plus the extra angle; canted eyes widen the outer sides.
+TEST(SonicAdventureWideCullingPatch, CullsForBothEyes)
+{
+  SonicAdventureCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // The head turned 90 degrees to the right, 0.2 m right and 0.4 m behind the camera.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.2f, 0.0f, 0.4f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  // The rows: the head's right (+Z of the camera), up and back (-X: it looks along +X).
+  const Mat33 rows = {0, 0, 1, 0, 1, 0, -1, 0, 0};
+  for (u32 i = 0; i < 9; ++i)
+    EXPECT_NEAR(cull.F32(DX_MATRIX + i * 4), rows[i], 1e-5f) << i;
+  ExpectNear(std::array<float, 3>{cull.F32(DX_EYE), cull.F32(DX_EYE + 4), cull.F32(DX_EYE + 8)},
+             {0.2f * 25 - 0.5f * 25, 0.0f, 0.4f * 25});
+  // 61.5 degrees out and 53 up and down on each eye, plus 10.
+  ExpectBounds(cull.Screen(), SonicAdventureCulling::ScreenFor(-TanDeg(71.5f), TanDeg(71.5f),
+                                                               -TanDeg(63), TanDeg(63)));
+
+  // The right eye turned 20 degrees right of the left (each 10 degrees outward): the frame is
+  // between them (10 degrees right of the view pose, the left eye's), the sides open 10 more.
+  const float s10 = std::sin(10 * DEG), c10 = std::cos(10 * DEG);
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+  cull.input.eyes[1].orientation = {0.0f, -s10, 0.0f, c10};
+  cull.Frame();
+  EXPECT_NEAR(cull.F32(DX_MATRIX), c10, 1e-4f);
+  EXPECT_NEAR(cull.F32(DX_MATRIX + 8), s10, 1e-4f);
+  const std::array<float, 4> screen = cull.Screen();
+  EXPECT_NEAR(screen[0], DX_OX - DX_SX * TanDeg(81.5f), 0.5f);
+  EXPECT_NEAR(screen[2], DX_OX + DX_SX * TanDeg(81.5f), 0.5f);
+
+  // Not following the head: the game camera, the widest side on every side.
+  cull.input.eyes[1].orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  for (u32 i = 0; i < 9; ++i)
+    EXPECT_NEAR(cull.F32(DX_MATRIX + i * 4), (i % 4 == 0) ? 1.0f : 0.0f, 1e-6f) << i;
+  EXPECT_NEAR(cull.F32(DX_EYE + 8), 12.5f, 1e-4f);
+  ExpectBounds(cull.Screen(), SonicAdventureCulling::ScreenFor(-TanDeg(71.5f), TanDeg(71.5f),
+                                                               -TanDeg(71.5f), TanDeg(71.5f)));
+}
+
+TEST(SonicAdventureWideCullingPatch, Fallbacks)
+{
+  SonicAdventureCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // No culling: every test keeps its draw.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+  ExpectBounds(cull.Screen(), {0, 0, 639, 479});
+  cull.SetSetting("mode", 0);
+
+  // Before the headset reports its views: 65 degrees on each side.
+  cull.input.eyes = {};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  ExpectBounds(cull.Screen(),
+               SonicAdventureCulling::ScreenFor(-TanDeg(65), TanDeg(65), -TanDeg(65), TanDeg(65)));
+
+  // A headset that shows more than the test can keep on a side: no culling.
+  cull.input.eyes[0] = {true, {-88 * DEG, 40 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.input.eyes[1] = {true, {-40 * DEG, 88 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+
+  // No head pose: the game's own culling.
+  cull.input.eyes[0].fov = {-60 * DEG, 40 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.eyes[1].fov = {-40 * DEG, 60 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+  ExpectBounds(cull.Screen(), {0, 0, 639, 479});
+}
+
+TEST(SonicAdventureWideCullingPatch, RefusesOtherCode)
+{
+  SonicAdventureCulling cull;
+  cull.memory.Write32(0x804DB1B8, 0x60000000);
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(DX_TRANSFORM).value_or(0), DX_TRANSFORM_ORIGINAL);
+  EXPECT_TRUE(cull.Warned("not installed"));
+}
+
+// A former no-culling code still on writes its words again: the patch puts the game's back and
+// says to turn the code off.
+TEST(SonicAdventureWideCullingPatch, WarnsAboutAFormerCodeStillOn)
+{
+  SonicAdventureCulling cull;
+  ASSERT_TRUE(cull.Load());
+  cull.script.TakeLog();
+  for (int check = 0; check < 2; ++check)
+  {
+    cull.memory.Write32(DX_FORMER[0][0], DX_FORMER[0][2]);
+    cull.env.field = 60 * (check + 1);
+    cull.Frame();
+    EXPECT_EQ(cull.memory.Read32(DX_FORMER[0][0]).value_or(0), DX_FORMER[0][1]);
+  }
+  EXPECT_TRUE(cull.Warned("turn them off"));
 }
