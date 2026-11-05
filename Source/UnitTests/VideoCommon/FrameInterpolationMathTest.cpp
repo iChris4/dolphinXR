@@ -9,6 +9,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "VideoCommon/VR/FrameInterpolationMath.h"
@@ -167,6 +169,92 @@ TEST(FrameInterpolationMath, AnimationWrapsAreCuts)
   // A jump sideways, or with a turn, is not a wrap.
   EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(0, 1, {0, 19, -100})));
   EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(30, 1, {-19, 0, -100})));
+}
+
+TEST(FrameInterpolationMath, AffineInverse)
+{
+  const Affine m = Make(25, 1.7f, {3, -4, 9}, 0.3f);
+  const std::optional<Affine> inverse = InvertAffine(m);
+  ASSERT_TRUE(inverse);
+  ExpectNear(MultiplyAffine(*inverse, m), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  ExpectNear(MultiplyAffine(m, *inverse), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  EXPECT_FALSE(InvertAffine({1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}));
+}
+
+namespace
+{
+// A camera's view (world -> view) looking with a yaw from a position.
+Affine View(float yaw_deg, std::array<float, 3> position)
+{
+  const Affine camera = MakeRotY(yaw_deg, position);
+  return *InvertAffine(camera);
+}
+
+// Static scenery: objects at their places in the world, some scaled and turned.
+std::vector<Affine> Scenery(size_t count)
+{
+  std::vector<Affine> world;
+  for (size_t i = 0; i < count; ++i)
+  {
+    const float f = static_cast<float>(i);
+    world.push_back(
+        MultiplyAffine(MakeRotY(f * 37.0f, {f * 13.0f - 60, f * 2.0f, -40.0f - f * 9.0f}),
+                       Make(f * 11.0f, 0.5f + f * 0.1f, {0, 0, 0})));
+  }
+  return world;
+}
+}  // namespace
+
+// The scenery agrees on the camera's motion; moving objects do not count against it.
+TEST(FrameInterpolationMath, CameraMotionFromStaticScenery)
+{
+  const Affine view0 = View(10, {0, 2, 0});
+  const Affine view1 = View(16, {3, 2, -5});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  for (const Affine& w : Scenery(20))
+    pairs.emplace_back(MultiplyAffine(view0, w), MultiplyAffine(view1, w));
+  // Five objects that moved in the world.
+  for (int i = 0; i < 5; ++i)
+  {
+    const Affine w0 = MakeRotY(i * 20.0f, {i * 5.0f, 0, -30});
+    const Affine w1 = MakeRotY(i * 20.0f + 15, {i * 5.0f + 4, 0, -33});
+    pairs.emplace_back(MultiplyAffine(view0, w0), MultiplyAffine(view1, w1));
+  }
+  const std::optional<CameraMotion> estimate = EstimateCameraMotion(pairs, 0.05f);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->inliers, 20u);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-3f);
+
+  // Too few static draws, or no agreement: no motion.
+  std::vector<std::pair<Affine, Affine>> few(pairs.begin(), pairs.begin() + 5);
+  EXPECT_FALSE(EstimateCameraMotion(few, 0.05f));
+  std::vector<std::pair<Affine, Affine>> moving;
+  for (int i = 0; i < 20; ++i)
+  {
+    moving.emplace_back(MakeRotY(i * 7.0f, {i * 1.0f, 0, -20}),
+                        MakeRotY(i * 13.0f, {i * 3.0f, i * 0.5f, -25}));
+  }
+  EXPECT_FALSE(EstimateCameraMotion(moving, 0.05f));
+}
+
+// Between the frames every static object is seen from one camera turning by slerp and moving on a
+// straight line: pieces of a building stay together, whatever their distance.
+TEST(FrameInterpolationMath, CameraBlendMovesTheWholeScene)
+{
+  const float yaw0 = 10, yaw1 = 40;
+  const std::array<float, 3> c0 = {0, 2, 0}, c1 = {6, 2, -10};
+  const Affine view0 = View(yaw0, c0);
+  const Affine view1 = View(yaw1, c1);
+  CameraBlend blend;
+  ASSERT_TRUE(blend.Prepare(MultiplyAffine(view1, *InvertAffine(view0))));
+  ExpectNear(blend.Evaluate(1.0f), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  ExpectNear(blend.Evaluate(0.0f), MultiplyAffine(view0, *InvertAffine(view1)), 1e-3f);
+
+  // Halfway: the camera at 25 degrees, halfway between its positions.
+  const Affine view_half = View(25, {3, 2, -5});
+  const Affine k = blend.Evaluate(0.5f);
+  for (const Affine& w : Scenery(6))
+    ExpectNear(MultiplyAffine(k, MultiplyAffine(view1, w)), MultiplyAffine(view_half, w), 1e-3f);
 }
 
 TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)

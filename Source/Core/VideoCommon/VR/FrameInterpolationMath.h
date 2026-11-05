@@ -4,7 +4,9 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -66,6 +68,44 @@ Affine ExtrapolateAffine(const Affine& previous, const Affine& current);
 bool IsAnimationWrap(const Affine& previous, const Affine& predicted, const Affine& current);
 // Sum of the squared differences of the 12 coefficients; infinity when one is not finite.
 double AffineDistanceSquared(const Affine& a, const Affine& b);
+
+// a * b: b, then a.
+Affine MultiplyAffine(const Affine& a, const Affine& b);
+// nullopt for a singular or non-finite matrix.
+std::optional<Affine> InvertAffine(const Affine& m);
+
+// The game camera's motion from one frame to the next: the transform that takes the previous
+// frame's view space to the current one's. A draw that does not move in the world has
+// current = motion * previous whatever its own matrix, so every such pair gives the same motion;
+// moving objects disagree with it.
+struct CameraMotion
+{
+  Affine motion{};
+  // The pairs that agree with it.
+  u32 inliers = 0;
+};
+
+// The motion most of these (previous, current) transform pairs agree on: at least 8 of them and
+// 30%. translation_tolerance: how far a pair may be from it (game units), plus a thousandth of its
+// distance.
+std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
+                                                 float translation_tolerance);
+
+// The camera between two frames, applied to a draw's transform in the current frame's view space:
+// at weight 0 the inverse of the motion (the previous camera), at 1 identity. The camera turns
+// like a rigid body (slerp) and moves on a straight line in the world, so every draw moves with
+// one camera: pieces of a building keep their seams, and a draw without a partner moves with the
+// scene.
+class CameraBlend
+{
+public:
+  bool Prepare(const Affine& motion);
+  Affine Evaluate(float weight) const;
+
+private:
+  AffinePair m_pair{};
+  std::array<float, 3> m_translation{};
+};
 
 // A draw as the matching sees it.
 struct MatchEntry

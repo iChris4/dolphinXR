@@ -288,6 +288,129 @@ double AffineDistanceSquared(const Affine& a, const Affine& b)
   return std::isfinite(sum) ? sum : std::numeric_limits<double>::infinity();
 }
 
+Affine MultiplyAffine(const Affine& a, const Affine& b)
+{
+  Affine m;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    const float a0 = a[r * 4], a1 = a[r * 4 + 1], a2 = a[r * 4 + 2];
+    for (size_t c = 0; c < 4; ++c)
+      m[r * 4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c];
+    m[r * 4 + 3] += a[r * 4 + 3];
+  }
+  return m;
+}
+
+std::optional<Affine> InvertAffine(const Affine& m)
+{
+  if (!IsFinite(m))
+    return std::nullopt;
+  const double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9],
+               i = m[10];
+  const double co00 = e * i - f * h, co01 = -(d * i - f * g), co02 = d * h - e * g;
+  const double det = a * co00 + b * co01 + c * co02;
+  if (!(std::abs(det) > 1.0e-12))
+    return std::nullopt;
+  const double inv = 1.0 / det;
+  const std::array<double, 9> l = {co00 * inv, -(b * i - c * h) * inv, (b * f - c * e) * inv,
+                                   co01 * inv, (a * i - c * g) * inv,  -(a * f - c * d) * inv,
+                                   co02 * inv, -(a * h - b * g) * inv, (a * e - b * d) * inv};
+  Affine r;
+  for (size_t row = 0; row < 3; ++row)
+  {
+    double t = 0.0;
+    for (size_t col = 0; col < 3; ++col)
+    {
+      r[row * 4 + col] = static_cast<float>(l[row * 3 + col]);
+      t -= l[row * 3 + col] * m[col * 4 + 3];
+    }
+    r[row * 4 + 3] = static_cast<float>(t);
+  }
+  if (!IsFinite(r))
+    return std::nullopt;
+  return r;
+}
+
+std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
+                                                 float translation_tolerance)
+{
+  constexpr size_t MIN_INLIERS = 8;
+  constexpr size_t MAX_CANDIDATES = 24;
+  if (pairs.size() < MIN_INLIERS)
+    return std::nullopt;
+
+  // Whether `pair` agrees with `motion`: its rotation and scale within a thousandth or two, its
+  // translation within the tolerance and a thousandth of its distance.
+  const auto agrees = [translation_tolerance](const Affine& motion,
+                                              const std::pair<Affine, Affine>& pair) {
+    const Affine expected = MultiplyAffine(motion, pair.first);
+    const Affine& current = pair.second;
+    float linear_error = 0.0f, linear_size = 0.0f, t_error2 = 0.0f, t_size2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      for (size_t c = 0; c < 3; ++c)
+      {
+        linear_error += std::abs(expected[r * 4 + c] - current[r * 4 + c]);
+        linear_size += std::abs(current[r * 4 + c]);
+      }
+      const float d = expected[r * 4 + 3] - current[r * 4 + 3];
+      t_error2 += d * d;
+      t_size2 += current[r * 4 + 3] * current[r * 4 + 3];
+    }
+    const float t_limit = translation_tolerance + 1.0e-3f * std::sqrt(t_size2);
+    // NaN fails.
+    return linear_error <= 2.0e-3f * linear_size && t_error2 <= t_limit * t_limit;
+  };
+
+  std::optional<CameraMotion> best;
+  const size_t step = std::max<size_t>(1, pairs.size() / MAX_CANDIDATES);
+  for (size_t i = 0; i < pairs.size(); i += step)
+  {
+    const std::optional<Affine> inverse = InvertAffine(pairs[i].first);
+    if (!inverse)
+      continue;
+    const Affine motion = MultiplyAffine(pairs[i].second, *inverse);
+    if (!IsFinite(motion))
+      continue;
+    u32 inliers = 0;
+    for (const auto& pair : pairs)
+      inliers += agrees(motion, pair) ? 1 : 0;
+    if (!best || inliers > best->inliers)
+      best = CameraMotion{motion, inliers};
+  }
+  if (!best || best->inliers < MIN_INLIERS || best->inliers * 10 < pairs.size() * 3)
+    return std::nullopt;
+  return best;
+}
+
+bool CameraBlend::Prepare(const Affine& motion)
+{
+  const std::optional<Affine> inverse = InvertAffine(motion);
+  if (!inverse)
+    return false;
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  m_translation = Translation(motion);
+  return PrepareAffinePair(*inverse, IDENTITY, {}, false, &m_pair);
+}
+
+Affine CameraBlend::Evaluate(float weight) const
+{
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  if (weight >= 1.0f)
+    return IDENTITY;
+  // The view at w is [L(w) | -(1 - w) L(w) t] relative to the current one, with L the blended
+  // inverse turn and t the motion's translation: the camera's position moves on the segment
+  // between its two positions in the world while it turns.
+  Affine k = EvaluateAffinePair(m_pair, IDENTITY, weight);
+  const float w = std::max(weight, 0.0f);
+  for (size_t r = 0; r < 3; ++r)
+  {
+    k[r * 4 + 3] = -(1.0f - w) * (k[r * 4] * m_translation[0] + k[r * 4 + 1] * m_translation[1] +
+                                  k[r * 4 + 2] * m_translation[2]);
+  }
+  return k;
+}
+
 namespace
 {
 double RowsDistanceSquared(const MatchEntry& a, const MatchEntry& b)

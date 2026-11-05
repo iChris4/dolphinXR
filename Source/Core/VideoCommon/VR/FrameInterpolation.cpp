@@ -10,6 +10,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -100,6 +102,9 @@ struct RetainedDraw
   AffinePair normal_pair{};
   bool normal_blend = false;
   u32 previous_vs_block = 0;
+  // Frame::cameras: the camera motion it moves with (interpolable draws of a viewport whose motion
+  // was found), or -1.
+  s8 camera = -1;
 };
 
 struct RetainedClear
@@ -183,6 +188,10 @@ struct Frame
   u32 matched = 0;
   u32 blended = 0;
   u32 wrap_cuts = 0;
+  // The game camera's motion from the previous frame, per viewport (RetainedDraw::camera), and
+  // the viewports that had draws to find it from.
+  std::vector<CameraBlend> cameras;
+  u32 camera_groups = 0;
 
   void Reset()
   {
@@ -206,6 +215,8 @@ struct Frame
     matched = 0;
     blended = 0;
     wrap_cuts = 0;
+    cameras.clear();
+    camera_groups = 0;
   }
 };
 
@@ -247,6 +258,9 @@ struct ReplayTargets
 struct EyeRowSet
 {
   float units_per_meter = 0.0f;
+  // Frame::cameras: the game camera's rows see the scene from the replay's camera (-1: the
+  // frame's).
+  s8 camera = -1;
   std::array<std::array<float, 4>, 4> game_projection{};
   std::array<std::array<float, 4>, 2> game_z{};
   std::array<std::array<float, 4>, 4> tracked_projection{};
@@ -273,6 +287,9 @@ struct Stats
   u64 matched = 0;
   u64 blended = 0;
   u64 wrap_cuts = 0;
+  // Viewports with a camera motion found, of those with draws to find it from.
+  u64 cameras = 0;
+  u64 camera_groups = 0;
   double weight_sum = 0.0;
   float weight_min = 1.0f;
   float weight_max = 0.0f;
@@ -476,7 +493,8 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} wrap cuts={} match={:.3f}ms | "
+        "interpolable={:.0f} matched={:.0f} blended={:.0f} wrap cuts={} cameras={}/{} "
+        "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
         "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
         "period={:.2f}ms, held at 1={} | phases avg draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
@@ -485,11 +503,12 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames, st.wrap_cuts,
-        st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
-        st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
-        st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
-        st.seal_offset_min / 1000.0, st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0,
-        st.held_at_one, st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
+        st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
+        st.replays ? st.encode_us / st.replays / 1000.0 : 0.0, st.encode_us_max / 1000.0,
+        retained[0] / 1024, retained[1] / 1024, retained[2] / 1024, st.drops,
+        st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0, st.seal_offset_min / 1000.0,
+        st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0, st.held_at_one,
+        st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.xfb_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.submit_us / st.replays / 1000.0 : 0.0, st.draws_us_max / 1000.0,
         st.submit_us_max / 1000.0,
@@ -502,17 +521,25 @@ void LogStats()
 
 // ---- Replay ----
 
+// camera: the game camera between the frames (Frame::cameras at the replay's weight, applied to a
+// draw's view-space positions), nullptr for the frame's own.
 const EyeRowSet& GetEyeRows(std::vector<EyeRowSet>& cache, float units_per_meter,
                             const std::array<XREyeView, 2>& rendered,
-                            const OpenXRManager::RigSnapshot& rig)
+                            const OpenXRManager::RigSnapshot& rig, s8 camera_index,
+                            const Affine* camera)
 {
+  if (!camera)
+    camera_index = -1;
   for (const EyeRowSet& rows : cache)
   {
-    if (std::abs(rows.units_per_meter - units_per_meter) <= 0.0001f)
+    if (std::abs(rows.units_per_meter - units_per_meter) <= 0.0001f && rows.camera == camera_index)
+    {
       return rows;
+    }
   }
   EyeRowSet& rows = cache.emplace_back();
   rows.units_per_meter = units_per_meter;
+  rows.camera = camera_index;
   g_openxr->GetReplayEyeProjectionRows(rendered, rig, units_per_meter, true, rows.game_projection,
                                        rows.game_z);
   // As GeometryShaderManager::GetVREyeRows: Free Look moves the game camera's rows.
@@ -525,6 +552,23 @@ const EyeRowSet& GetEyeRows(std::vector<EyeRowSet>& cache, float units_per_meter
       {
         row[c] = src[0] * view.data[c] + src[1] * view.data[4 + c] + src[2] * view.data[8 + c] +
                  src[3] * view.data[12 + c];
+      }
+    };
+    for (auto& row : rows.game_projection)
+      transform(row);
+    for (auto& row : rows.game_z)
+      transform(row);
+  }
+  // The camera between the frames, after the draw's view space (row * K): the scene is lit and
+  // fogged as in the frame, and seen from where the camera was at the replay's weight.
+  if (camera)
+  {
+    const Affine& k = *camera;
+    const auto transform = [&k](std::array<float, 4>& row) {
+      const std::array<float, 4> src = row;
+      for (int c = 0; c < 4; ++c)
+      {
+        row[c] = src[0] * k[c] + src[1] * k[4 + c] + src[2] * k[8 + c] + (c == 3 ? src[3] : 0.0f);
       }
     };
     for (auto& row : rows.game_projection)
@@ -605,15 +649,63 @@ bool EnsureTargets(const Frame& frame)
   return true;
 }
 
-// The draw's vertex block at weight (0 = the previous frame's partner, 1 = this frame).
+Affine RowsToAffine(const float4* rows)
+{
+  return {rows[0][0], rows[0][1], rows[0][2], rows[0][3], rows[1][0], rows[1][1],
+          rows[1][2], rows[1][3], rows[2][0], rows[2][1], rows[2][2], rows[2][3]};
+}
+
+void AffineToRows(const Affine& m, float4* rows)
+{
+  for (size_t r = 0; r < 3; ++r)
+    rows[r] = {m[r * 4], m[r * 4 + 1], m[r * 4 + 2], m[r * 4 + 3]};
+}
+
+// The 3x3 of m times the normal matrix in three rows (their fourth values are kept).
+void TransformNormalRows(const Affine& m, float4* rows)
+{
+  std::array<float4, 3> out;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      out[r][c] = m[r * 4] * rows[0][c] + m[r * 4 + 1] * rows[1][c] + m[r * 4 + 2] * rows[2][c];
+    }
+    out[r][3] = rows[r][3];
+  }
+  std::copy(out.begin(), out.end(), rows);
+}
+
+// What turns normal matrices with m: the inverse transpose of its 3x3 (identity when singular).
+Affine NormalTransform(const Affine& m)
+{
+  Affine n = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  if (const std::optional<Affine> inverse = InvertAffine(m))
+  {
+    for (size_t r = 0; r < 3; ++r)
+    {
+      for (size_t c = 0; c < 3; ++c)
+        n[r * 4 + c] = (*inverse)[c * 4 + r];
+    }
+  }
+  return n;
+}
+
+// The normal matrix rows a palette matrix at `row` uses (as the vertex shader reads them).
+constexpr u32 NormalRow(u32 row)
+{
+  return row & 31;
+}
+
+// The draw's vertex block at weight (0 = the previous frame's partner, 1 = this frame): its own
+// motion, in the current frame's view space (the camera's is in the eye rows, GetEyeRows).
 void BlendVertexBlock(const Frame& frame, const RetainedDraw& draw, float weight, VSBlock* out)
 {
   *out = frame.vs_blocks[draw.vs_block];
   if (draw.blend == Blend::Rigid)
   {
-    const Affine m = EvaluateAffinePair(draw.position_pair, draw.transform, weight);
-    for (size_t r = 0; r < 3; ++r)
-      out->posnormalmatrix[r] = {m[r * 4], m[r * 4 + 1], m[r * 4 + 2], m[r * 4 + 3]};
+    AffineToRows(EvaluateAffinePair(draw.position_pair, draw.transform, weight),
+                 &out->posnormalmatrix[0]);
     if (draw.normal_blend)
     {
       Affine current{};
@@ -632,20 +724,30 @@ void BlendVertexBlock(const Frame& frame, const RetainedDraw& draw, float weight
     return;
   }
 
+  // A palette: rows blended coefficient by coefficient, once each (matrices may share normal
+  // rows).
   const VSBlock& previous = frame.previous_vs_blocks[draw.previous_vs_block];
+  u64 done_rows = 0;
+  u32 done_normals = 0;
   for (u64 mask = draw.rows_mask; mask != 0; mask &= mask - 1)
   {
     const u32 row = static_cast<u32>(std::countr_zero(mask));
-    for (u32 k = 0; k < 3 && row + k < 64; ++k)
+    if (row + 3 > 64 || (done_rows & (u64{7} << row)) != 0)
+      continue;
+    done_rows |= u64{7} << row;
+    for (u32 k = 0; k < 3; ++k)
     {
       out->transformmatrices[row + k] =
           LerpRow(previous.transformmatrices[row + k], out->transformmatrices[row + k], weight);
-      const u32 normal_row = (row & 31) + k;
-      if (normal_row < 32)
-      {
-        out->normalmatrices[normal_row] =
-            LerpRow(previous.normalmatrices[normal_row], out->normalmatrices[normal_row], weight);
-      }
+    }
+    const u32 normal_row = NormalRow(row);
+    if (normal_row + 3 > 32 || (done_normals & (7u << normal_row)) != 0)
+      continue;
+    done_normals |= 7u << normal_row;
+    for (u32 k = 0; k < 3; ++k)
+    {
+      out->normalmatrices[normal_row + k] = LerpRow(previous.normalmatrices[normal_row + k],
+                                                    out->normalmatrices[normal_row + k], weight);
     }
   }
 }
@@ -663,10 +765,10 @@ struct UploadCache
 // Whether two draws blend into the same vertex block.
 bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
 {
-  if (a.vs_block != b.vs_block || a.blend != b.blend)
+  if (a.vs_block != b.vs_block || a.blend != b.blend || a.rows_mask != b.rows_mask)
     return false;
   if (a.blend == Blend::Palette)
-    return a.previous_vs_block == b.previous_vs_block && a.rows_mask == b.rows_mask;
+    return a.previous_vs_block == b.previous_vs_block;
   return a.normal_blend == b.normal_blend &&
          std::memcmp(&a.position_pair, &b.position_pair, sizeof(AffinePair)) == 0 &&
          (!a.normal_blend || std::memcmp(&a.normal_pair, &b.normal_pair, sizeof(AffinePair)) == 0);
@@ -837,6 +939,14 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
   stats.weight_max = std::max(stats.weight_max, weight);
   if (weight >= 1.0f && frame.continuous)
     ++stats.held_at_one;
+  // The game camera between the frames, per viewport.
+  std::vector<Affine> cameras;
+  if (weight < 1.0f)
+  {
+    cameras.reserve(frame.cameras.size());
+    for (const CameraBlend& camera : frame.cameras)
+      cameras.push_back(camera.Evaluate(weight));
+  }
   std::vector<EyeRowSet> row_cache;
   row_cache.reserve(4);
   UploadCache upload_cache;
@@ -948,8 +1058,12 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
     case CommandKind::Draw:
     {
       const RetainedDraw& draw = frame.draws[command.index];
+      const Affine* camera = draw.camera >= 0 && static_cast<size_t>(draw.camera) < cameras.size() ?
+                                 &cameras[draw.camera] :
+                                 nullptr;
       DrawRetained(frame, draw,
-                   request ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig) :
+                   request ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig,
+                                         draw.camera, camera) :
                              nullptr,
                    weight, upload_cache, substitutions);
       break;
@@ -1032,6 +1146,208 @@ namespace
 {
 // The frame being sealed against the frame sealed before it: which draw each draw continues, and
 // how it is blended (once per frame; replays only evaluate the prepared pairs).
+// A draw's viewport: the draws of one camera share it (split screen: one per player).
+u64 ViewportKey(const RetainedDraw& draw)
+{
+  const auto q = [](float v) { return static_cast<u64>(std::lround(v)) & 0xFFFF; };
+  const AbstractGfx::ViewportAndScissor& vp = draw.viewport;
+  return q(vp.viewport_x) | q(vp.viewport_y) << 16 | q(vp.viewport_width) << 32 |
+         q(vp.viewport_height) << 48;
+}
+
+// A draw's single position matrix (its own, or the only palette matrix its vertices use), or
+// nullopt for a palette of several.
+std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
+{
+  if (d.rows_mask == 0)
+    return d.transform;
+  if (std::popcount(d.rows_mask) != 1)
+    return std::nullopt;
+  const u32 row = static_cast<u32>(std::countr_zero(d.rows_mask));
+  if (row + 3 > 64)
+    return std::nullopt;
+  return RowsToAffine(&f.vs_blocks[d.vs_block].transformmatrices[row]);
+}
+
+// The game camera's motion per viewport, from the one-matrix draws (or palettes using one matrix)
+// that appear exactly once in both frames (static scenery agrees on it). Sets frame.cameras and
+// each interpolable draw's camera, and returns each previous draw's motion (nullptr: none).
+std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous, float upm,
+                                            std::vector<Affine>* motions)
+{
+  std::vector<u64> keys;
+  const auto group = [&keys](u64 key) {
+    const auto it = std::ranges::find(keys, key);
+    if (it != keys.end())
+      return static_cast<size_t>(it - keys.begin());
+    keys.push_back(key);
+    return keys.size() - 1;
+  };
+  // Per identity kind (combined, geometry, stable): identity -> (count, index) of the draws with
+  // one position matrix.
+  using Census = std::array<std::unordered_map<u64, std::pair<u32, u32>>, 3>;
+  const auto id_of = [](const RetainedDraw& d, size_t kind) {
+    return kind == 0 ? d.combined_id : kind == 1 ? d.geometry_id : d.stable_id;
+  };
+  const auto census = [&id_of](const Frame& f) {
+    Census ids;
+    for (u32 i = 0; i < f.draws.size(); ++i)
+    {
+      const RetainedDraw& d = f.draws[i];
+      if (!d.interpolable || std::popcount(d.rows_mask) > 1)
+        continue;
+      for (size_t kind = 0; kind < ids.size(); ++kind)
+      {
+        const u64 id = id_of(d, kind);
+        if (id == 0)
+          continue;
+        auto& entry = ids[kind][id];
+        ++entry.first;
+        entry.second = i;
+      }
+    }
+    return ids;
+  };
+  const Census previous_ids = census(previous);
+  const Census current_ids = census(frame);
+  std::vector<std::vector<std::pair<Affine, Affine>>> pairs;
+  for (const RetainedDraw& d : frame.draws)
+  {
+    if (!d.interpolable || std::popcount(d.rows_mask) > 1)
+      continue;
+    // The partner by the most specific identity unique in both frames (some games change a draw's
+    // full identity every frame: Mario Kart Wii); a wrong pair disagrees with the camera.
+    const RetainedDraw* p = nullptr;
+    for (size_t kind = 0; kind < current_ids.size() && !p; ++kind)
+    {
+      const u64 id = id_of(d, kind);
+      if (id == 0 || current_ids[kind].at(id).first != 1)
+        continue;
+      const auto past = previous_ids[kind].find(id);
+      if (past != previous_ids[kind].end() && past->second.first == 1)
+        p = &previous.draws[past->second.second];
+    }
+    if (!p)
+      continue;
+    const u64 key = ViewportKey(d);
+    if (ViewportKey(*p) != key)
+      continue;
+    const std::optional<Affine> past_transform = SingleTransform(previous, *p);
+    const std::optional<Affine> current_transform = SingleTransform(frame, d);
+    if (!past_transform || !current_transform)
+      continue;
+    const size_t g = group(key);
+    if (pairs.size() <= g)
+      pairs.resize(g + 1);
+    pairs[g].emplace_back(*past_transform, *current_transform);
+  }
+
+  // Each viewport's motion, and its blend for the replays.
+  std::vector<s8> camera_of_group(keys.size(), -1);
+  motions->assign(keys.size(), Affine{});
+  frame.camera_groups = static_cast<u32>(keys.size());
+  for (size_t g = 0; g < keys.size() && frame.cameras.size() < 127; ++g)
+  {
+    const std::optional<CameraMotion> estimate =
+        EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f));
+    CameraBlend blend;
+    if (!estimate || !blend.Prepare(estimate->motion))
+      continue;
+    (*motions)[g] = estimate->motion;
+    camera_of_group[g] = static_cast<s8>(frame.cameras.size());
+    frame.cameras.push_back(blend);
+  }
+  for (RetainedDraw& d : frame.draws)
+  {
+    if (!d.interpolable)
+      continue;
+    const auto it = std::ranges::find(keys, ViewportKey(d));
+    if (it != keys.end())
+      d.camera = camera_of_group[it - keys.begin()];
+  }
+  std::vector<const Affine*> previous_motion(previous.draws.size(), nullptr);
+  for (size_t i = 0; i < previous.draws.size(); ++i)
+  {
+    const RetainedDraw& d = previous.draws[i];
+    if (!d.interpolable)
+      continue;
+    const auto it = std::ranges::find(keys, ViewportKey(d));
+    if (it != keys.end() && camera_of_group[it - keys.begin()] >= 0)
+      previous_motion[i] = &(*motions)[it - keys.begin()];
+  }
+  return previous_motion;
+}
+
+// The previous frame's matrices in the current frame's view space (motion * matrix), so the
+// pairing and the blends see only the draws' own motion: its vertex blocks' matrices that its
+// interpolable draws use (once each), and their transforms and predictions.
+void RebasePrevious(Frame& previous, std::span<const Affine* const> motion,
+                    std::vector<Affine>* transforms, std::vector<Affine>* predictions)
+{
+  transforms->resize(previous.draws.size());
+  predictions->resize(previous.draws.size());
+  std::vector<u64> rows_done(previous.vs_blocks.size(), 0);
+  std::vector<u32> normals_done(previous.vs_blocks.size(), 0);
+  std::vector<u8> one_matrix_done(previous.vs_blocks.size(), 0);
+  for (size_t i = 0; i < previous.draws.size(); ++i)
+  {
+    const RetainedDraw& d = previous.draws[i];
+    (*transforms)[i] = d.transform;
+    (*predictions)[i] = d.predicted;
+    const Affine* m = motion[i];
+    if (!m)
+      continue;
+    (*transforms)[i] = MultiplyAffine(*m, d.transform);
+    (*predictions)[i] = MultiplyAffine(*m, d.predicted);
+    const Affine normal = NormalTransform(*m);
+    VSBlock& block = previous.vs_blocks[d.vs_block];
+    if (d.rows_mask == 0)
+    {
+      if (one_matrix_done[d.vs_block] == 0)
+      {
+        one_matrix_done[d.vs_block] = 1;
+        AffineToRows(MultiplyAffine(*m, RowsToAffine(&block.posnormalmatrix[0])),
+                     &block.posnormalmatrix[0]);
+        TransformNormalRows(normal, &block.posnormalmatrix[3]);
+      }
+      continue;
+    }
+    for (u64 mask = d.rows_mask; mask != 0; mask &= mask - 1)
+    {
+      const u32 row = static_cast<u32>(std::countr_zero(mask));
+      if (row + 3 > 64 || (rows_done[d.vs_block] & (u64{7} << row)) != 0)
+        continue;
+      rows_done[d.vs_block] |= u64{7} << row;
+      AffineToRows(MultiplyAffine(*m, RowsToAffine(&block.transformmatrices[row])),
+                   &block.transformmatrices[row]);
+      const u32 normal_row = NormalRow(row);
+      if (normal_row + 3 > 32 || (normals_done[d.vs_block] & (7u << normal_row)) != 0)
+        continue;
+      normals_done[d.vs_block] |= 7u << normal_row;
+      TransformNormalRows(normal, &block.normalmatrices[normal_row]);
+    }
+  }
+}
+
+// Whether a matrix did not move between the frames once the camera is taken out (float noise
+// only): the eye rows then place it, and its vertex block stays the frame's.
+bool Unmoved(const float* a, const float* b)
+{
+  float linear = 0.0f, linear_size = 1.0f, translation = 0.0f, translation_size = 1.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      linear = std::max(linear, std::abs(a[r * 4 + c] - b[r * 4 + c]));
+      linear_size = std::max(linear_size, std::abs(b[r * 4 + c]));
+    }
+    translation = std::max(translation, std::abs(a[r * 4 + 3] - b[r * 4 + 3]));
+    translation_size = std::max(translation_size, std::abs(b[r * 4 + 3]));
+  }
+  // NaN fails.
+  return linear <= 1.0e-4f * linear_size && translation <= 1.0e-4f * translation_size;
+}
+
 void MatchWithPrevious(Frame& frame, Frame& previous)
 {
   const float upm =
@@ -1039,7 +1355,15 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
   // A draw moving more than 3 m in one frame near the camera is a cut.
   const TranslationGate gate{3.0f * std::max(upm, 0.0001f), 0.25f};
 
-  const auto make_entries = [](const Frame& f) {
+  // The camera's motion, and the previous frame seen from the current camera.
+  std::vector<Affine> motions;
+  const std::vector<const Affine*> previous_motion =
+      FindCameraMotion(frame, previous, upm, &motions);
+  std::vector<Affine> previous_transforms, previous_predictions;
+  RebasePrevious(previous, previous_motion, &previous_transforms, &previous_predictions);
+
+  const auto make_entries = [](const Frame& f, const std::vector<Affine>* transforms,
+                               const std::vector<Affine>* predictions) {
     std::vector<MatchEntry> entries(f.draws.size());
     for (size_t i = 0; i < f.draws.size(); ++i)
     {
@@ -1053,14 +1377,15 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
-      e.transform = d.transform;
-      e.predicted = d.predicted;
+      e.transform = transforms ? (*transforms)[i] : d.transform;
+      e.predicted = predictions ? (*predictions)[i] : d.predicted;
       e.has_prediction = d.has_prediction;
     }
     return entries;
   };
-  const std::vector<MatchEntry> previous_entries = make_entries(previous);
-  const std::vector<MatchEntry> current_entries = make_entries(frame);
+  const std::vector<MatchEntry> previous_entries =
+      make_entries(previous, &previous_transforms, &previous_predictions);
+  const std::vector<MatchEntry> current_entries = make_entries(frame, nullptr, nullptr);
   MatchStats match_stats;
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
 
@@ -1072,6 +1397,8 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     ++matched;
     RetainedDraw& draw = frame.draws[i];
     const RetainedDraw& partner = previous.draws[match[i]];
+    // In the current camera's view space.
+    const Affine& partner_transform = previous_transforms[match[i]];
     const VSBlock& block = frame.vs_blocks[draw.vs_block];
     const VSBlock& partner_block = previous.vs_blocks[partner.vs_block];
     if (draw.rows_mask == 0)
@@ -1079,12 +1406,20 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       // A looping animation back at its start: drawn as in the frame, and no prediction from it.
       if (partner.has_prediction && draw.geometry_id != 0 &&
           draw.geometry_id == partner.geometry_id &&
-          IsAnimationWrap(partner.transform, partner.predicted, draw.transform))
+          IsAnimationWrap(partner_transform, previous_predictions[match[i]], draw.transform))
       {
         ++frame.wrap_cuts;
         continue;
       }
-      if (!PrepareAffinePair(partner.transform, draw.transform, gate, true, &draw.position_pair))
+      // Still in the world: the camera's motion alone (the eye rows).
+      if (draw.camera >= 0 && Unmoved(partner_transform.data(), draw.transform.data()))
+      {
+        draw.predicted = draw.transform;
+        draw.has_prediction = true;
+        ++blended;
+        continue;
+      }
+      if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair))
         continue;
       Affine normal{}, partner_normal{};
       for (size_t r = 0; r < 3; ++r)
@@ -1097,7 +1432,7 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       }
       draw.normal_blend = PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
       draw.blend = Blend::Rigid;
-      draw.predicted = ExtrapolateAffine(partner.transform, draw.transform);
+      draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
       draw.has_prediction = true;
       ++blended;
       continue;
@@ -1118,9 +1453,18 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     }
     if (!rows_ok)
       continue;
+    bool unmoved = draw.camera >= 0;
+    for (u64 mask = draw.rows_mask; mask != 0 && unmoved; mask &= mask - 1)
+    {
+      const u32 row = static_cast<u32>(std::countr_zero(mask));
+      unmoved = Unmoved(RowsToAffine(&partner_block.transformmatrices[row]).data(),
+                        RowsToAffine(&block.transformmatrices[row]).data());
+    }
+    ++blended;
+    if (unmoved)
+      continue;
     draw.blend = Blend::Palette;
     draw.previous_vs_block = partner.vs_block;
-    ++blended;
   }
   frame.matched = matched;
   frame.blended = blended;
@@ -1427,6 +1771,8 @@ void Seal()
   st.matched += frame.matched;
   st.blended += frame.blended;
   st.wrap_cuts += frame.wrap_cuts;
+  st.cameras += frame.cameras.size();
+  st.camera_groups += frame.camera_groups;
   if (frame.unsafe != UnsafeReason::None)
   {
     ++st.unsafe;
