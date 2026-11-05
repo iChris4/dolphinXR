@@ -72,8 +72,16 @@ public:
   void RunGpu();
   void GpuMaySleep();
   // Any thread: the GPU loop runs its payload again soon, even when it has no FIFO work (VR frame
-  // interpolation's replay requests). Dual core only.
-  void WakeGpuThread() { m_gpu_mainloop.Wakeup(); }
+  // interpolation's replay requests). Dual core only. Not while a thread waits for the loop to go
+  // idle (FlushGpu, PauseAndLock): wakes at the headset rate, with payloads that sleep in the
+  // paused-present tick (a pause reports Paused before the CPU stops), would never let the loop go
+  // idle, and the CPU thread waiting in an idle skip would never reach the pause. The request is
+  // served when the loop next runs.
+  void WakeGpuThread()
+  {
+    if (m_gpu_loop_waiters.load() == 0)
+      m_gpu_mainloop.Wakeup();
+  }
   void RunGpuLoop();
   void ExitGpuLoop();
   void EmulatorState(bool running);
