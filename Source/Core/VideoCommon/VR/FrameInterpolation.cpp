@@ -175,11 +175,14 @@ struct Frame
   u32 xfb_copies = 0;
   UnsafeReason unsafe = UnsafeReason::None;
   OpenXRManager::RigSnapshot rig{};
+  // The previous frame's rig (a Camera Anchor moves with the scene: it is blended too).
+  OpenXRManager::RigSnapshot previous_rig{};
   u64 sequence = 0;
   // Its draws were paired with the frame sealed before it.
   bool continuous = false;
   u32 matched = 0;
   u32 blended = 0;
+  u32 wrap_cuts = 0;
 
   void Reset()
   {
@@ -197,10 +200,12 @@ struct Frame
     xfb_copies = 0;
     unsafe = UnsafeReason::None;
     rig = {};
+    previous_rig = {};
     sequence = 0;
     continuous = false;
     matched = 0;
     blended = 0;
+    wrap_cuts = 0;
   }
 };
 
@@ -267,6 +272,7 @@ struct Stats
   u64 interpolable = 0;
   u64 matched = 0;
   u64 blended = 0;
+  u64 wrap_cuts = 0;
   double weight_sum = 0.0;
   float weight_min = 1.0f;
   float weight_max = 0.0f;
@@ -465,7 +471,7 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} match={:.3f}ms | "
+        "interpolable={:.0f} matched={:.0f} blended={:.0f} wrap cuts={} match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
         "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
         "period={:.2f}ms, held at 1={} | phases avg draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
@@ -473,7 +479,7 @@ void LogStats()
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
-        st.interpolable / frames, st.matched / frames, st.blended / frames,
+        st.interpolable / frames, st.matched / frames, st.blended / frames, st.wrap_cuts,
         st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
         st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
         st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
@@ -771,6 +777,38 @@ void DumpReplay(const Frame& frame, const AbstractTexture& replay_xfb)
                replay_path);
 }
 
+// The rig a replay draws from: the Camera Anchor and the game camera's pitch move with the scene,
+// so they are blended like its draws (a first-person anchor stays on the blended head).
+OpenXRManager::RigSnapshot BlendRig(const OpenXRManager::RigSnapshot& previous,
+                                    const OpenXRManager::RigSnapshot& current, float weight)
+{
+  OpenXRManager::RigSnapshot rig = current;
+  if (weight >= 1.0f)
+    return rig;
+  rig.camera_pitch =
+      previous.camera_pitch + (current.camera_pitch - previous.camera_pitch) * weight;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    rig.anchor_position[i] = previous.anchor_position[i] +
+                             (current.anchor_position[i] - previous.anchor_position[i]) * weight;
+  }
+  if (previous.anchor_rotation_active && current.anchor_rotation_active)
+  {
+    const auto to_affine = [](const std::array<float, 9>& m) {
+      return Affine{m[0], m[1], m[2], 0.0f, m[3], m[4], m[5], 0.0f, m[6], m[7], m[8], 0.0f};
+    };
+    const Affine a = to_affine(previous.anchor_rotation);
+    const Affine b = to_affine(current.anchor_rotation);
+    AffinePair pair;
+    if (PrepareAffinePair(a, b, {}, false, &pair))
+    {
+      const Affine m = EvaluateAffinePair(pair, b, weight);
+      rig.anchor_rotation = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+    }
+  }
+  return rig;
+}
+
 // request: the headset frame the replay is for; none in the self-test.
 bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* request)
 {
@@ -786,6 +824,8 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
     weight = std::min(g_ActiveConfig.vr_frame_interpolation_debug_weight, 1.0f);
   if (!frame.continuous)
     weight = 1.0f;
+  const OpenXRManager::RigSnapshot rig =
+      frame.continuous ? BlendRig(frame.previous_rig, frame.rig, weight) : frame.rig;
   Stats& stats = s_state.stats;
   stats.weight_sum += weight;
   stats.weight_min = std::min(stats.weight_min, weight);
@@ -904,9 +944,8 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
     {
       const RetainedDraw& draw = frame.draws[command.index];
       DrawRetained(frame, draw,
-                   request ?
-                       &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, frame.rig) :
-                       nullptr,
+                   request ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig) :
+                             nullptr,
                    weight, upload_cache, substitutions);
       break;
     }
@@ -1032,6 +1071,14 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     const VSBlock& partner_block = previous.vs_blocks[partner.vs_block];
     if (draw.rows_mask == 0)
     {
+      // A looping animation back at its start: drawn as in the frame, and no prediction from it.
+      if (partner.has_prediction && draw.geometry_id != 0 &&
+          draw.geometry_id == partner.geometry_id &&
+          IsAnimationWrap(partner.transform, partner.predicted, draw.transform))
+      {
+        ++frame.wrap_cuts;
+        continue;
+      }
       if (!PrepareAffinePair(partner.transform, draw.transform, gate, true, &draw.position_pair))
         continue;
       Affine normal{}, partner_normal{};
@@ -1072,6 +1119,7 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
   }
   frame.matched = matched;
   frame.blended = blended;
+  frame.previous_rig = previous.rig;
   // The palettes read the previous frame's blocks; it is released after this seal.
   frame.previous_vs_blocks = std::move(previous.vs_blocks);
   // Debug dumps: the game's picture of the previous frame.
@@ -1363,6 +1411,7 @@ void Seal()
       std::ranges::count_if(frame.draws, [](const RetainedDraw& d) { return d.interpolable; });
   st.matched += frame.matched;
   st.blended += frame.blended;
+  st.wrap_cuts += frame.wrap_cuts;
   if (frame.unsafe != UnsafeReason::None)
   {
     ++st.unsafe;
@@ -1495,6 +1544,14 @@ void Shutdown()
   s.self_test = false;
   s.self_test_pending = false;
   s.emulation_running = true;
+  s.clock.Reset();
   s.stats = {};
+  // The next video backend's fences start again: a marker of this one would never complete.
+  s.last_replay_gpu_work = 0;
+  s.backoff_until_us = 0;
+  s.backoff_us = 0;
+  s.overload_window_start_us = 0;
+  s.overload_window_requests = 0;
+  s.overload_window_busy = 0;
 }
 }  // namespace VR::FrameInterpolation

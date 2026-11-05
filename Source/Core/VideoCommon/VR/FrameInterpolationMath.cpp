@@ -250,6 +250,33 @@ Affine ExtrapolateAffine(const Affine& previous, const Affine& current)
   return r;
 }
 
+bool IsAnimationWrap(const Affine& previous, const Affine& predicted, const Affine& current)
+{
+  // Aurora's rule: a reverse jump more than 4 times the last step, within about 18 degrees of
+  // opposite, with an unchanged basis.
+  float speed2 = 0.0f, jump2 = 0.0f, dot = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    const float v = predicted[r * 4 + 3] - previous[r * 4 + 3];
+    const float d = current[r * 4 + 3] - previous[r * 4 + 3];
+    speed2 += v * v;
+    jump2 += d * d;
+    dot += v * d;
+  }
+  float basis_delta = 0.0f, basis_size = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      const float delta = current[r * 4 + c] - previous[r * 4 + c];
+      basis_delta += delta * delta;
+      basis_size += current[r * 4 + c] * current[r * 4 + c];
+    }
+  }
+  return speed2 > 1.0e-4f && jump2 > std::max(1.0f, 16.0f * speed2) && dot < 0.0f &&
+         dot * dot > 0.9f * speed2 * jump2 && basis_delta < 1.0e-4f * basis_size;
+}
+
 double AffineDistanceSquared(const Affine& a, const Affine& b)
 {
   double sum = 0.0;

@@ -154,6 +154,21 @@ TEST(FrameInterpolationMath, PaletteRows)
   EXPECT_FALSE(CanLerpMatrixRows(a, b, {}));
 }
 
+TEST(FrameInterpolationMath, AnimationWrapsAreCuts)
+{
+  // Coconut Mall's escalator steps move 1 unit a frame, then jump back 19 to start again.
+  const Affine previous = Make(0, 1, {0, 0, -100});
+  Affine predicted = previous;
+  predicted[3] += 1.0f;
+  EXPECT_TRUE(IsAnimationWrap(previous, predicted, Make(0, 1, {-19, 0, -100})));
+  // Going on, or turning back at the same speed, is motion.
+  EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(0, 1, {1, 0, -100})));
+  EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(0, 1, {-1, 0, -100})));
+  // A jump sideways, or with a turn, is not a wrap.
+  EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(0, 1, {0, 19, -100})));
+  EXPECT_FALSE(IsAnimationWrap(previous, predicted, Make(30, 1, {-19, 0, -100})));
+}
+
 TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5})),

@@ -59,6 +59,11 @@ Row LerpRow(const Row& previous, const Row& current, float weight);
 
 // The constant-velocity guess of the next frame's transform (matching only, never drawn).
 Affine ExtrapolateAffine(const Affine& previous, const Affine& current);
+// A looping animation that went back to its start (an escalator's steps): a jump far larger than
+// the draw's last step, nearly opposite to it, with the same rotation and scale. Blending it would
+// sweep the draw backwards; it is drawn as in the frame. predicted: the previous frame's
+// prediction (previous + its last step).
+bool IsAnimationWrap(const Affine& previous, const Affine& predicted, const Affine& current);
 // Sum of the squared differences of the 12 coefficients; infinity when one is not finite.
 double AffineDistanceSquared(const Affine& a, const Affine& b);
 
