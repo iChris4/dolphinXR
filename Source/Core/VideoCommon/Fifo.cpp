@@ -43,6 +43,7 @@
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoConfig.h"
 #ifdef ENABLE_VR
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #endif
 
@@ -329,9 +330,19 @@ void FifoManager::RunGpuLoop()
         if (RunPausedPresent() && m_gpu_loop_waiters.load() == 0)
           m_gpu_mainloop.Wakeup();
 
+#ifdef ENABLE_VR
+        // VR frame interpolation replays the sealed frame only while the game runs.
+        VR::FrameInterpolation::SetEmulationRunning(m_emu_running_state.IsSet());
+#endif
+
         // Do nothing while paused
         if (!m_emu_running_state.IsSet())
           return;
+
+#ifdef ENABLE_VR
+        // A headset frame asked for a replay of the sealed game frame.
+        VR::FrameInterpolation::ServiceReplayRequest();
+#endif
 
         if (m_use_deterministic_gpu_thread)
         {
@@ -407,7 +418,11 @@ void FifoManager::RunGpuLoop()
             // leading the CPU thread to wait in Video_OutputXFB or Video_AccessEFB thus slowing
             // things down.
             AsyncRequests::GetInstance()->PullEvents();
-
+#ifdef ENABLE_VR
+            // A replay request is drawn between two chunks of the next game frame, as presents
+            // are.
+            VR::FrameInterpolation::ServiceReplayRequest();
+#endif
           }
 
           // fast skip remaining GPU time if fifo is empty

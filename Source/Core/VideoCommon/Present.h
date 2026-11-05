@@ -23,7 +23,8 @@ enum class DolphinKey;
 namespace VR
 {
 class VRMenu;
-}
+struct XREyeView;
+}  // namespace VR
 #endif
 
 namespace VideoCommon
@@ -124,6 +125,11 @@ public:
     return m_xfb_entry ? m_xfb_entry->texture.get() : nullptr;
   }
   const MathUtil::Rectangle<int>& GetCurrentXFBRect() const { return m_xfb_rect; }
+  // VR frame interpolation: blits a replay's two-layer XFB into the eye images and publishes it
+  // with the views it was drawn from. Returns whether the frame was published.
+  bool SubmitOpenXRReplayFrame(const AbstractTexture* source_texture,
+                               const MathUtil::Rectangle<int>& source_rc,
+                               const std::array<VR::XREyeView, 2>& views);
 #endif
 
   void DoState(PointerWrap& p);

@@ -31,6 +31,9 @@
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoConfig.h"
+#ifdef ENABLE_VR
+#include "VideoCommon/VR/FrameInterpolation.h"
+#endif
 
 // Maximum number of pixels poked in one batch * 6
 constexpr size_t MAX_POKE_VERTICES = 32768;
@@ -150,6 +153,10 @@ void FramebufferManager::RecreateEFBFramebuffer(int efb_scale)
   FlushDeferredEFBOps();
   FlushEFBPokes();
   InvalidatePeekCache(true);
+#ifdef ENABLE_VR
+  // Retained frames were drawn at the old size (their viewports are in its pixels).
+  VR::FrameInterpolation::DropFrames("EFB recreated");
+#endif
 
   DestroyReadbackFramebuffer();
   DestroyEFBFramebuffer();
@@ -507,6 +514,9 @@ void FramebufferManager::ClearEFBForOpenXR()
   // Mii depth-tests against such a copy and darkened everything the game's camera did not see).
   constexpr float game_far = 16777215.0f / 16777216.0f;
   const float far_depth = g_backend_info.bSupportsReversedDepthRange ? game_far : 1.0f - game_far;
+#ifdef ENABLE_VR
+  VR::FrameInterpolation::RecordFullClear(far_depth);
+#endif
   if (m_draw_id_frame && EnsureDrawIdResources())
   {
     // Draw-ID frame: the colour is frozen; the IDs start empty and the depth far.
@@ -883,6 +893,9 @@ bool FramebufferManager::ReinterpretPixelData(EFBReinterpretType convtype)
 bool FramebufferManager::ReinterpretPixelDataNow(EFBReinterpretType convtype)
 {
   ++m_reinterprets_run[static_cast<u32>(convtype)];
+#ifdef ENABLE_VR
+  VR::FrameInterpolation::RecordReinterpret(convtype);
+#endif
 
   // Draw to the secondary framebuffer.
   // We don't discard here because discarding the framebuffer also throws away the depth
@@ -1772,6 +1785,13 @@ void FramebufferManager::ClearEFBNow(const DeferredEFBClear& clear)
     color &= 0x00FFFFFF;
   }
 
+#ifdef ENABLE_VR
+  VR::FrameInterpolation::RecordClear(target_rc, color_enable, alpha_enable, z_enable, color, z,
+                                      rc.left <= 0 && rc.top <= 0 &&
+                                          rc.right >= static_cast<int>(EFB_WIDTH) &&
+                                          rc.bottom >= static_cast<int>(EFB_HEIGHT));
+#endif
+
   if (m_draw_id_frame && EnsureDrawIdResources())
   {
     // Draw-ID frame: a colour clear hides the draws before it, so it clears their IDs (the EFB
@@ -1978,6 +1998,11 @@ void FramebufferManager::CreatePokeVertices(std::vector<EFBPokeVertex>* destinat
 
 void FramebufferManager::FlushEFBPokes()
 {
+#ifdef ENABLE_VR
+  // Pixels the CPU wrote are not replayed: the frame cannot be drawn again.
+  if (!m_color_poke_vertices.empty() || !m_depth_poke_vertices.empty())
+    VR::FrameInterpolation::MarkFrameUnsafe(VR::FrameInterpolation::UnsafeReason::EFBPoke);
+#endif
   if (!m_color_poke_vertices.empty())
   {
     BindEFBFramebuffer();

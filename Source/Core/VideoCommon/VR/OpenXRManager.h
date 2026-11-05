@@ -30,6 +30,8 @@
 #include "VideoCommon/VR/CameraAnchorMath.h"
 #include "VideoCommon/VR/VRPanelMath.h"
 
+enum class OpenXRTrackingMode : int;
+
 // OpenXRManager owns the XrInstance, XrSystemId, XrSession, and reference XrSpace.
 // It handles the OpenXR session state machine and per-frame timing.
 //
@@ -537,8 +539,67 @@ public:
   void SelectPresentPoseForXFB(uint32_t xfb_addr);
   const std::array<XREyeView, 2>& GetPresentEyeViews() const
   {
+    if (m_replay_submit_views)
+      return *m_replay_submit_views;
     return m_present_eye_views_valid ? m_present_eye_views : m_submitted_eye_views;
   }
+
+  // ---- VR frame interpolation (VR::FrameInterpolation) ----
+  // A sealed game frame is drawn again for each headset frame, from a newer head pose. The eye
+  // rows' inputs other than the head pose are the ones the frame's draws used, taken when the
+  // frame is sealed (video thread, before the frame end commits the next Camera Anchor).
+  struct RigSnapshot
+  {
+    XrVector3f home_position{};
+    float camera_pitch = 0.0f;
+    bool anchor_rotation_active = false;
+    std::array<float, 9> anchor_rotation{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    std::array<float, 3> anchor_position{};
+  };
+  RigSnapshot CaptureRigSnapshot() const;
+  // Views of a replay from raw views the pacing thread located: the agent's head pose applied,
+  // then the tracking mode (rendered) and the views submitted with the image (the raw ones in
+  // tracking mode None, as RecordRenderedEyeViews). Video thread.
+  struct ReplayViews
+  {
+    std::array<XREyeView, 2> rendered{};
+    std::array<XREyeView, 2> submitted{};
+  };
+  ReplayViews PrepareReplayViews(const std::array<XREyeView, 2>& raw) const;
+  // GetEyeProjectionRows (apply_game_camera) or GetTrackedEyeProjectionRows for given rendered
+  // views and rig snapshot, without touching the live pose state. Free Look is not applied.
+  void GetReplayEyeProjectionRows(const std::array<XREyeView, 2>& rendered, const RigSnapshot& rig,
+                                  float units_per_meter, bool apply_game_camera,
+                                  std::array<std::array<float, 4>, 4>& out_proj_rows,
+                                  std::array<std::array<float, 4>, 2>& out_z_rows) const;
+  // While set, SubmitFrame publishes these views (GetPresentEyeViews). Video thread.
+  void SetReplaySubmitViews(const std::array<XREyeView, 2>* views)
+  {
+    m_replay_submit_views = views;
+  }
+
+  // Replay requests, from the pacing thread to the video thread. In frame-first mode the pacing
+  // thread begins each headset frame, locates the views for its display time and asks the video
+  // thread for a replay of the sealed frame drawn from them; it ends the frame with the newest
+  // published one when the replay is late.
+  struct ReplayRequest
+  {
+    u64 serial = 0;
+    XrTime display_time = 0;
+    std::array<XREyeView, 2> views{};
+    u64 swapchain_generation = 0;
+  };
+  // Video thread: whether a sealed frame can be replayed (frame-first pacing).
+  void SetReplayAvailable(bool available);
+  bool IsReplayAvailable() const { return m_replay_available.load(std::memory_order_acquire); }
+  // Video thread: the pending request, taken out of the mailbox.
+  bool HasPendingReplayRequest() const
+  {
+    return m_replay_request_pending.load(std::memory_order_acquire);
+  }
+  std::optional<ReplayRequest> TakeReplayRequest();
+  // Video thread: the request was served, published or not.
+  void AnswerReplayRequest(u64 serial);
   const std::array<XrViewConfigurationView, 2>& GetViewConfigViews() const
   {
     return m_view_config_views;
@@ -692,10 +753,23 @@ private:
     XrFovf fov;
   };
   std::array<EyeRig, 2> ComputeEyeRigs(float units_per_meter, bool apply_game_camera) const;
+  // ComputeEyeRigs from explicit tracking-adjusted views and rig inputs (the live ones are
+  // GetTrackingAdjustedEyeViews and CaptureRigSnapshot).
+  std::array<EyeRig, 2> ComputeEyeRigsFrom(const std::array<XREyeView, 2>& eye_views,
+                                           const RigSnapshot& rig, float units_per_meter,
+                                           bool apply_game_camera) const;
+  static void ProjectionRowsFromRigs(const std::array<EyeRig, 2>& rigs,
+                                     std::array<std::array<float, 4>, 4>& out_proj_rows,
+                                     std::array<std::array<float, 4>, 2>& out_z_rows);
   void GetEyeProjectionRowsImpl(
       float units_per_meter, bool apply_game_camera,
       std::array<std::array<float, 4>, 4>& out_proj_rows,
       std::array<std::array<float, 4>, 2>& out_z_rows) const;
+  // The tracking mode applied to views (GetTrackingAdjustedEyeViews without the home position
+  // setup).
+  static std::array<XREyeView, 2> AdjustViewsForTracking(const std::array<XREyeView, 2>& views,
+                                                         OpenXRTrackingMode mode,
+                                                         const XrVector3f& home_position);
 
   // XR_FB_passthrough: usable when the extension loaded and the system reports support.
   bool IsFBPassthroughUsable() const;
@@ -938,6 +1012,20 @@ private:
   // >0 while the video thread is mid release-images/publish-poses (see handoff helpers).
   std::atomic<int> m_video_handoff_active{0};
 
+  // Frame interpolation replays (see ReplayRequest). The request and the serials are guarded by
+  // m_publish_mutex; m_replay_request_pending lets the video thread poll without the lock.
+  std::atomic<bool> m_replay_available{false};
+  std::atomic<bool> m_replay_request_pending{false};
+  ReplayRequest m_replay_request;
+  u64 m_replay_request_serial = 0;
+  u64 m_replay_answer_serial = 0;
+  // Pacing thread, frame-first mode: asks the video thread for a replay drawn from this headset
+  // frame's views. Returns whether the GPU thread must be woken for a new request;
+  // *out_serial is the request to wait for (0 = none, the views could not be located).
+  bool RequestReplayForFrame(XrTime display_time, u64* out_serial);
+  // Set while the video thread submits a replay (GetPresentEyeViews).
+  const std::array<XREyeView, 2>* m_replay_submit_views = nullptr;
+
   // OpenXR input action set used to expose VR controller input to Dolphin's
   // regular controller mapping UI.
   XrActionSet m_input_action_set = XR_NULL_HANDLE;
@@ -1072,6 +1160,8 @@ private:
 
   // SetAgentPose: the head, then the left and right hands.
   void ApplyAgentHeadPose();
+  // The agent's head pose applied to given views (m_eye_views for ApplyAgentHeadPose).
+  void ApplyAgentHeadPoseTo(std::array<XREyeView, 2>& views) const;
   std::optional<XrPosef> GetAgentHandPose(size_t hand) const;
   mutable std::mutex m_agent_pose_mutex;
   std::array<std::optional<AgentPose>, 3> m_agent_poses;

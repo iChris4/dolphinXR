@@ -275,6 +275,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
         const float base_upm = VR::g_openxr ? VR::g_openxr->GetEffectiveUnitsPerMeter() :
                                               g_ActiveConfig.vr_units_per_meter;
         const float upm = std::max(upm_override > 0.0f ? upm_override : base_upm, 0.0001f);
+        vr_draw_units_per_meter = upm;
 
         const VREyeRows* vr_rows = nullptr;
         if (VR::g_openxr && VR::g_openxr->IsSessionRunning())

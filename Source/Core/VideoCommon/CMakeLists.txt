@@ -252,6 +252,8 @@ add_library(videocommon
   VR/CameraAnchorSource.h
   VR/CameraPitch.cpp
   VR/CameraPitch.h
+  VR/FrameInterpolationMath.cpp
+  VR/FrameInterpolationMath.h
   VR/OverrideSuppression.cpp
   VR/OverrideSuppression.h
   VR/PatchFlags.cpp
@@ -336,6 +338,8 @@ if(ENABLE_VR)
     VR/AgentVideoJobs.h
     VR/DrawPick.cpp
     VR/DrawPick.h
+    VR/FrameInterpolation.cpp
+    VR/FrameInterpolation.h
     VR/VRLaser.cpp
     VR/VRLaser.h
     VR/OpenXRManager.cpp

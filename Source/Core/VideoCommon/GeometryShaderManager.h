@@ -181,6 +181,10 @@ public:
   // RenderDrawCall only: the 3D HUD reads their depth when a model's origin is a depth outlier.
   const DrawDepthSource* vr_hud_draw_depth = nullptr;
 
+  // The world scale the last SetConstants built the OpenXR eye rows for (a VR frame
+  // interpolation replay rebuilds the draw's rows at that scale). 0 outside an OpenXR session.
+  float vr_draw_units_per_meter = 0.0f;
+
 private:
   // OpenXR projection rows for one world scale, all built from the same pose.
   struct VREyeRows

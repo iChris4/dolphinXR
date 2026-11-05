@@ -1,0 +1,317 @@
+// Copyright 2026 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// VR frame interpolation's pure part (VideoCommon/VR/FrameInterpolationMath): blending a draw's
+// transform between two game frames, pairing the draws of two frames, and the playback clock.
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <limits>
+#include <vector>
+
+#include "VideoCommon/VR/FrameInterpolationMath.h"
+
+using namespace VR::FrameInterpolation;
+
+namespace
+{
+constexpr float DEG = 0.01745329252f;
+
+Affine Make(float rot_z_deg, float scale, std::array<float, 3> t, float shear_xy = 0.0f)
+{
+  // R(z) * diag(scale) with an optional shear (x += shear * y), then the translation.
+  const float c = std::cos(rot_z_deg * DEG), s = std::sin(rot_z_deg * DEG);
+  // M = R * [[scale, shear*scale, 0], [0, scale, 0], [0, 0, scale]]
+  const float a = scale, b = shear_xy * scale;
+  return {c * a, c * b - s * a,
+          0,     t[0],  //
+          s * a, s * b + c * a,
+          0,     t[1],  //
+          0,     0,
+          a,     t[2]};
+}
+
+Affine MakeRotY(float deg, std::array<float, 3> t)
+{
+  const float c = std::cos(deg * DEG), s = std::sin(deg * DEG);
+  return {c, 0, s, t[0], 0, 1, 0, t[1], -s, 0, c, t[2]};
+}
+
+void ExpectNear(const Affine& a, const Affine& b, float tolerance = 1e-4f)
+{
+  for (size_t i = 0; i < a.size(); ++i)
+    EXPECT_NEAR(a[i], b[i], tolerance) << "coefficient " << i;
+}
+
+Affine Blend(const Affine& previous, const Affine& current, float weight)
+{
+  AffinePair pair;
+  EXPECT_TRUE(PrepareAffinePair(previous, current, {}, true, &pair));
+  return EvaluateAffinePair(pair, current, weight);
+}
+
+MatchEntry Entry(u64 combined, u64 geometry, u64 stable, const Affine& transform)
+{
+  MatchEntry e;
+  e.combined = combined;
+  e.geometry = geometry;
+  e.stable = stable;
+  e.transform = transform;
+  return e;
+}
+}  // namespace
+
+TEST(FrameInterpolationMath, EndpointsAreTheFrames)
+{
+  const Affine a = Make(10, 1, {1, 2, 3});
+  const Affine b = Make(40, 1.5f, {11, -2, 7});
+  ExpectNear(Blend(a, b, 0.0f), a);
+  ExpectNear(Blend(a, b, 1.0f), b);
+}
+
+TEST(FrameInterpolationMath, MidpointOfRotationScaleTranslation)
+{
+  const Affine a = MakeRotY(0, {0, 0, 0});
+  Affine b = MakeRotY(60, {10, 0, -20});
+  ExpectNear(Blend(a, b, 0.5f), MakeRotY(30, {5, 0, -10}));
+
+  const Affine c = Make(0, 1, {0, 0, 0});
+  const Affine d = Make(0, 3, {0, 0, 0});
+  ExpectNear(Blend(c, d, 0.5f), Make(0, 2, {0, 0, 0}));
+}
+
+TEST(FrameInterpolationMath, FastSpinsKeepTheirAngularSpeed)
+{
+  // A kart's wheel turns more than 90 degrees per frame.
+  for (float angle : {120.0f, 170.0f, -120.0f})
+  {
+    const Affine a = Make(0, 1, {0, 0, 0});
+    const Affine b = Make(angle, 1, {0, 0, 0});
+    ExpectNear(Blend(a, b, 0.5f), Make(angle / 2, 1, {0, 0, 0}), 1e-3f);
+    ExpectNear(Blend(a, b, 0.25f), Make(angle / 4, 1, {0, 0, 0}), 1e-3f);
+  }
+}
+
+TEST(FrameInterpolationMath, ShearBlends)
+{
+  // Lakitu sways by tilting his whole body: a sheared matrix.
+  const Affine a = Make(20, 1, {0, 0, 0}, 0.2f);
+  const Affine b = Make(20, 1, {0, 0, 0}, 0.6f);
+  ExpectNear(Blend(a, b, 0.5f), Make(20, 1, {0, 0, 0}, 0.4f));
+}
+
+TEST(FrameInterpolationMath, CutsAreNotBlended)
+{
+  AffinePair pair;
+  const TranslationGate gate{1500.0f, 0.25f};
+  // A teleport near the camera.
+  EXPECT_FALSE(
+      PrepareAffinePair(Make(0, 1, {0, 0, -100}), Make(0, 1, {2000, 0, -100}), gate, true, &pair));
+  // The same step far away is a camera turn.
+  EXPECT_TRUE(PrepareAffinePair(Make(0, 1, {0, 0, -100000}), Make(0, 1, {2000, 0, -100000}), gate,
+                                true, &pair));
+  // Singular, not finite, a mirror appearing.
+  EXPECT_FALSE(PrepareAffinePair(Make(0, 1, {0, 0, 0}), Make(0, 0, {0, 0, 0}), gate, true, &pair));
+  Affine nan = Make(0, 1, {0, 0, 0});
+  nan[5] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_FALSE(PrepareAffinePair(Make(0, 1, {0, 0, 0}), nan, gate, true, &pair));
+  Affine mirrored = Make(0, 1, {0, 0, 0});
+  mirrored[10] = -1.0f;
+  EXPECT_FALSE(PrepareAffinePair(Make(0, 1, {0, 0, 0}), mirrored, gate, true, &pair));
+  // A mirrored draw that stays mirrored blends.
+  Affine mirrored2 = Make(30, 1, {0, 0, 0});
+  mirrored2[10] = -1.0f;
+  EXPECT_TRUE(PrepareAffinePair(mirrored, mirrored2, gate, true, &pair));
+  const Affine mid = EvaluateAffinePair(pair, mirrored2, 0.5f);
+  EXPECT_NEAR(mid[10], -1.0f, 1e-4f);
+}
+
+TEST(FrameInterpolationMath, NormalMatricesIgnoreTranslation)
+{
+  AffinePair pair;
+  const Affine a = Make(0, 1, {0, 0, 0});
+  Affine b = Make(90, 1, {0, 0, 0});
+  b[3] = 1e9f;  // ignored
+  ASSERT_TRUE(PrepareAffinePair(a, b, {}, false, &pair));
+  Affine expected = Make(45, 1, {0, 0, 0});
+  const Affine mid = EvaluateAffinePair(pair, b, 0.5f);
+  for (size_t i : {0u, 1u, 2u, 4u, 5u, 6u, 8u, 9u, 10u})
+    EXPECT_NEAR(mid[i], expected[i], 1e-4f);
+}
+
+TEST(FrameInterpolationMath, PaletteRows)
+{
+  std::vector<Row> a = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+  std::vector<Row> b = {{1, 0, 0, 10}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+  EXPECT_TRUE(CanLerpMatrixRows(a, b, {}));
+  const Row mid = LerpRow(a[0], b[0], 0.5f);
+  EXPECT_FLOAT_EQ(mid[3], 5.0f);
+  b[0][3] = 5000;
+  EXPECT_FALSE(CanLerpMatrixRows(a, b, {}));
+  b[0][3] = std::numeric_limits<float>::infinity();
+  EXPECT_FALSE(CanLerpMatrixRows(a, b, {}));
+}
+
+TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)
+{
+  const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5})),
+                                            Entry(2, 20, 200, Make(0, 1, {3, 0, -5}))};
+  const std::vector<MatchEntry> current = {Entry(2, 20, 200, Make(0, 1, {3, 1, -5})),
+                                           Entry(1, 10, 100, Make(0, 1, {0, 1, -5})),
+                                           Entry(3, 30, 300, Make(0, 1, {0, 0, 0}))};
+  MatchStats stats;
+  const std::vector<s32> match = MatchFrames(previous, current, {}, &stats);
+  EXPECT_EQ(match, (std::vector<s32>{1, 0, -1}));
+  EXPECT_EQ(stats.matched, 2u);
+}
+
+TEST(FrameInterpolationMatch, RepeatedDrawsPairByTransformNotOrder)
+{
+  // Item boxes drawn in another order: the closest box pairs.
+  const std::vector<MatchEntry> previous = {Entry(5, 50, 500, Make(0, 1, {0, 0, -100})),
+                                            Entry(5, 50, 500, Make(0, 1, {300, 0, -100})),
+                                            Entry(5, 50, 500, Make(0, 1, {600, 0, -100}))};
+  const std::vector<MatchEntry> current = {Entry(5, 50, 500, Make(0, 1, {602, 0, -100})),
+                                           Entry(5, 50, 500, Make(0, 1, {1, 0, -100})),
+                                           Entry(5, 50, 500, Make(0, 1, {305, 0, -100}))};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{2, 0, 1}));
+}
+
+TEST(FrameInterpolationMatch, PredictionPairsFastRepeatedDraws)
+{
+  // Two look-alike objects 10 units apart moving 8 units per frame: without the previous
+  // frame's prediction, each would pair with the other's old place.
+  std::vector<MatchEntry> previous = {Entry(7, 70, 700, Make(0, 1, {0, 0, -50})),
+                                      Entry(7, 70, 700, Make(0, 1, {10, 0, -50}))};
+  for (MatchEntry& e : previous)
+  {
+    e.has_prediction = true;
+    e.predicted = e.transform;
+    e.predicted[3] += 8.0f;
+  }
+  const std::vector<MatchEntry> current = {Entry(7, 70, 700, Make(0, 1, {18, 0, -50})),
+                                           Entry(7, 70, 700, Make(0, 1, {8, 0, -50}))};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{1, 0}));
+}
+
+TEST(FrameInterpolationMatch, TextureChangeKeepsTheMesh)
+{
+  // An animated texture changes the combined identity; the mesh (geometry) still pairs.
+  const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};
+  const std::vector<MatchEntry> current = {Entry(2, 10, 200, Make(0, 1, {0, 0.5f, -5}))};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{0}));
+}
+
+TEST(FrameInterpolationMatch, DeformedMeshPairsByMaterial)
+{
+  // CPU-deformed vertices change the geometry; the material (stable) pairs.
+  const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};
+  const std::vector<MatchEntry> current = {Entry(2, 11, 100, Make(0, 1, {0, 0, -5}))};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{0}));
+}
+
+TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
+{
+  const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};
+  const std::vector<MatchEntry> current = {Entry(2, 20, 200, Make(0, 1, {0, 0, -5}))};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{-1}));
+
+  // A palette draw never pairs with a one-matrix draw.
+  MatchEntry indexed = Entry(1, 10, 100, Make(0, 1, {0, 0, -5}));
+  indexed.indexed = true;
+  EXPECT_EQ(MatchFrames(previous, std::vector<MatchEntry>{indexed}, {}), (std::vector<s32>{-1}));
+}
+
+TEST(FrameInterpolationMatch, PalettesPairByTheirRows)
+{
+  std::array<Row, 64> rows_a{}, rows_b{}, rows_c{};
+  for (std::array<Row, 64>* rows : {&rows_a, &rows_b, &rows_c})
+  {
+    for (u32 i = 0; i < 64; i += 3)
+    {
+      (*rows)[i] = {1, 0, 0, 0};
+      if (i + 1 < 64)
+        (*rows)[i + 1] = {0, 1, 0, 0};
+      if (i + 2 < 64)
+        (*rows)[i + 2] = {0, 0, 1, 0};
+    }
+  }
+  rows_a[0][3] = 0;
+  rows_b[0][3] = 100;
+  rows_c[0][3] = 2;
+  const auto make = [](const std::array<Row, 64>& rows, u64 mask) {
+    MatchEntry e;
+    e.combined = 9;
+    e.stable = 90;
+    e.indexed = true;
+    e.rows = rows.data();
+    e.rows_mask = mask;
+    return e;
+  };
+  // Two racers with the same model: each pairs with its own previous pose.
+  const std::vector<MatchEntry> previous = {make(rows_a, 0b1001), make(rows_b, 0b1001)};
+  const std::vector<MatchEntry> current = {make(rows_b, 0b1001), make(rows_c, 0b1001)};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{1, 0}));
+  // Different matrix slots do not pair.
+  const std::vector<MatchEntry> other_slots = {make(rows_a, 0b0011)};
+  EXPECT_EQ(MatchFrames(std::vector<MatchEntry>{make(rows_a, 0b1001)}, other_slots, {}),
+            (std::vector<s32>{-1}));
+}
+
+TEST(FrameInterpolationClock, SteadyFramesBlendOverOnePeriod)
+{
+  PlaybackClock clock;
+  u64 t = 1'000'000;
+  clock.OnSeal(t, false);
+  EXPECT_EQ(clock.GetWeight(t + 5000), 1.0f);  // no previous frame
+  for (int i = 0; i < 30; ++i)
+  {
+    t += 16667;
+    clock.OnSeal(t, true);
+  }
+  EXPECT_NEAR(clock.GetPeriodUs(), 16667.0, 50.0);
+  const u64 b = clock.GetBoundaryUs();
+  EXPECT_FLOAT_EQ(clock.GetWeight(b), 0.0f);
+  EXPECT_NEAR(clock.GetWeight(b + 8333), 0.5f, 0.01f);
+  EXPECT_FLOAT_EQ(clock.GetWeight(b + 40000), 1.0f);  // never extrapolated
+  EXPECT_FLOAT_EQ(clock.GetWeight(b - 3000), 0.0f);
+}
+
+TEST(FrameInterpolationClock, EachBlendStartsAtItsSeal)
+{
+  PlaybackClock clock;
+  u64 t = 1'000'000;
+  clock.OnSeal(t, false);
+  for (int i = 0; i < 30; ++i)
+  {
+    t += 16667;
+    clock.OnSeal(t, true);
+  }
+  // Seal jitter: a late seal starts its blend from the previous frame, where the last blend
+  // ended, instead of jumping ahead.
+  const u64 late = t + 16667 + 3000;
+  clock.OnSeal(late, true);
+  EXPECT_EQ(clock.GetBoundaryUs(), late);
+  EXPECT_FLOAT_EQ(clock.GetWeight(late), 0.0f);
+  // Jitter does not move the period much.
+  EXPECT_NEAR(clock.GetPeriodUs(), 16667.0, 300.0);
+  // A cut (not continuous) shows the frame at once.
+  clock.OnSeal(late + 16667, false);
+  EXPECT_FLOAT_EQ(clock.GetWeight(late + 16667 + 1000), 1.0f);
+}
+
+TEST(FrameInterpolationClock, ThirtyFpsGames)
+{
+  PlaybackClock clock;
+  u64 t = 1'000'000;
+  clock.OnSeal(t, false);
+  for (int i = 0; i < 60; ++i)
+  {
+    t += 33333;
+    clock.OnSeal(t, true);
+  }
+  EXPECT_NEAR(clock.GetPeriodUs(), 33333.0, 500.0);
+  EXPECT_NEAR(clock.GetWeight(clock.GetBoundaryUs() + 16667), 0.5f, 0.02f);
+}

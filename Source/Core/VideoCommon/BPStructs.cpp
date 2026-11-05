@@ -44,6 +44,7 @@
 #include "VideoCommon/XFStateManager.h"
 
 #ifdef ENABLE_VR
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #endif
 
@@ -389,6 +390,12 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         g_texture_cache->CopyRenderTargetToTexture(std::ref(resolved_data));
 
         auto& system = Core::System::GetInstance();
+
+#ifdef ENABLE_VR
+        // VR frame interpolation: the frame just copied is complete. Sealed before the frame-end
+        // event, which commits the next frame's Camera Anchor.
+        VR::FrameInterpolation::Seal();
+#endif
 
         // This is as closest as we have to an "end of the frame"
         // It works 99% of the time.

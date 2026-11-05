@@ -33,6 +33,9 @@
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/XFMemory.h"
+#ifdef ENABLE_VR
+#include "VideoCommon/VR/FrameInterpolation.h"
+#endif
 
 VideoConfig g_Config;
 VideoConfig g_ActiveConfig;
@@ -262,6 +265,11 @@ void VideoConfig::Refresh()
   vr_perf_counters = Config::Get(Config::GFX_VR_PERF_COUNTERS);
   vr_d3d12_dred = Config::Get(Config::GFX_VR_D3D12_DRED);
   vr_eager_heartbeat = Config::Get(Config::GFX_VR_EAGER_HEARTBEAT);
+  vr_frame_interpolation = Config::Get(Config::GFX_VR_FRAME_INTERPOLATION);
+  vr_frame_interpolation_debug_weight =
+      Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT);
+  vr_frame_interpolation_log = Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_LOG);
+  vr_frame_interpolation_dump = Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_DUMP);
   if (!Config::GetAsString(Config::GFX_VR_REFERENCE_SPACE_MODE.GetLocation()) &&
       vr_use_openxr_play_space_center)
   {
@@ -555,6 +563,10 @@ void CheckForConfigChanges()
   {
     OSD::AddMessage("Video config changed, reloading shaders.", OSD::Duration::NORMAL);
     g_gfx->WaitForGPUIdle();
+#ifdef ENABLE_VR
+    // Retained frames point to the pipelines the reload destroys.
+    VR::FrameInterpolation::DropFrames("shaders reloaded");
+#endif
     g_vertex_manager->InvalidatePipelineObject();
     g_shader_cache->Reload(new_host_config);
     g_framebuffer_manager->RecompileShaders();

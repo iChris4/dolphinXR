@@ -35,6 +35,7 @@
 #include "VideoCommon/XFMemory.h"
 #ifdef ENABLE_VR
 #include "VideoCommon/VR/AgentCapture.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #endif
 
 namespace VertexLoaderManager
@@ -472,6 +473,10 @@ int RunVertices(int vtx_attr_group, OpcodeDecoder::Primitive primitive, int coun
       count -= run;
       DataReader dst = g_vertex_manager->PrepareForAdditionalData(primitive, run, stride,
                                                                   cullall || can_cpu_cull);
+#ifdef ENABLE_VR
+      if (VR::FrameInterpolation::IsRecording()) [[unlikely]]
+        g_vertex_manager->AddInterpolationSource(loader, src, static_cast<u32>(run));
+#endif
       HideObjectEngine::Engine& hide_engine = HideObjectEngine::Engine::GetInstance();
       hide_engine.CaptureVertexPrefix(src, static_cast<size_t>(run) * loader->m_vertex_size);
       // A picked hide code's preview: what it would hide is drawn pink.

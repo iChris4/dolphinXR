@@ -1255,6 +1255,12 @@ void OpenXRManager::StopFrameThread()
   }
   m_frame_thread.join();
   m_frame_thread_running.store(false, std::memory_order_release);
+  {
+    // Nobody asks for replays without the pacing thread.
+    std::lock_guard<std::mutex> lock(m_publish_mutex);
+    m_replay_request_pending.store(false, std::memory_order_release);
+    m_replay_answer_serial = m_replay_request_serial;
+  }
   INFO_LOG_FMT(OPENXR, "OpenXR: XR pacing thread stopped.");
 }
 
@@ -1403,7 +1409,13 @@ void OpenXRManager::DestroySession()
     std::lock_guard<std::mutex> lock(m_publish_mutex);
     m_published_frame = {};
     m_publish_serial = 0;
+    m_replay_request = {};
+    m_replay_request_serial = 0;
+    m_replay_answer_serial = 0;
+    m_replay_request_pending.store(false, std::memory_order_release);
   }
+  m_replay_available.store(false, std::memory_order_release);
+  m_replay_submit_views = nullptr;
   m_video_handoff_active.store(0, std::memory_order_release);
 
   m_views = {};
@@ -1453,6 +1465,72 @@ void OpenXRManager::PublishFrame(const std::array<XrCompositionLayerProjectionVi
   m_publish_cv.notify_all();
 }
 
+void OpenXRManager::SetReplayAvailable(bool available)
+{
+  if (m_replay_available.exchange(available, std::memory_order_acq_rel) == available)
+    return;
+  std::lock_guard<std::mutex> lock(m_publish_mutex);
+  // A request nobody will draw now is answered, so the pacing thread does not wait for it.
+  if (!available && m_replay_request_pending.exchange(false, std::memory_order_acq_rel))
+    m_replay_answer_serial = std::max(m_replay_answer_serial, m_replay_request.serial);
+  m_publish_cv.notify_all();
+}
+
+std::optional<OpenXRManager::ReplayRequest> OpenXRManager::TakeReplayRequest()
+{
+  std::lock_guard<std::mutex> lock(m_publish_mutex);
+  if (!m_replay_request_pending.exchange(false, std::memory_order_acq_rel))
+    return std::nullopt;
+  return m_replay_request;
+}
+
+void OpenXRManager::AnswerReplayRequest(u64 serial)
+{
+  std::lock_guard<std::mutex> lock(m_publish_mutex);
+  m_replay_answer_serial = std::max(m_replay_answer_serial, serial);
+  m_publish_cv.notify_all();
+}
+
+bool OpenXRManager::RequestReplayForFrame(XrTime display_time, u64* out_serial)
+{
+  *out_serial = 0;
+  // The views this headset frame will be shown from. Only xrLocateViews: the video thread owns
+  // the live pose state (m_eye_views, the home position, recentering).
+  XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
+  locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+  locate_info.displayTime = display_time;
+  locate_info.space = m_reference_space;
+  XrViewState view_state{XR_TYPE_VIEW_STATE};
+  std::array<XrView, 2> views{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
+  uint32_t view_count = static_cast<uint32_t>(views.size());
+  if (XR_FAILED(xrLocateViews(m_session, &locate_info, &view_state, view_count, &view_count,
+                              views.data())) ||
+      view_count < 2 || (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0)
+  {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(m_publish_mutex);
+  // One request at a time. One the video thread already took is being drawn: wait for it. One
+  // still in the mailbox takes this frame's views instead.
+  const bool outstanding = m_replay_answer_serial < m_replay_request_serial;
+  if (outstanding && !m_replay_request_pending.load(std::memory_order_acquire))
+  {
+    *out_serial = m_replay_request_serial;
+    return false;
+  }
+  if (!outstanding)
+    ++m_replay_request_serial;
+  m_replay_request.serial = m_replay_request_serial;
+  m_replay_request.display_time = display_time;
+  for (size_t eye = 0; eye < views.size(); ++eye)
+    m_replay_request.views[eye] = {views[eye].pose, views[eye].fov};
+  m_replay_request.swapchain_generation = m_swapchain_generation.load();
+  m_replay_request_pending.store(true, std::memory_order_release);
+  *out_serial = m_replay_request_serial;
+  return true;
+}
+
 void OpenXRManager::PublishQuadFrame(const std::array<XrCompositionLayerQuad, 2>& quads,
                                      uint32_t quad_count)
 {
@@ -1494,6 +1572,8 @@ void OpenXRManager::FrameThreadLoop()
   u64 stats_start_us = Common::Timer::NowUs();
   u32 stat_cycles = 0, stat_fresh = 0, stat_repeat = 0, stat_empty = 0;
   u32 stat_handoff_waited = 0;  // 50us slices spent waiting out a video-thread handoff
+  // Frame-first cycles that asked for a replay, and those whose replay was not ready in time.
+  u32 stat_replays_requested = 0, stat_replays_late = 0;
   double stat_wait_ms = 0.0, stat_end_ms = 0.0, stat_content_wait_ms = 0.0;
 
   // Smoothed xrEndFrame cost. Cheap on Quest (~0.5ms) but 1–5ms on PC runtimes like
@@ -1543,13 +1623,18 @@ void OpenXRManager::FrameThreadLoop()
       continue;
     }
 
-    if (!eager_heartbeat)
+    // Frame-first (VR frame interpolation): a sealed game frame can be drawn again for any
+    // headset frame, so every display period gets a frame drawn from its own head pose. The
+    // cycle starts without waiting for the game, then asks the video thread for a replay.
+    const bool frame_first = m_replay_available.load(std::memory_order_acquire);
+    if (!eager_heartbeat && !frame_first)
     {
       // Pace to the game: block here (outside the XR frame protocol) until a frame is
       // published or the keep-alive interval elapses.
       std::unique_lock<std::mutex> lock(m_publish_mutex);
       m_publish_cv.wait_for(lock, std::chrono::milliseconds(150), [&] {
         return m_publish_serial != consumed_serial ||
+               m_replay_available.load(std::memory_order_acquire) ||
                m_frame_thread_should_exit.load(std::memory_order_acquire) ||
                m_frame_thread_pause_requested.load(std::memory_order_acquire);
       });
@@ -1592,18 +1677,35 @@ void OpenXRManager::FrameThreadLoop()
       if (static_cast<int64_t>(last_cycle_us) * 1000 > period_ns + period_ns / 4)
         budget_ns = 0;
       // Lazy mode already waited for content before the cycle started; just consume.
-      if (!eager_heartbeat)
+      if (!eager_heartbeat && !frame_first)
         budget_ns = 0;
 
+      // Frame-first: the replay for this display time, waited for as long as the content
+      // wait above allows. A late one is shown by a later cycle (it is never dropped: once its
+      // image is released, the views of the frame shown must be its own).
+      u64 replay_serial = 0;
+      if (frame_first)
+      {
+        if (RequestReplayForFrame(m_frame_state.predictedDisplayTime, &replay_serial))
+          Core::System::GetInstance().GetFifo().WakeGpuThread();
+        if (replay_serial != 0)
+          stat_replays_requested++;
+      }
+
       std::unique_lock<std::mutex> lock(m_publish_mutex);
-      if (budget_ns > 0 && m_publish_serial == consumed_serial)
+      const auto content_ready = [&] {
+        return replay_serial != 0 ? m_replay_answer_serial >= replay_serial :
+                                    m_publish_serial != consumed_serial;
+      };
+      if (budget_ns > 0 && !content_ready())
       {
         m_publish_cv.wait_for(lock, std::chrono::nanoseconds(budget_ns), [&] {
-          return m_publish_serial != consumed_serial ||
-                 m_frame_thread_should_exit.load(std::memory_order_acquire) ||
+          return content_ready() || m_frame_thread_should_exit.load(std::memory_order_acquire) ||
                  m_frame_thread_pause_requested.load(std::memory_order_acquire);
         });
       }
+      if (replay_serial != 0 && !content_ready())
+        stat_replays_late++;
       if (m_publish_serial != consumed_serial)
       {
         last_frame = m_published_frame;
@@ -1698,15 +1800,16 @@ void OpenXRManager::FrameThreadLoop()
       INFO_LOG_FMT(OPENXR,
                    "XRPacing: {:.1f} cycles/s (fresh={} repeat={} empty={}) | per cycle: "
                    "xrWaitFrame={:.2f}ms content_wait={:.2f}ms xrEndFrame={:.2f}ms | "
-                   "handoff_waits={} (x50us)",
-                   stat_cycles / ((now_us - stats_start_us) / 1'000'000.0), stat_fresh,
-                   stat_repeat, stat_empty, stat_wait_ms / stat_cycles,
-                   stat_content_wait_ms / stat_cycles, stat_end_ms / stat_cycles,
-                   stat_handoff_waited);
+                   "handoff_waits={} (x50us) | replays requested={} late={}",
+                   stat_cycles / ((now_us - stats_start_us) / 1'000'000.0), stat_fresh, stat_repeat,
+                   stat_empty, stat_wait_ms / stat_cycles, stat_content_wait_ms / stat_cycles,
+                   stat_end_ms / stat_cycles, stat_handoff_waited, stat_replays_requested,
+                   stat_replays_late);
       LogGameStall(stat_fresh == 0);
       stats_start_us = now_us;
       stat_cycles = stat_fresh = stat_repeat = stat_empty = 0;
       stat_handoff_waited = 0;
+      stat_replays_requested = stat_replays_late = 0;
       stat_wait_ms = stat_end_ms = stat_content_wait_ms = 0.0;
     }
   }
@@ -3564,6 +3667,11 @@ XrQuaternionf AgentRotation(const OpenXRManager::AgentPose& pose)
 
 void OpenXRManager::ApplyAgentHeadPose()
 {
+  ApplyAgentHeadPoseTo(m_eye_views);
+}
+
+void OpenXRManager::ApplyAgentHeadPoseTo(std::array<XREyeView, 2>& views) const
+{
   if (!m_agent_poses_active.load(std::memory_order_acquire))
     return;
   const std::optional<AgentPose> head = GetAgentPose(AgentPoseTarget::Head);
@@ -3572,8 +3680,8 @@ void OpenXRManager::ApplyAgentHeadPose()
 
   // The tracked head: the eyes' centre and the left eye's orientation, or no rotation and a
   // 64 mm IPD when nothing is tracked. The eyes keep their offsets and rotations from it.
-  const XrPosef left = m_eye_views[0].pose;
-  const XrPosef right = m_eye_views[1].pose;
+  const XrPosef left = views[0].pose;
+  const XrPosef right = views[1].pose;
   const bool tracked = !IsZeroQuaternion(left.orientation);
   const XrQuaternionf tracked_rotation =
       tracked ? left.orientation : XrQuaternionf{0.0f, 0.0f, 0.0f, 1.0f};
@@ -3588,7 +3696,7 @@ void OpenXRManager::ApplyAgentHeadPose()
                                     home.z + head->position[2]};
   for (size_t eye = 0; eye < 2; ++eye)
   {
-    XrPosef& pose = m_eye_views[eye].pose;
+    XrPosef& pose = views[eye].pose;
     const XrVector3f offset =
         tracked ? RotateVector(inverse, {pose.position.x - center.x, pose.position.y - center.y,
                                          pose.position.z - center.z}) :
@@ -3898,41 +4006,55 @@ void OpenXRManager::EnsureHomePositionFromCurrentViews() const
 std::array<XREyeView, 2> OpenXRManager::GetTrackingAdjustedEyeViews() const
 {
   EnsureHomePositionFromCurrentViews();
+  return AdjustViewsForTracking(m_eye_views, g_ActiveConfig.vr_tracking_mode, m_home_position);
+}
 
-  std::array<XREyeView, 2> eye_views = m_eye_views;
-  if (g_ActiveConfig.vr_tracking_mode == OpenXRTrackingMode::Full6DoF)
+std::array<XREyeView, 2>
+OpenXRManager::AdjustViewsForTracking(const std::array<XREyeView, 2>& views,
+                                      OpenXRTrackingMode mode, const XrVector3f& home_position)
+{
+  std::array<XREyeView, 2> eye_views = views;
+  if (mode == OpenXRTrackingMode::Full6DoF)
     return eye_views;
 
-  const float center_x = 0.5f * (m_eye_views[0].pose.position.x + m_eye_views[1].pose.position.x);
-  const float center_y = 0.5f * (m_eye_views[0].pose.position.y + m_eye_views[1].pose.position.y);
-  const float center_z = 0.5f * (m_eye_views[0].pose.position.z + m_eye_views[1].pose.position.z);
+  const float center_x = 0.5f * (views[0].pose.position.x + views[1].pose.position.x);
+  const float center_y = 0.5f * (views[0].pose.position.y + views[1].pose.position.y);
+  const float center_z = 0.5f * (views[0].pose.position.z + views[1].pose.position.z);
 
-  if (g_ActiveConfig.vr_tracking_mode == OpenXRTrackingMode::Rotation3DoF)
+  if (mode == OpenXRTrackingMode::Rotation3DoF)
   {
     for (uint32_t eye = 0; eye < 2; ++eye)
     {
-      eye_views[eye].pose.position.x =
-          m_home_position.x + (m_eye_views[eye].pose.position.x - center_x);
-      eye_views[eye].pose.position.y =
-          m_home_position.y + (m_eye_views[eye].pose.position.y - center_y);
-      eye_views[eye].pose.position.z =
-          m_home_position.z + (m_eye_views[eye].pose.position.z - center_z);
+      eye_views[eye].pose.position.x = home_position.x + (views[eye].pose.position.x - center_x);
+      eye_views[eye].pose.position.y = home_position.y + (views[eye].pose.position.y - center_y);
+      eye_views[eye].pose.position.z = home_position.z + (views[eye].pose.position.z - center_z);
     }
     return eye_views;
   }
 
-  const float dx = m_eye_views[1].pose.position.x - m_eye_views[0].pose.position.x;
-  const float dy = m_eye_views[1].pose.position.y - m_eye_views[0].pose.position.y;
-  const float dz = m_eye_views[1].pose.position.z - m_eye_views[0].pose.position.z;
+  const float dx = views[1].pose.position.x - views[0].pose.position.x;
+  const float dy = views[1].pose.position.y - views[0].pose.position.y;
+  const float dz = views[1].pose.position.z - views[0].pose.position.z;
   const float half_ipd = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
 
   eye_views[0].pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
   eye_views[1].pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-  eye_views[0].pose.position = {m_home_position.x - half_ipd, m_home_position.y,
-                                m_home_position.z};
-  eye_views[1].pose.position = {m_home_position.x + half_ipd, m_home_position.y,
-                                m_home_position.z};
+  eye_views[0].pose.position = {home_position.x - half_ipd, home_position.y, home_position.z};
+  eye_views[1].pose.position = {home_position.x + half_ipd, home_position.y, home_position.z};
   return eye_views;
+}
+
+OpenXRManager::ReplayViews
+OpenXRManager::PrepareReplayViews(const std::array<XREyeView, 2>& raw) const
+{
+  ReplayViews views;
+  std::array<XREyeView, 2> located = raw;
+  ApplyAgentHeadPoseTo(located);
+  views.rendered =
+      AdjustViewsForTracking(located, g_ActiveConfig.vr_tracking_mode, m_home_position);
+  views.submitted =
+      g_ActiveConfig.vr_tracking_mode == OpenXRTrackingMode::None ? located : views.rendered;
+  return views;
 }
 
 namespace
@@ -4543,6 +4665,26 @@ void OpenXRManager::GetTrackedEyeProjectionRows(
 std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_per_meter,
                                                                    bool apply_game_camera) const
 {
+  // GetTrackingAdjustedEyeViews first: it may set the home position the snapshot reads.
+  const std::array<XREyeView, 2> eye_views = GetTrackingAdjustedEyeViews();
+  return ComputeEyeRigsFrom(eye_views, CaptureRigSnapshot(), units_per_meter, apply_game_camera);
+}
+
+OpenXRManager::RigSnapshot OpenXRManager::CaptureRigSnapshot() const
+{
+  RigSnapshot rig;
+  rig.home_position = m_home_position;
+  rig.camera_pitch = m_game_camera_pitch.load(std::memory_order_relaxed);
+  rig.anchor_rotation_active = m_camera_anchor_rotation_active;
+  rig.anchor_rotation = m_camera_anchor_rotation;
+  rig.anchor_position = m_camera_anchor_position;
+  return rig;
+}
+
+std::array<OpenXRManager::EyeRig, 2>
+OpenXRManager::ComputeEyeRigsFrom(const std::array<XREyeView, 2>& eye_views, const RigSnapshot& rig,
+                                  float units_per_meter, bool apply_game_camera) const
+{
   const float s = std::max(units_per_meter, 0.0001f);
   constexpr float DEG_TO_RAD = 0.01745329252f;
   const float lean_back_rad =
@@ -4561,8 +4703,7 @@ std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_p
           g_ActiveConfig.vr_camera_height * s :
           0.0f;
 
-  const std::array<XREyeView, 2> eye_views = GetTrackingAdjustedEyeViews();
-  const float camera_pitch = m_game_camera_pitch.load(std::memory_order_relaxed);
+  const float camera_pitch = rig.camera_pitch;
   const float pitch_cos = std::cos(camera_pitch), pitch_sin = std::sin(camera_pitch);
 
   // Agent look offset (SetAgentLookOffset): L = Ry(-yaw) * Rx(pitch) * Rz(roll), applied like a
@@ -4654,9 +4795,9 @@ std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_p
     float m00 = r00, m01 = r01, m02 = r02;
     float m10 = r10, m11 = r11, m12 = r12;
     float m20 = r20, m21 = r21, m22 = r22;
-    if (apply_game_camera && m_camera_anchor_rotation_active)
+    if (apply_game_camera && rig.anchor_rotation_active)
     {
-      const std::array<float, 9>& A = m_camera_anchor_rotation;
+      const std::array<float, 9>& A = rig.anchor_rotation;
       m00 = A[0] * r00 + A[1] * r10 + A[2] * r20;
       m01 = A[0] * r01 + A[1] * r11 + A[2] * r21;
       m02 = A[0] * r02 + A[1] * r12 + A[2] * r22;
@@ -4670,9 +4811,9 @@ std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_p
 
     // Eye position relative to home, in game units.
     // Includes both IPD offset (per-eye) and head positional tracking (shared).
-    float ex = (eye_pos_xr.x - m_home_position.x) * s;
-    float ey = (eye_pos_xr.y - m_home_position.y) * s;
-    float ez = (eye_pos_xr.z - m_home_position.z) * s;
+    float ex = (eye_pos_xr.x - rig.home_position.x) * s;
+    float ey = (eye_pos_xr.y - rig.home_position.y) * s;
+    float ez = (eye_pos_xr.z - rig.home_position.z) * s;
     if (look_offset)
     {
       const float rx = ex, ry = ey, rz = ez;
@@ -4688,11 +4829,11 @@ std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_p
       // head orientation. This keeps head tracking anchored like freelook offsets.
       ez += camera_forward_units;
     }
-    if (apply_game_camera && m_camera_anchor_rotation_active)
+    if (apply_game_camera && rig.anchor_rotation_active)
     {
       // The offsets above are rig-space; rotate them into view space so IPD, room
       // tracking and the fixed camera offsets stay aligned with the turned rig.
-      const std::array<float, 9>& A = m_camera_anchor_rotation;
+      const std::array<float, 9>& A = rig.anchor_rotation;
       const float rx = ex, ry = ey, rz = ez;
       ex = A[0] * rx + A[1] * ry + A[2] * rz;
       ey = A[3] * rx + A[4] * ry + A[5] * rz;
@@ -4720,9 +4861,9 @@ std::array<OpenXRManager::EyeRig, 2> OpenXRManager::ComputeEyeRigs(float units_p
     // capture is gated on the enable toggle, so disabling glides the camera home.
     if (apply_game_camera)
     {
-      ex += m_camera_anchor_position[0];
-      ey += m_camera_anchor_position[1];
-      ez += m_camera_anchor_position[2];
+      ex += rig.anchor_position[0];
+      ey += rig.anchor_position[1];
+      ez += rig.anchor_position[2];
     }
 
     rigs[eye].m = {{{m00, m01, m02}, {m10, m11, m12}, {m20, m21, m22}}};
@@ -4736,8 +4877,23 @@ void OpenXRManager::GetEyeProjectionRowsImpl(float units_per_meter, bool apply_g
                                              std::array<std::array<float, 4>, 4>& out_proj_rows,
                                              std::array<std::array<float, 4>, 2>& out_z_rows) const
 {
-  const std::array<EyeRig, 2> rigs = ComputeEyeRigs(units_per_meter, apply_game_camera);
+  ProjectionRowsFromRigs(ComputeEyeRigs(units_per_meter, apply_game_camera), out_proj_rows,
+                         out_z_rows);
+}
 
+void OpenXRManager::GetReplayEyeProjectionRows(
+    const std::array<XREyeView, 2>& rendered, const RigSnapshot& rig, float units_per_meter,
+    bool apply_game_camera, std::array<std::array<float, 4>, 4>& out_proj_rows,
+    std::array<std::array<float, 4>, 2>& out_z_rows) const
+{
+  ProjectionRowsFromRigs(ComputeEyeRigsFrom(rendered, rig, units_per_meter, apply_game_camera),
+                         out_proj_rows, out_z_rows);
+}
+
+void OpenXRManager::ProjectionRowsFromRigs(const std::array<EyeRig, 2>& rigs,
+                                           std::array<std::array<float, 4>, 4>& out_proj_rows,
+                                           std::array<std::array<float, 4>, 2>& out_z_rows)
+{
   for (uint32_t eye = 0; eye < 2; ++eye)
   {
     const EyeRig& rig = rigs[eye];

@@ -66,6 +66,7 @@
 #include "VideoCommon/XFMemory.h"
 #ifdef ENABLE_VR
 #include "VideoCommon/VR/AgentCapture.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 #endif
@@ -3740,6 +3741,22 @@ void TextureCacheBase::CopyEFBToCacheEntry(
   g_gfx->Draw(0, 3);
   g_gfx->EndUtilityDrawing();
   entry->texture->FinishedRendering();
+
+#ifdef ENABLE_VR
+  // VR frame interpolation: a replay of this frame makes the same copies from its own EFB (the
+  // effects drawn with them follow the blended scene), and ends with the same XFB copy pass.
+  if (dst_format == EFBCopyFormat::XFB && !is_depth_copy)
+  {
+    VR::FrameInterpolation::RecordXFBCopy(copy_pipeline, &uniforms, sizeof(uniforms), linear_filter,
+                                          resolve_rect, entry, coverage_texture != nullptr);
+  }
+  else
+  {
+    VR::FrameInterpolation::RecordTextureCopy(copy_pipeline, &uniforms, sizeof(uniforms),
+                                              linear_filter, resolve_rect, is_depth_copy,
+                                              *entry->texture, coverage_texture != nullptr);
+  }
+#endif
 }
 
 void TextureCacheBase::CopyEFB(AbstractStagingTexture* dst,

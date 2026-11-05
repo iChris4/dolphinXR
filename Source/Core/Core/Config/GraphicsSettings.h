@@ -281,6 +281,14 @@ extern const Info<bool> GFX_VR_PIN_EMULATION_CORES;
 // (the default on every platform): pace to the game's cadence so the runtime's SSW/ASW
 // motion smoothing engages; heartbeat only as a keep-alive.
 extern const Info<bool> GFX_VR_EAGER_HEARTBEAT;
+// VR frame interpolation (VideoCommon/VR/FrameInterpolation): every headset frame is a new image,
+// the last game frame drawn again from that frame's head pose. Debug: a fixed interpolation weight
+// (< 0 = live), the 1 s XRInterp log line, and, while on, a dump of a replay next to the game's two
+// frames every second.
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION;
+extern const Info<float> GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT;
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_LOG;
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_DUMP;
 extern const Info<bool> GFX_VR_AUTO_VBI_FROM_HMD;
 extern const Info<bool> GFX_VR_EXACT_SCREEN_DEPTH;
 // Auto-detect ortho draws sampling EFB copies (bloom, motion blur, post-processing) and render

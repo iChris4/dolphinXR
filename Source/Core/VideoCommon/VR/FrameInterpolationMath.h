@@ -1,0 +1,117 @@
+// Copyright 2026 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <array>
+#include <span>
+#include <vector>
+
+#include "Common/CommonTypes.h"
+
+// The pure part of VR frame interpolation (VR::FrameInterpolation): blending a draw's transform
+// between two game frames, and finding which draw of the previous frame a draw continues.
+// Follows the Aurora GX layer's frame interpolation (the Mario Kart Wii recompilation).
+namespace VR::FrameInterpolation
+{
+// A 3x4 row-major affine transform: the rows of a GX position matrix (x' = row0 . (x, y, z, 1)).
+using Affine = std::array<float, 12>;
+using Row = std::array<float, 4>;
+
+// How far a draw may move in one game frame before it is a cut (a teleport, a camera cut) drawn
+// without blending: the base distance, or a share of its distance from the camera, whichever is
+// larger (a camera turn moves distant scenery far in view space).
+struct TranslationGate
+{
+  float base = 1500.0f;
+  float relative = 0.25f;
+  bool Allows(const std::array<float, 3>& previous, const std::array<float, 3>& current) const;
+};
+
+// Two transforms of a draw prepared once, evaluated at any weight (0 = previous, 1 = current).
+// The 3x3 part is split into a rotation and an upper-triangular stretch (M = R * U): the rotation
+// is slerped (a wheel spinning past 90 degrees per frame keeps its speed), the stretch and the
+// translation are lerped (shear and non-uniform scale blend too).
+struct AffinePair
+{
+  bool identical = false;
+  std::array<float, 4> q0{}, q1{};  // quaternions (x, y, z, w), q1 on q0's side
+  std::array<float, 6> u0{}, u1{};  // u00 u01 u02 u11 u12 u22
+  std::array<float, 3> t0{}, t1{};
+  bool slerp = false;
+  float angle = 0.0f;
+  float inv_sin = 0.0f;
+};
+
+// False for a pair that must not be blended: non-finite or singular matrices, a mirror flip, or a
+// translation past the gate. with_translation false: 3x3 matrices (normal matrices), the
+// translation column is ignored.
+bool PrepareAffinePair(const Affine& previous, const Affine& current, const TranslationGate& gate,
+                       bool with_translation, AffinePair* out);
+Affine EvaluateAffinePair(const AffinePair& pair, const Affine& current, float weight);
+
+// Matrix palettes (skinning): rows are blended coefficient by coefficient, which keeps the
+// vertices two matrices share together. False when a row is not finite or a matrix moves past the
+// gate (rows: three per matrix).
+bool CanLerpMatrixRows(std::span<const Row> previous, std::span<const Row> current,
+                       const TranslationGate& gate);
+Row LerpRow(const Row& previous, const Row& current, float weight);
+
+// The constant-velocity guess of the next frame's transform (matching only, never drawn).
+Affine ExtrapolateAffine(const Affine& previous, const Affine& current);
+// Sum of the squared differences of the 12 coefficients; infinity when one is not finite.
+double AffineDistanceSquared(const Affine& a, const Affine& b);
+
+// A draw as the matching sees it.
+struct MatchEntry
+{
+  // Identity hashes: everything (combined), the same mesh across a texture change (geometry, 0 =
+  // unknown), and the material only (stable: CPU-deformed meshes, whose vertices change).
+  u64 combined = 0;
+  u64 geometry = 0;
+  u64 stable = 0;
+  // A matrix palette draw: the transform rows (64 rows of the XF matrix memory) and the first rows
+  // of the matrices its vertices use (bit i: rows i, i + 1, i + 2).
+  bool indexed = false;
+  u64 rows_mask = 0;
+  const Row* rows = nullptr;
+  // A one-matrix draw: its transform, and the previous frame's prediction of it.
+  Affine transform{};
+  Affine predicted{};
+  bool has_prediction = false;
+};
+
+struct MatchStats
+{
+  u32 candidates = 0;
+  u32 matched = 0;
+};
+
+// For each current entry, the previous entry it continues, or -1. Three passes: the same draw
+// (combined), the same mesh (geometry), the same material (stable, where draws are also paired in
+// submission order when there are too many to compare). Within a group of look-alike draws the
+// closest transforms pair first.
+std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
+                             std::span<const MatchEntry> current, const TranslationGate& gate,
+                             MatchStats* stats = nullptr);
+
+// When the game frames are shown. From its seal, replays blend from the previous frame (weight 0)
+// to the sealed one (weight 1) over one frame period (the game's, measured): the scene is shown
+// one frame late, and never extrapolated.
+class PlaybackClock
+{
+public:
+  void Reset();
+  // A frame was sealed at now_us. continuous: it follows the previous sealed frame.
+  void OnSeal(u64 now_us, bool continuous);
+  float GetWeight(u64 now_us) const;
+  double GetPeriodUs() const { return m_period_us; }
+  u64 GetBoundaryUs() const { return m_boundary_us; }
+
+private:
+  double m_period_us = 0.0;
+  u64 m_boundary_us = 0;
+  u64 m_last_seal_us = 0;
+  bool m_continuous = false;
+};
+}  // namespace VR::FrameInterpolation

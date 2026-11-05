@@ -264,6 +264,13 @@ const Info<bool> GFX_VR_PIN_EMULATION_CORES{{System::GFX, "VR", "PinEmulationCor
 // Off on every platform: submissions follow the game's frame rate. On re-submits the last frame to
 // fill every display slot (see the pacing loop in OpenXRManager).
 const Info<bool> GFX_VR_EAGER_HEARTBEAT{{System::GFX, "VR", "EagerHeartbeat"}, false};
+const Info<bool> GFX_VR_FRAME_INTERPOLATION{{System::GFX, "VR", "FrameInterpolation"}, false};
+const Info<float> GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT{
+    {System::GFX, "VR", "FrameInterpolationDebugWeight"}, -1.0f};
+const Info<bool> GFX_VR_FRAME_INTERPOLATION_LOG{{System::GFX, "VR", "FrameInterpolationLog"},
+                                                false};
+const Info<bool> GFX_VR_FRAME_INTERPOLATION_DUMP{{System::GFX, "VR", "FrameInterpolationDump"},
+                                                 false};
 #if defined(__ANDROID__) && defined(ENABLE_VR)
 constexpr bool DEFAULT_VR_ANDROID_DIRECT_TO_HMD = true;
 constexpr bool DEFAULT_IMMEDIATE_XFB = true;

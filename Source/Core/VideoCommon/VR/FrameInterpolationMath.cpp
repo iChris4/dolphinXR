@@ -1,0 +1,470 @@
+// Copyright 2026 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "VideoCommon/VR/FrameInterpolationMath.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <unordered_map>
+
+namespace VR::FrameInterpolation
+{
+namespace
+{
+constexpr float MIN_SCALE = 1.0e-5f;
+// Groups with more look-alike pairs than this are not compared pair by pair.
+constexpr size_t MAX_GROUP_EDGES = 16384;
+
+bool IsFinite(const Affine& m)
+{
+  return std::ranges::all_of(m, [](float v) { return std::isfinite(v); });
+}
+
+std::array<float, 3> Translation(const Affine& m)
+{
+  return {m[3], m[7], m[11]};
+}
+
+struct Decomposed
+{
+  std::array<float, 4> q;
+  std::array<float, 6> u;
+};
+
+std::array<float, 4> QuaternionFromRotation(const std::array<std::array<float, 3>, 3>& r)
+{
+  // Shepperd's method. r is row-major.
+  const float trace = r[0][0] + r[1][1] + r[2][2];
+  std::array<float, 4> q;
+  if (trace > 0.0f)
+  {
+    const float s = std::sqrt(trace + 1.0f) * 2.0f;
+    q = {(r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25f * s};
+  }
+  else if (r[0][0] > r[1][1] && r[0][0] > r[2][2])
+  {
+    const float s = std::sqrt(1.0f + r[0][0] - r[1][1] - r[2][2]) * 2.0f;
+    q = {0.25f * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s};
+  }
+  else if (r[1][1] > r[2][2])
+  {
+    const float s = std::sqrt(1.0f + r[1][1] - r[0][0] - r[2][2]) * 2.0f;
+    q = {(r[0][1] + r[1][0]) / s, 0.25f * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s};
+  }
+  else
+  {
+    const float s = std::sqrt(1.0f + r[2][2] - r[0][0] - r[1][1]) * 2.0f;
+    q = {(r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25f * s, (r[1][0] - r[0][1]) / s};
+  }
+  const float length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  for (float& v : q)
+    v /= length;
+  return q;
+}
+
+std::array<std::array<float, 3>, 3> RotationFromQuaternion(const std::array<float, 4>& q)
+{
+  const float x = q[0], y = q[1], z = q[2], w = q[3];
+  return {{{1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y - z * w), 2.0f * (x * z + y * w)},
+           {2.0f * (x * y + z * w), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z - x * w)},
+           {2.0f * (x * z - y * w), 2.0f * (y * z + x * w), 1.0f - 2.0f * (x * x + y * y)}}};
+}
+
+// M = R * U by Gram-Schmidt on M's columns. Fails for a singular matrix. A mirror stays in U
+// (negative u22), so R is always a proper rotation.
+bool Decompose(const Affine& m, Decomposed* out)
+{
+  const std::array<float, 3> c0 = {m[0], m[4], m[8]};
+  const std::array<float, 3> c1 = {m[1], m[5], m[9]};
+  const std::array<float, 3> c2 = {m[2], m[6], m[10]};
+  const auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  };
+
+  const float u00 = std::sqrt(dot(c0, c0));
+  if (!(u00 >= MIN_SCALE))
+    return false;
+  const std::array<float, 3> r0 = {c0[0] / u00, c0[1] / u00, c0[2] / u00};
+  const float u01 = dot(r0, c1);
+  const std::array<float, 3> v1 = {c1[0] - u01 * r0[0], c1[1] - u01 * r0[1], c1[2] - u01 * r0[2]};
+  const float u11 = std::sqrt(dot(v1, v1));
+  if (!(u11 >= MIN_SCALE))
+    return false;
+  const std::array<float, 3> r1 = {v1[0] / u11, v1[1] / u11, v1[2] / u11};
+  const std::array<float, 3> r2 = {r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2],
+                                   r0[0] * r1[1] - r0[1] * r1[0]};
+  const float u02 = dot(r0, c2);
+  const float u12 = dot(r1, c2);
+  const float u22 = dot(r2, c2);
+  if (!(std::abs(u22) >= MIN_SCALE))
+    return false;
+
+  // R's columns are r0, r1, r2.
+  const std::array<std::array<float, 3>, 3> r = {
+      {{r0[0], r1[0], r2[0]}, {r0[1], r1[1], r2[1]}, {r0[2], r1[2], r2[2]}}};
+  out->q = QuaternionFromRotation(r);
+  out->u = {u00, u01, u02, u11, u12, u22};
+  return std::ranges::all_of(out->q, [](float v) { return std::isfinite(v); });
+}
+}  // namespace
+
+bool TranslationGate::Allows(const std::array<float, 3>& previous,
+                             const std::array<float, 3>& current) const
+{
+  const float dx = current[0] - previous[0];
+  const float dy = current[1] - previous[1];
+  const float dz = current[2] - previous[2];
+  const float step2 = dx * dx + dy * dy + dz * dz;
+  const float distance2 =
+      std::max(previous[0] * previous[0] + previous[1] * previous[1] + previous[2] * previous[2],
+               current[0] * current[0] + current[1] * current[1] + current[2] * current[2]);
+  const float limit2 = std::max(base * base, relative * relative * distance2);
+  // NaN fails.
+  return step2 <= limit2;
+}
+
+bool PrepareAffinePair(const Affine& previous, const Affine& current, const TranslationGate& gate,
+                       bool with_translation, AffinePair* out)
+{
+  *out = {};
+  if (!IsFinite(previous) || !IsFinite(current))
+    return false;
+  if (previous == current)
+  {
+    out->identical = true;
+    return true;
+  }
+  if (with_translation && !gate.Allows(Translation(previous), Translation(current)))
+    return false;
+
+  Decomposed a, b;
+  if (!Decompose(previous, &a) || !Decompose(current, &b))
+    return false;
+  // A mirror that appears or disappears cannot be blended.
+  if ((a.u[5] < 0.0f) != (b.u[5] < 0.0f))
+    return false;
+
+  float dot = a.q[0] * b.q[0] + a.q[1] * b.q[1] + a.q[2] * b.q[2] + a.q[3] * b.q[3];
+  if (dot < 0.0f)
+  {
+    for (float& v : b.q)
+      v = -v;
+    dot = -dot;
+  }
+  out->q0 = a.q;
+  out->q1 = b.q;
+  out->u0 = a.u;
+  out->u1 = b.u;
+  if (with_translation)
+  {
+    out->t0 = Translation(previous);
+    out->t1 = Translation(current);
+  }
+  // Slerp keeps the angular speed of fast turns; nearly equal rotations are nlerped.
+  if (dot < 0.9995f)
+  {
+    out->slerp = true;
+    out->angle = std::acos(std::min(dot, 1.0f));
+    out->inv_sin = 1.0f / std::sin(out->angle);
+  }
+  return true;
+}
+
+Affine EvaluateAffinePair(const AffinePair& pair, const Affine& current, float weight)
+{
+  if (pair.identical || weight >= 1.0f)
+    return current;
+  const float w = std::max(weight, 0.0f);
+
+  float wa = 1.0f - w, wb = w;
+  if (pair.slerp)
+  {
+    wa = std::sin((1.0f - w) * pair.angle) * pair.inv_sin;
+    wb = std::sin(w * pair.angle) * pair.inv_sin;
+  }
+  std::array<float, 4> q;
+  for (size_t i = 0; i < 4; ++i)
+    q[i] = wa * pair.q0[i] + wb * pair.q1[i];
+  const float length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  if (!(length >= MIN_SCALE))
+    return current;
+  for (float& v : q)
+    v /= length;
+
+  std::array<float, 6> u;
+  for (size_t i = 0; i < 6; ++i)
+    u[i] = pair.u0[i] + (pair.u1[i] - pair.u0[i]) * w;
+  const auto r = RotationFromQuaternion(q);
+  const float u00 = u[0], u01 = u[1], u02 = u[2], u11 = u[3], u12 = u[4], u22 = u[5];
+
+  Affine m;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    m[i * 4 + 0] = r[i][0] * u00;
+    m[i * 4 + 1] = r[i][0] * u01 + r[i][1] * u11;
+    m[i * 4 + 2] = r[i][0] * u02 + r[i][1] * u12 + r[i][2] * u22;
+    m[i * 4 + 3] = pair.t0[i] + (pair.t1[i] - pair.t0[i]) * w;
+  }
+  return m;
+}
+
+bool CanLerpMatrixRows(std::span<const Row> previous, std::span<const Row> current,
+                       const TranslationGate& gate)
+{
+  if (previous.size() != current.size() || previous.size() % 3 != 0)
+    return false;
+  for (size_t i = 0; i < previous.size(); ++i)
+  {
+    for (size_t c = 0; c < 4; ++c)
+    {
+      if (!std::isfinite(previous[i][c]) || !std::isfinite(current[i][c]))
+        return false;
+    }
+  }
+  for (size_t i = 0; i < previous.size(); i += 3)
+  {
+    const std::array<float, 3> t0 = {previous[i][3], previous[i + 1][3], previous[i + 2][3]};
+    const std::array<float, 3> t1 = {current[i][3], current[i + 1][3], current[i + 2][3]};
+    if (!gate.Allows(t0, t1))
+      return false;
+  }
+  return true;
+}
+
+Row LerpRow(const Row& previous, const Row& current, float weight)
+{
+  Row r;
+  for (size_t i = 0; i < 4; ++i)
+    r[i] = previous[i] + (current[i] - previous[i]) * weight;
+  return r;
+}
+
+Affine ExtrapolateAffine(const Affine& previous, const Affine& current)
+{
+  Affine r;
+  for (size_t i = 0; i < r.size(); ++i)
+    r[i] = 2.0f * current[i] - previous[i];
+  return r;
+}
+
+double AffineDistanceSquared(const Affine& a, const Affine& b)
+{
+  double sum = 0.0;
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    const double d = static_cast<double>(a[i]) - static_cast<double>(b[i]);
+    sum += d * d;
+  }
+  return std::isfinite(sum) ? sum : std::numeric_limits<double>::infinity();
+}
+
+namespace
+{
+double RowsDistanceSquared(const MatchEntry& a, const MatchEntry& b)
+{
+  double sum = 0.0;
+  u32 count = 0;
+  for (u64 mask = b.rows_mask; mask != 0; mask &= mask - 1)
+  {
+    const u32 row = static_cast<u32>(std::countr_zero(mask));
+    for (u32 k = 0; k < 3 && row + k < 64; ++k)
+    {
+      for (size_t c = 0; c < 4; ++c)
+      {
+        const double d = static_cast<double>(a.rows[row + k][c]) - b.rows[row + k][c];
+        sum += d * d;
+      }
+    }
+    ++count;
+  }
+  if (count == 0 || !std::isfinite(sum))
+    return std::numeric_limits<double>::infinity();
+  return sum / count;
+}
+
+// How far apart two draws are, for pairing look-alike draws; infinity when they cannot pair.
+double EntryDistance(const MatchEntry& previous, const MatchEntry& current,
+                     const TranslationGate& gate)
+{
+  if (previous.indexed != current.indexed)
+    return std::numeric_limits<double>::infinity();
+  if (current.indexed)
+  {
+    if (previous.rows_mask != current.rows_mask || !previous.rows || !current.rows)
+      return std::numeric_limits<double>::infinity();
+    return RowsDistanceSquared(previous, current);
+  }
+  const Affine& from = previous.has_prediction ? previous.predicted : previous.transform;
+  if (!gate.Allows(Translation(from), Translation(current.transform)))
+    return std::numeric_limits<double>::infinity();
+  return AffineDistanceSquared(from, current.transform);
+}
+
+struct Edge
+{
+  double distance;
+  u32 previous;
+  u32 current;
+};
+}  // namespace
+
+std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
+                             std::span<const MatchEntry> current, const TranslationGate& gate,
+                             MatchStats* stats)
+{
+  std::vector<s32> match(current.size(), -1);
+  std::vector<bool> previous_taken(previous.size(), false);
+  struct Group
+  {
+    std::vector<u32> previous;
+    std::vector<u32> current;
+  };
+  std::unordered_map<u64, Group> groups;
+  std::vector<Edge> edges;
+
+  enum class Pass
+  {
+    Combined,
+    Geometry,
+    Stable
+  };
+  const auto key_of = [](const MatchEntry& e, Pass pass) {
+    return pass == Pass::Combined ? e.combined : pass == Pass::Geometry ? e.geometry : e.stable;
+  };
+
+  for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable})
+  {
+    groups.clear();
+    for (u32 i = 0; i < current.size(); ++i)
+    {
+      const u64 key = key_of(current[i], pass);
+      if (match[i] < 0 && key != 0)
+        groups[key].current.push_back(i);
+    }
+    if (groups.empty())
+      continue;
+    for (u32 i = 0; i < previous.size(); ++i)
+    {
+      if (previous_taken[i])
+        continue;
+      const auto it = groups.find(key_of(previous[i], pass));
+      if (it != groups.end())
+        it->second.previous.push_back(i);
+    }
+
+    for (auto& [key, group] : groups)
+    {
+      if (group.previous.empty())
+        continue;
+      // One of each: the same draw (the blend itself rejects teleports and cuts).
+      if (group.previous.size() == 1 && group.current.size() == 1)
+      {
+        const u32 p = group.previous[0], c = group.current[0];
+        if (previous[p].indexed == current[c].indexed &&
+            (!current[c].indexed || previous[p].rows_mask == current[c].rows_mask))
+        {
+          match[c] = static_cast<s32>(p);
+          previous_taken[p] = true;
+        }
+        continue;
+      }
+
+      if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+      {
+        // Look-alike draws (crowds, item boxes, speed lines): the closest transforms pair first.
+        edges.clear();
+        for (const u32 c : group.current)
+        {
+          for (const u32 p : group.previous)
+          {
+            const double d = EntryDistance(previous[p], current[c], gate);
+            if (std::isfinite(d))
+              edges.push_back({d, p, c});
+          }
+        }
+        std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
+          return a.distance < b.distance ||
+                 (a.distance == b.distance &&
+                  (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
+        });
+        for (const Edge& e : edges)
+        {
+          if (match[e.current] >= 0 || previous_taken[e.previous])
+            continue;
+          match[e.current] = static_cast<s32>(e.previous);
+          previous_taken[e.previous] = true;
+        }
+      }
+      else if (pass == Pass::Stable)
+      {
+        // Too many to compare: in submission order, as long as the steps stay plausible.
+        const size_t n = std::min(group.previous.size(), group.current.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+          const u32 p = group.previous[i], c = group.current[i];
+          if (std::isfinite(EntryDistance(previous[p], current[c], gate)))
+          {
+            match[c] = static_cast<s32>(p);
+            previous_taken[p] = true;
+          }
+        }
+      }
+    }
+  }
+
+  if (stats)
+  {
+    stats->candidates = static_cast<u32>(current.size());
+    stats->matched = static_cast<u32>(std::ranges::count_if(match, [](s32 m) { return m >= 0; }));
+  }
+  return match;
+}
+
+void PlaybackClock::Reset()
+{
+  *this = {};
+}
+
+void PlaybackClock::OnSeal(u64 now_us, bool continuous)
+{
+  constexpr double MIN_PERIOD_US = 6000.0;
+  constexpr double MAX_PERIOD_US = 100000.0;
+  constexpr double DEFAULT_PERIOD_US = 1'000'000.0 / 60.0;
+
+  if (m_period_us <= 0.0)
+    m_period_us = DEFAULT_PERIOD_US;
+
+  if (m_last_seal_us != 0 && now_us > m_last_seal_us && continuous)
+  {
+    // The game's frame period: followed slowly through seal jitter, quickly through a change of
+    // frame rate (a 30 fps game settles on 33 ms).
+    const double interval = static_cast<double>(now_us - m_last_seal_us);
+    if (interval > 0.4 * m_period_us && interval < 3.0 * m_period_us)
+    {
+      const double rate = std::abs(interval - m_period_us) > 0.25 * m_period_us ? 0.2 : 0.05;
+      m_period_us =
+          std::clamp((1.0 - rate) * m_period_us + rate * interval, MIN_PERIOD_US, MAX_PERIOD_US);
+    }
+  }
+  m_last_seal_us = now_us;
+
+  // Each frame's blend starts at its seal: the previous blend has then just reached its frame
+  // (when the seal interval matches the period), so the scene goes on from there. Keeping a
+  // fixed cadence instead held the frame (weight 1) whenever seals ran late of it, then jumped.
+  m_boundary_us = now_us;
+  m_continuous = continuous;
+}
+
+float PlaybackClock::GetWeight(u64 now_us) const
+{
+  if (!m_continuous || m_period_us <= 0.0 || m_boundary_us == 0)
+    return 1.0f;
+  if (now_us <= m_boundary_us)
+    return 0.0f;
+  const double w = static_cast<double>(now_us - m_boundary_us) / m_period_us;
+  return static_cast<float>(std::min(w, 1.0));
+}
+}  // namespace VR::FrameInterpolation

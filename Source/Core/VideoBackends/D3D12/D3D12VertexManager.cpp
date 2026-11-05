@@ -42,6 +42,14 @@ bool VertexManager::Initialize()
     return false;
   }
 
+  // VR frame interpolation keeps whole frames in these three buffers.
+  static constexpr StreamBuffer::RetentionLostCallback on_retention_lost = [] {
+    g_vertex_manager->OnRetainedFramesLost();
+  };
+  m_vertex_stream_buffer.SetRetentionLostCallback(on_retention_lost);
+  m_index_stream_buffer.SetRetentionLostCallback(on_retention_lost);
+  m_uniform_stream_buffer.SetRetentionLostCallback(on_retention_lost);
+
   static constexpr std::array<std::pair<TexelBufferFormat, DXGI_FORMAT>, NUM_TEXEL_BUFFER_FORMATS>
       format_mapping = {{
           {TEXEL_BUFFER_FORMAT_R8_UINT, DXGI_FORMAT_R8_UINT},
@@ -152,7 +160,7 @@ void VertexManager::UpdateVertexShaderConstants()
   if (!vertex_shader_manager.dirty || !ReserveConstantStorage())
     return;
 
-  Gfx::GetInstance()->SetConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer());
+  SetGXConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer());
   std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(), &vertex_shader_manager.constants,
               sizeof(VertexShaderConstants));
   m_uniform_stream_buffer.CommitMemory(sizeof(VertexShaderConstants));
@@ -168,7 +176,7 @@ void VertexManager::UpdateGeometryShaderConstants()
   if (!geometry_shader_manager.dirty || !ReserveConstantStorage())
     return;
 
-  Gfx::GetInstance()->SetConstantBuffer(3, m_uniform_stream_buffer.GetCurrentGPUPointer());
+  SetGXConstantBuffer(3, m_uniform_stream_buffer.GetCurrentGPUPointer());
   std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(), &geometry_shader_manager.constants,
               sizeof(GeometryShaderConstants));
   m_uniform_stream_buffer.CommitMemory(sizeof(GeometryShaderConstants));
@@ -186,7 +194,7 @@ void VertexManager::UpdatePixelShaderConstants()
 
   if (pixel_shader_manager.dirty)
   {
-    Gfx::GetInstance()->SetConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer());
+    SetGXConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer());
     std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(), &pixel_shader_manager.constants,
                 sizeof(PixelShaderConstants));
     m_uniform_stream_buffer.CommitMemory(sizeof(PixelShaderConstants));
@@ -205,7 +213,7 @@ void VertexManager::UpdateCustomShaderConstants()
 
   if (pixel_shader_manager.custom_constants_dirty)
   {
-    Gfx::GetInstance()->SetConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer());
+    SetGXConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer());
     std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(),
                 pixel_shader_manager.custom_constants.data(),
                 pixel_shader_manager.custom_constants.size());
@@ -269,14 +277,12 @@ void VertexManager::UploadAllConstants()
   }
 
   // Update bindings
-  Gfx::GetInstance()->SetConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer() +
-                                               pixel_constants_offset);
-  Gfx::GetInstance()->SetConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer() +
-                                               vertex_constants_offset);
-  Gfx::GetInstance()->SetConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer() +
-                                               custom_pixel_constants_offset);
-  Gfx::GetInstance()->SetConstantBuffer(3, m_uniform_stream_buffer.GetCurrentGPUPointer() +
-                                               geometry_constants_offset);
+  SetGXConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer() + pixel_constants_offset);
+  SetGXConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer() + vertex_constants_offset);
+  SetGXConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer() +
+                             custom_pixel_constants_offset);
+  SetGXConstantBuffer(3,
+                      m_uniform_stream_buffer.GetCurrentGPUPointer() + geometry_constants_offset);
 
   auto& vertex_shader_manager = system.GetVertexShaderManager();
   auto& geometry_shader_manager = system.GetGeometryShaderManager();
@@ -313,11 +319,19 @@ void VertexManager::UploadUtilityUniforms(const void* data, u32 data_size)
   {
     WARN_LOG_FMT(VIDEO, "Executing command buffer while waiting for ext space in uniform buffer");
     Gfx::GetInstance()->ExecuteCommandList(false);
+    // The space a fence frees is only claimed by reserving again (VR frame interpolation keeps
+    // more of the buffer in use than one command list).
+    if (!m_uniform_stream_buffer.ReserveMemory(data_size,
+                                               D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT))
+    {
+      PanicAlertFmt("Failed to allocate {} bytes from the uniform buffer", data_size);
+      return;
+    }
   }
 
-  Gfx::GetInstance()->SetConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer());
-  Gfx::GetInstance()->SetConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer());
-  Gfx::GetInstance()->SetConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer());
+  SetGXConstantBuffer(0, m_uniform_stream_buffer.GetCurrentGPUPointer());
+  SetGXConstantBuffer(1, m_uniform_stream_buffer.GetCurrentGPUPointer());
+  SetGXConstantBuffer(2, m_uniform_stream_buffer.GetCurrentGPUPointer());
   std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(), data, data_size);
   m_uniform_stream_buffer.CommitMemory(data_size);
   ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, data_size);
@@ -386,6 +400,97 @@ bool VertexManager::UploadTexelBuffer(const void* data, u32 data_size, TexelBuff
   Gfx::GetInstance()->SetTextureDescriptor(0, m_texel_buffer_views[format].cpu_handle);
   Gfx::GetInstance()->SetTextureDescriptor(1, m_texel_buffer_views[palette_format].cpu_handle);
   return true;
+}
+
+void VertexManager::SetGXConstantBuffer(u32 slot, D3D12_GPU_VIRTUAL_ADDRESS address)
+{
+  Gfx::GetInstance()->SetConstantBuffer(slot, address);
+  m_gx_constant_addresses[slot] = address;
+}
+
+void VertexManager::MarkRetainedFrameStart()
+{
+  m_vertex_stream_buffer.MarkRetentionFrameStart();
+  m_index_stream_buffer.MarkRetentionFrameStart();
+  m_uniform_stream_buffer.MarkRetentionFrameStart();
+}
+
+void VertexManager::SealRetainedFrame()
+{
+  m_vertex_stream_buffer.SealRetentionFrame();
+  m_index_stream_buffer.SealRetentionFrame();
+  m_uniform_stream_buffer.SealRetentionFrame();
+}
+
+void VertexManager::ClearRetainedFrames()
+{
+  m_vertex_stream_buffer.ClearRetention();
+  m_index_stream_buffer.ClearRetention();
+  m_uniform_stream_buffer.ClearRetention();
+}
+
+std::array<u32, 3> VertexManager::GetRetainedBytes() const
+{
+  return {m_vertex_stream_buffer.GetRetainedBytes(), m_index_stream_buffer.GetRetainedBytes(),
+          m_uniform_stream_buffer.GetRetainedBytes()};
+}
+
+void VertexManager::BindRetainedGXStreams(u32 vertex_stride)
+{
+  // As CommitBuffer: the views span the whole buffers, a draw picks its data by base vertex and
+  // base index.
+  Gfx::GetInstance()->SetVertexBuffer(m_vertex_stream_buffer.GetGPUPointer(),
+                                      m_vertex_srv.cpu_handle, vertex_stride,
+                                      m_vertex_stream_buffer.GetSize());
+  Gfx::GetInstance()->SetIndexBuffer(m_index_stream_buffer.GetGPUPointer(),
+                                     m_index_stream_buffer.GetSize(), DXGI_FORMAT_R16_UINT);
+}
+
+void VertexManager::BindRetainedConstants(u32 slot, u64 address)
+{
+  if (address != 0)
+    Gfx::GetInstance()->SetConstantBuffer(slot, address);
+}
+
+u64 VertexManager::UploadRetainedConstants(u32 slot, const void* data, u32 size)
+{
+  if (!m_uniform_stream_buffer.ReserveMemory(size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT))
+  {
+    WARN_LOG_FMT(VIDEO, "Executing command list while waiting for space in uniform buffer");
+    Gfx::GetInstance()->ExecuteCommandList(false);
+    if (!m_uniform_stream_buffer.ReserveMemory(size,
+                                               D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT))
+    {
+      return 0;
+    }
+  }
+
+  const D3D12_GPU_VIRTUAL_ADDRESS address = m_uniform_stream_buffer.GetCurrentGPUPointer();
+  std::memcpy(m_uniform_stream_buffer.GetCurrentHostPointer(), data, size);
+  m_uniform_stream_buffer.CommitMemory(size);
+  ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, size);
+  Gfx::GetInstance()->SetConstantBuffer(slot, address);
+  return address;
+}
+
+u64 VertexManager::GetLastSubmittedGPUWork() const
+{
+  // The fence of the last executed command list (the current value is the list being recorded).
+  return g_dx_context->GetCurrentFenceValue() - 1;
+}
+
+bool VertexManager::IsGPUWorkDone(u64 work)
+{
+  return g_dx_context->PollFence(work);
+}
+
+void VertexManager::RestoreGXConstantBindings()
+{
+  for (u32 slot = 0; slot < static_cast<u32>(m_gx_constant_addresses.size()); ++slot)
+  {
+    if (m_gx_constant_addresses[slot] != 0)
+      Gfx::GetInstance()->SetConstantBuffer(slot, m_gx_constant_addresses[slot]);
+  }
 }
 
 }  // namespace DX12

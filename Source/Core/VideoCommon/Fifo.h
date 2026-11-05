@@ -71,6 +71,9 @@ public:
   void FlushGpu();
   void RunGpu();
   void GpuMaySleep();
+  // Any thread: the GPU loop runs its payload again soon, even when it has no FIFO work (VR frame
+  // interpolation's replay requests). Dual core only.
+  void WakeGpuThread() { m_gpu_mainloop.Wakeup(); }
   void RunGpuLoop();
   void ExitGpuLoop();
   void EmulatorState(bool running);

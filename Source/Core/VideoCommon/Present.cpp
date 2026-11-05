@@ -32,6 +32,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 #include "VideoCommon/VR/AgentVideoJobs.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRMenu.h"
 #include "VideoCommon/VR/VRVideoRecorder.h"
@@ -1197,6 +1198,33 @@ void Presenter::BlitCurrentSourceToOpenXRFlat(const AbstractTexture* source_text
     g_gfx->SetFramebuffer(saved_fb);
 }
 
+bool Presenter::SubmitOpenXRReplayFrame(const AbstractTexture* source_texture,
+                                        const MathUtil::Rectangle<int>& source_rc,
+                                        const std::array<VR::XREyeView, 2>& views)
+{
+  if (!VR::g_openxr || !VR::g_openxr->IsFrameThreadActive())
+    return false;
+  VR::IOpenXRSwapchain* sc = VR::g_openxr->GetSwapchain();
+  if (!sc)
+    return false;
+
+  // As SubmitOpenXRFrameFromCurrentSource: the image release and the pose publish are one unit
+  // for the pacing thread.
+  VR::OpenXRManager::ScopedVideoFrameHandoff handoff(VR::g_openxr.get());
+  const bool native_eyes_rendered = std::exchange(m_openxr_eyes_rendered, false);
+  BlitCurrentSourceToOpenXREyes(source_texture, source_rc);
+  const bool rendered = m_openxr_eyes_rendered;
+  m_openxr_eyes_rendered = native_eyes_rendered;
+  if (!rendered)
+    return false;
+
+  // The views the replay was drawn from go with its image (never a fresher pose).
+  VR::g_openxr->SetReplaySubmitViews(&views);
+  sc->SubmitFrame();
+  VR::g_openxr->SetReplaySubmitViews(nullptr);
+  return true;
+}
+
 bool Presenter::SubmitOpenXRFrameFromCurrentSource(const AbstractTexture* source_texture,
                                                    const MathUtil::Rectangle<int>& source_rc,
                                                    bool blit_source)
@@ -1534,7 +1562,9 @@ void Presenter::Present(PresentInfo* present_info)
 #ifdef ENABLE_VR
   if (vr_frame_started)
   {
-    if (!vr_skip_duplicate_publish)
+    // VR frame interpolation: the headset shows replays of the sealed game frame, drawn for each
+    // headset frame. Everything else this present does (window, OSD, VR menu) stays.
+    if (!vr_skip_duplicate_publish && !VR::FrameInterpolation::ReplacesNativePublish())
     {
       // Pacing thread active: the eye blit was deferred from RenderXFBToScreen to here so
       // its swapchain release sits right next to the pose publish (both inside the handoff

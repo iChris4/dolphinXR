@@ -149,6 +149,12 @@ public:
   // In a VR session the conversion is queued instead and runs when the EFB is next used (see
   // FlushDeferredEFBOps); a full clear before that use makes it unnecessary.
   bool ReinterpretPixelData(EFBReinterpretType convtype);
+  // The pipeline that converts the EFB colour to another pixel format (VR frame interpolation
+  // replays the frame's conversions on its own colour textures).
+  const AbstractPipeline* GetFormatConversionPipeline(EFBReinterpretType convtype) const
+  {
+    return m_format_conversion_pipelines[static_cast<u32>(convtype)].get();
+  }
 
   // Runs the EFB operations held back (game clears behind a pending VR clear, queued format
   // conversions), in order. Called before anything draws to, reads, pokes or saves the EFB.

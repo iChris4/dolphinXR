@@ -1,0 +1,105 @@
+// Copyright 2026 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <array>
+#include <memory>
+
+#include "Common/CommonTypes.h"
+#include "Common/MathUtil.h"
+
+class AbstractPipeline;
+class AbstractTexture;
+enum class EFBReinterpretType;
+struct SamplerState;
+struct TCacheEntry;
+using RcTcacheEntry = std::shared_ptr<TCacheEntry>;
+enum class PrimitiveType : u32;
+
+// VR frame interpolation: headsets run at 72, 90 or 120 Hz while games draw 60 (or 30) frames a
+// second. Each game frame is recorded as it is drawn (its draws with their resolved state, the EFB
+// clears and its XFB copy), sealed at the XFB copy, and drawn again for every headset frame from
+// that frame's head pose ("replay"), on the video thread between chunks of the next game frame.
+// The game's own render still feeds EFB copies, readbacks and the desktop window. A frame that
+// cannot be drawn again (pixels poked by the CPU, an EFB format change, bounding box) falls back to
+// the game's own frame. Design: docs/VR/Frame-Interpolation.md.
+namespace VR::FrameInterpolation
+{
+// Why a recorded frame cannot be drawn again.
+enum class UnsafeReason : u8
+{
+  None,
+  EFBPoke,
+  EFBReinterpret,
+  BoundingBox,
+  CoveragePrepass,
+  DebugDraw,
+  RetentionLost,
+  NoXFBCopy,
+  MultipleXFBCopies,
+  TooManyDraws,
+  Count,
+};
+const char* GetUnsafeReasonName(UnsafeReason reason);
+
+// Video thread. Whether draws are being recorded: checked on the hot path of every draw.
+bool IsRecording();
+
+// What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.
+struct DrawRecordInput
+{
+  const AbstractPipeline* pipeline = nullptr;
+  PrimitiveType primitive{};
+  u32 base_vertex = 0;
+  u32 base_index = 0;
+  u32 num_indices = 0;
+  u32 vertex_stride = 0;
+  // Bound texture stages, and those bound to their entry's per-eye texture (PerEyeScreenCopies).
+  u32 texture_mask = 0;
+  u32 per_eye_texture_mask = 0;
+  const std::array<SamplerState, 8>* samplers = nullptr;
+  // Identity across frames (VR::FrameInterpolation::MatchEntry) and, for a matrix palette draw,
+  // the matrices its vertices use.
+  u64 combined_id = 0;
+  u64 geometry_id = 0;
+  u64 stable_id = 0;
+  u64 rows_mask = 0;
+};
+void RecordDraw(const DrawRecordInput& input);
+// EFB clears, target_rc in framebuffer pixels. full: the whole EFB (the draws before it are not
+// needed by a replay).
+void RecordClear(const MathUtil::Rectangle<int>& target_rc, bool color_enable, bool alpha_enable,
+                 bool z_enable, u32 color, u32 z, bool full);
+// The VR clear of every EFB attachment at a frame's first draw.
+void RecordFullClear(float far_depth);
+// An EFB pixel format conversion (FramebufferManager::ReinterpretPixelDataNow).
+void RecordReinterpret(EFBReinterpretType convtype);
+// The XFB copy pass of the frame (TextureCacheBase::CopyEFBToCacheEntry), redone by replays.
+void RecordXFBCopy(const AbstractPipeline* pipeline, const void* uniforms, u32 uniforms_size,
+                   bool linear_filter, const MathUtil::Rectangle<int>& resolve_rect,
+                   const RcTcacheEntry& xfb_entry, bool uses_coverage);
+// An EFB copy to a texture (TextureCacheBase::CopyEFBToCacheEntry), redone by replays into a
+// texture of their own that the frame's later draws sample instead of destination.
+void RecordTextureCopy(const AbstractPipeline* pipeline, const void* uniforms, u32 uniforms_size,
+                       bool linear_filter, const MathUtil::Rectangle<int>& resolve_rect,
+                       bool is_depth, const AbstractTexture& destination, bool uses_coverage);
+void MarkFrameUnsafe(UnsafeReason reason);
+
+// The XFB copy that ends a game frame (BPStructs), before the frame-end event.
+void Seal();
+// Retained frames become invalid (EFB recreated, config change, savestate, session change).
+void DropFrames(const char* why);
+// A stream buffer had to overwrite retained data.
+void OnRetentionLost();
+
+// GPU loop: whether emulation runs (replays stop while paused), and a pending replay request.
+void SetEmulationRunning(bool running);
+void ServiceReplayRequest();
+
+// Present(): the headset is fed by replays, so the game's frame is not published.
+bool ReplacesNativePublish();
+
+// Video backend shutdown.
+void Shutdown();
+}  // namespace VR::FrameInterpolation

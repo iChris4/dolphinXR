@@ -10,6 +10,8 @@
 #include <string>
 #include <utility>
 
+#include <xxhash.h>
+
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Common/Contains.h"
@@ -65,6 +67,7 @@
 #ifdef ENABLE_VR
 #include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/DrawPick.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #endif
 
 std::unique_ptr<VertexManagerBase> g_vertex_manager;
@@ -627,6 +630,12 @@ void VertexManagerBase::UpdateVRCullPolicy()
        texmgr.HasControllerAnchorOverrides());
   m_vr_cull_allowed = g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
                       g_ActiveConfig.vr_head_cpu_cull && !hunting && !controller_anchors;
+#ifdef ENABLE_VR
+  // Frame interpolation draws each frame again from later head poses: what the cone of this
+  // frame's pose removed would be missing from them.
+  if (VR::FrameInterpolation::IsRecording())
+    m_vr_cull_allowed = false;
+#endif
   m_vr_cull_cone_only = !hunter.HasOverrides() && !elements.HasOverrides() &&
                         !texmgr.HasOverrides() &&
                         GetCachedMetroidProfile() == MetroidElementProfile::None;
@@ -942,6 +951,39 @@ void VertexManagerBase::UploadUniforms()
 {
 }
 
+void VertexManagerBase::AddInterpolationSource(const VertexLoaderBase* loader, const u8* src,
+                                               u32 count)
+{
+  InterpolationSource& s = m_interpolation_source;
+  const u32 vertex_size = loader->m_vertex_size;
+  // The vertex format, the arrays indexed attributes read, then the vertices' bytes.
+  u64 seed = s.geometry ^ (reinterpret_cast<uintptr_t>(loader) * 0x9E3779B97F4A7C15ull);
+  seed =
+      XXH3_64bits_withSeed(&g_main_cp_state.array_bases, sizeof(g_main_cp_state.array_bases), seed);
+  s.geometry = XXH3_64bits_withSeed(src, static_cast<size_t>(count) * vertex_size, seed);
+  // A matrix index is the first byte of each vertex (PNMTXIDX): the row of its matrix.
+  if (loader->m_native_components & VB_HAS_POSMTXIDX)
+  {
+    u64 topology = s.topology ^ 0xCBF29CE484222325ull;
+    for (u32 i = 0; i < count; ++i)
+    {
+      const u8 row = src[static_cast<size_t>(i) * vertex_size] & 0x3f;
+      s.rows_mask |= u64{1} << row;
+      topology = (topology ^ row) * 0x100000001B3ull;
+    }
+    s.topology = topology;
+  }
+  s.vertices += count;
+}
+
+void VertexManagerBase::OnRetainedFramesLost()
+{
+  ClearRetainedFrames();
+#ifdef ENABLE_VR
+  VR::FrameInterpolation::OnRetentionLost();
+#endif
+}
+
 void VertexManagerBase::InvalidateConstants()
 {
   auto& system = Core::System::GetInstance();
@@ -1181,6 +1223,7 @@ void VertexManagerBase::Flush()
     return;
 
   m_is_flushed = true;
+  m_interpolation_flushed_source = std::exchange(m_interpolation_source, {});
   const bool vr_culled = std::exchange(m_vr_culled_pending, false);
   const bool vr_cone_only = std::exchange(m_vr_cone_only_pending, false);
   const bool pink_preview_batch = std::exchange(m_pink_preview_batch, false);
@@ -1423,6 +1466,14 @@ void VertexManagerBase::Flush()
     // Palette application does not use vertices, only a full-screen quad, so this is okay.
     // Same with GPU texture decoding, which uses compute shaders.
     g_texture_cache->BindTextures(used_textures, samplers);
+#ifdef ENABLE_VR
+    if (VR::FrameInterpolation::IsRecording()) [[unlikely]]
+    {
+      m_interpolation_texture_mask = used_textures.m_val;
+      m_interpolation_per_eye_mask = 0;
+      m_interpolation_samplers = samplers;
+    }
+#endif
 
     if (!skip)
     {
@@ -2459,6 +2510,7 @@ void VertexManagerBase::Flush()
               const auto offsets = g_texture_cache->ApplyVRPerEyeCopy(i);
               if (!offsets)
                 continue;
+              m_interpolation_per_eye_mask |= 1u << i;
               geometry_shader_manager.vr_stereo_override =
                   GeometryShaderManager::VR_STEREO_FULLSCREEN_PER_EYE;
               for (size_t eye = 0; eye < 2; ++eye)
@@ -2560,6 +2612,10 @@ void VertexManagerBase::DoState(PointerWrap& p)
   {
     // Flush old vertex data before loading state.
     Flush();
+#ifdef ENABLE_VR
+    // The frames recorded before the load are not the game's any more.
+    VR::FrameInterpolation::DropFrames("savestate loaded");
+#endif
   }
 
   p.Do(m_zslope);
@@ -3045,6 +3101,74 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
 
   if (PerfQueryBase::ShouldEmulate())
     g_perf_query->EnableQuery(bpmem.zcontrol.early_ztest ? PQG_ZCOMP_ZCOMPLOC : PQG_ZCOMP);
+
+#ifdef ENABLE_VR
+  // VR frame interpolation: the draw as it is issued, for the replays of this frame.
+  if (VR::FrameInterpolation::IsRecording()) [[unlikely]]
+  {
+    using VR::FrameInterpolation::UnsafeReason;
+    const bool bounding_box =
+        g_bounding_box->IsEnabled() && g_ActiveConfig.bBBoxEnable && g_backend_info.bSupportsBBox;
+    if (coverage_mode == VRPassthroughCoverageShaderMode::Prepass)
+      VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::CoveragePrepass);
+    else if (bounding_box)
+      VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::BoundingBox);
+    else if (draw_id_frame || m_force_pink_ps)
+      VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::DebugDraw);
+    else
+    {
+      // The draw's identity across frames (Aurora's): its pipeline and shape, the viewport it is
+      // drawn in, its textures, its mesh and the matrix indices of its vertices.
+      const InterpolationSource& source = m_interpolation_flushed_source;
+      const u32 num_indices = m_index_generator.GetIndexLen();
+      u64 pipeline_id = XXH3_64bits_withSeed(
+          &m_current_pipeline_config, sizeof(m_current_pipeline_config),
+          static_cast<u64>(primitive_type) | (static_cast<u64>(num_indices) << 8) |
+              (static_cast<u64>(source.vertices) << 36));
+      pipeline_id = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), pipeline_id);
+      u64 texture_id = 0x51ED270B27u;
+      for (u32 stage = 0; stage < 8; ++stage)
+      {
+        if ((m_interpolation_texture_mask & (1u << stage)) == 0)
+          continue;
+        const RcTcacheEntry entry = g_texture_cache->GetBoundEntry(stage);
+        if (!entry)
+          continue;
+        // EFB copies are new entries every frame: their place and size identify them.
+        const std::array<u64, 4> key = {
+            (static_cast<u64>(stage) << 40) | entry->addr,
+            (static_cast<u64>(entry->native_width) << 32) | entry->native_height,
+            static_cast<u64>(entry->format.texfmt) | (entry->is_efb_copy ? 1ull << 32 : 0),
+            entry->is_efb_copy ? 0 : entry->hash};
+        texture_id = XXH3_64bits_withSeed(key.data(), sizeof(key), texture_id);
+        texture_id = XXH3_64bits_withSeed(&m_interpolation_samplers[stage], sizeof(SamplerState),
+                                          texture_id);
+      }
+      const auto combine = [](u64 a, u64 b) { return XXH3_64bits_withSeed(&b, sizeof(b), a); };
+      const u64 stable = combine(combine(pipeline_id, texture_id), source.topology);
+      const u64 combined =
+          combine(combine(combine(pipeline_id, texture_id), source.topology), source.geometry);
+      const u64 geometry_id = source.vertices != 0 ?
+                                  combine(combine(pipeline_id, source.geometry), source.topology) :
+                                  0;
+      VR::FrameInterpolation::RecordDraw({
+          .pipeline = current_pipeline,
+          .primitive = primitive_type,
+          .base_vertex = base_vertex,
+          .base_index = base_index,
+          .num_indices = num_indices,
+          .vertex_stride = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexStride(),
+          .texture_mask = m_interpolation_texture_mask,
+          .per_eye_texture_mask = m_interpolation_per_eye_mask,
+          .samplers = &m_interpolation_samplers,
+          .combined_id = combined,
+          .geometry_id = geometry_id,
+          .stable_id = stable,
+          .rows_mask = source.rows_mask,
+      });
+    }
+  }
+#endif
 
   DrawCurrentBatch(base_index, m_index_generator.GetIndexLen(), base_vertex);
 

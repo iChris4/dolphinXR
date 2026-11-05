@@ -74,6 +74,9 @@
 #include "VideoCommon/VideoState.h"
 #include "VideoCommon/Widescreen.h"
 #include "VideoCommon/XFStateManager.h"
+#ifdef ENABLE_VR
+#include "VideoCommon/VR/FrameInterpolation.h"
+#endif
 
 VideoBackendBase* g_video_backend = nullptr;
 
@@ -395,6 +398,10 @@ void VideoBackendBase::ShutdownShared()
   system.GetCustomResourceManager().Shutdown();
 
   g_frame_dumper.reset();
+#ifdef ENABLE_VR
+  // Holds texture cache entries and GPU textures of its own.
+  VR::FrameInterpolation::Shutdown();
+#endif
   g_presenter.reset();
 
   if (g_shader_cache)

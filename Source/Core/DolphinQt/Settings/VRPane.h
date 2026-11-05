@@ -102,6 +102,8 @@ private:
   ConfigBool* m_dynamic_foveation = nullptr;
   ConfigBool* m_foveate_efb = nullptr;
   ConfigBool* m_eager_heartbeat = nullptr;
+  ConfigBool* m_frame_interpolation = nullptr;
+  ConfigBool* m_frame_interpolation_log = nullptr;
   ConfigBool* m_exact_screen_depth = nullptr;
   ConfigBool* m_auto_native_efb_effects = nullptr;
   ConfigFloatSlider* m_hud_thickness = nullptr;

@@ -204,10 +204,40 @@ public:
     return m_vr_scene_projection;
   }
 
-protected:
   // When utility uniforms are used, the GX uniforms need to be re-written afterwards.
   static void InvalidateConstants();
 
+  // VR frame interpolation (VR::FrameInterpolation): a backend that keeps a game frame's vertex,
+  // index and constant data alive after the GPU used it, so the frame can be drawn again.
+  virtual bool SupportsFrameRetention() const { return false; }
+  // The next frame's data starts with the next allocation in each stream buffer.
+  virtual void MarkRetainedFrameStart() {}
+  // The frame being recorded becomes the oldest one kept; the one before it is released.
+  virtual void SealRetainedFrame() {}
+  virtual void ClearRetainedFrames() {}
+  // Bytes kept for the retained frames in the vertex, index and uniform buffers.
+  virtual std::array<u32, 3> GetRetainedBytes() const { return {}; }
+  // A stream buffer had to give up the retained data for an allocation.
+  void OnRetainedFramesLost();
+  // The source (FIFO) bytes of vertices added to the batch, while frame interpolation records:
+  // the draw's mesh identity and the matrices its vertices index.
+  void AddInterpolationSource(const VertexLoaderBase* loader, const u8* src, u32 count);
+  // GPU addresses of the constant blocks the next GX draw uses, by the backend's constant buffer
+  // slot: 0 pixel, 1 vertex, 2 custom pixel, 3 geometry. 0 = unknown.
+  virtual std::array<u64, 4> GetGXConstantAddresses() const { return {}; }
+  // Replay of a retained draw: bind the GX vertex and index buffers with this vertex stride, bind
+  // a retained constant block, or upload a new block (returns its address, 0 on failure).
+  virtual void BindRetainedGXStreams(u32 vertex_stride) {}
+  virtual void BindRetainedConstants(u32 slot, u64 address) {}
+  virtual u64 UploadRetainedConstants(u32 slot, const void* data, u32 size) { return 0; }
+  // After a replay: the GX constant bindings it changed go back to the native frame's.
+  virtual void RestoreGXConstantBindings() {}
+  // The GPU work submitted so far, and whether the GPU has finished it (frame interpolation does
+  // not queue a replay while the GPU has not finished the previous one).
+  virtual u64 GetLastSubmittedGPUWork() const { return 0; }
+  virtual bool IsGPUWorkDone(u64 work) { return true; }
+
+protected:
   // Prepares the buffer for the next batch of vertices.
   virtual void ResetBuffer(u32 vertex_stride);
 
@@ -323,6 +353,24 @@ private:
   std::vector<u32> m_cpu_accesses_this_frame;
   std::vector<u32> m_scheduled_command_buffer_kicks;
   bool m_allow_background_execution = true;
+
+  // VR frame interpolation: the texture stages and samplers BindTextures bound for the draw being
+  // flushed, and the stages bound to their per-eye copy, for the draw's record.
+  u32 m_interpolation_texture_mask = 0;
+  u32 m_interpolation_per_eye_mask = 0;
+  std::array<SamplerState, 8> m_interpolation_samplers{};
+  // The source vertices of the batch being built, and of the batch being flushed: a hash of their
+  // bytes (mesh), of their matrix indices (topology), and the matrices they use (bit i: the matrix
+  // at row i of the XF memory).
+  struct InterpolationSource
+  {
+    u64 geometry = 0;
+    u64 topology = 0;
+    u64 rows_mask = 0;
+    u32 vertices = 0;
+  };
+  InterpolationSource m_interpolation_source;
+  InterpolationSource m_interpolation_flushed_source;
 
   std::unique_ptr<AbstractShader> m_pink_pixel_shader;
   bool m_force_pink_ps = false;

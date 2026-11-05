@@ -417,6 +417,11 @@ public:
     bool efb_copy = false;
   };
   std::optional<BoundTextureSource> GetBoundTextureSource(u32 stage) const;
+  // The entry bound to a stage (VR frame interpolation keeps it for the frame's replays).
+  RcTcacheEntry GetBoundEntry(u32 stage) const
+  {
+    return stage < m_bound_textures.size() ? m_bound_textures[stage] : RcTcacheEntry{};
+  }
   // PerEyeScreenCopies: binds the per-eye block of the EFB copy bound at this stage for the
   // current draw and returns how far it was moved per eye (TCacheEntry::vr_eye_offsets).
   std::optional<std::array<std::array<int, 2>, 2>> ApplyVRPerEyeCopy(u32 stage);

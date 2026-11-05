@@ -311,6 +311,12 @@ private:
         "submissions to the game's frame rate so the PC runtime's motion smoothing can remove "
         "head-tracking judder.",
         Config::GFX_VR_EAGER_HEARTBEAT, touched);
+    MenuWidgets::Checkbox(
+        "Frame Interpolation (D3D12)",
+        "Gives every headset refresh a new image: the last game frame drawn again from the head "
+        "pose of that refresh. Costs one more drawing of the scene per refresh. D3D12 in dual "
+        "core only, without passthrough.",
+        Config::GFX_VR_FRAME_INTERPOLATION, touched);
   }
 
   static void DrawRendering(MenuWidgets::TouchedKeys* touched)

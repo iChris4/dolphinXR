@@ -68,6 +68,14 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_TRACKING_MODE, "0 6DoF, 1 3DoF, 2 none"),
       Entry(Config::GFX_VR_USE_OPENXR_PLAY_SPACE_CENTER),
       Entry(Config::GFX_VR_EAGER_HEARTBEAT),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION,
+            "every headset frame draws the last game frame again from its own head pose"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT,
+            "debug: fixed interpolation weight from 0 (previous frame) to 1, < 0 = live"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_LOG, "debug: XRInterp log line every second"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_DUMP,
+            "debug: while on, saves a replay and the game's two frames to Dump/Textures every "
+            "second"),
       Entry(Config::GFX_VR_FORCED_VBI_FREQUENCY,
             "-1 auto (72/90/120, the closest to the headset), 0 off, or a rate from 30 to 240 Hz; "
             "the emulated CPU runs faster by the same factor"),

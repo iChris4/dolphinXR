@@ -313,6 +313,18 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "Can be toggled while a game is running."));
   framerate_layout->addWidget(m_eager_heartbeat, 3, 1, 1, 2);
 
+  m_frame_interpolation =
+      new ConfigBool(tr("Frame Interpolation (D3D12)"), Config::GFX_VR_FRAME_INTERPOLATION);
+  m_frame_interpolation->setToolTip(
+      tr("Gives every headset refresh (72, 90 or 120 Hz) a new image: the last game frame is "
+         "drawn again from the head pose of that refresh, so the head moves smoothly while the "
+         "game still runs at its own rate.<br><br>"
+         "Costs one more drawing of the scene per headset refresh. Frames that cannot be drawn "
+         "again (pixels the game writes with the CPU, EFB format changes, bounding box) show as "
+         "today.<br><br>"
+         "D3D12 in dual core only, without passthrough. Can be toggled while a game is running."));
+  framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
+
   m_clear_efb_slider = new ConfigSlider(Config::GFX_VR_CLEAR_EFB_MIN,
                                         Config::GFX_VR_CLEAR_EFB_MAX,
                                         Config::GFX_VR_CLEAR_EFB_COPIES,
@@ -632,6 +644,14 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
 
   m_d3d12_dred = new ConfigBool(tr("D3D12 GPU Fault Report (DRED)"), Config::GFX_VR_D3D12_DRED);
   debug_layout->addWidget(m_d3d12_dred, 3, 0, 1, 2);
+
+  m_frame_interpolation_log =
+      new ConfigBool(tr("Log Frame Interpolation"), Config::GFX_VR_FRAME_INTERPOLATION_LOG);
+  m_frame_interpolation_log->setToolTip(
+      tr("Writes an XRInterp line to the log every second: frames recorded, frames that could not "
+         "be drawn again and why, replays and their cost.<br><br>Open Log Configuration and "
+         "enable INFO for OpenXR to see it."));
+  debug_layout->addWidget(m_frame_interpolation_log, 4, 0, 1, 2);
 
   general_layout->addStretch();
   hack_layout->addStretch();
@@ -1119,6 +1139,8 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_SKIP_BACKGROUND_FILL.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_EAGER_HEARTBEAT,
                            Config::GFX_VR_EAGER_HEARTBEAT.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION,
+                           Config::GFX_VR_FRAME_INTERPOLATION.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_LOAD_CUSTOM_SHADERS,
                            Config::GFX_VR_LOAD_CUSTOM_SHADERS.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH,
