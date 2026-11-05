@@ -361,16 +361,36 @@ private:
   std::array<SamplerState, 8> m_interpolation_samplers{};
   // The source vertices of the batch being built, and of the batch being flushed: a hash of their
   // bytes (mesh), of their matrix indices (topology), and the matrices they use (bit i: the matrix
-  // at row i of the XF memory).
+  // at row i of the XF memory). The continued hashes go on from the draw recorded last, for a
+  // batch that turns out to be its continuation.
   struct InterpolationSource
   {
     u64 geometry = 0;
     u64 topology = 0;
+    u64 continued_geometry = 0;
+    u64 continued_topology = 0;
     u64 rows_mask = 0;
     u32 vertices = 0;
   };
   InterpolationSource m_interpolation_source;
   InterpolationSource m_interpolation_flushed_source;
+  // The draw recorded last, which the next batch continues when Dolphin cut it without a state
+  // change (the FIFO ran dry, or an async request or a replay flushed it): its state, and its
+  // source hashes and counts over all its pieces. Any flush sets it aside for the batch it
+  // flushes.
+  struct InterpolationLastDraw
+  {
+    bool valid = false;
+    u64 state = 0;
+    u64 texture = 0;
+    u64 geometry = 0;
+    u64 topology = 0;
+    u64 rows_mask = 0;
+    u32 vertices = 0;
+    u32 indices = 0;
+  };
+  InterpolationLastDraw m_interpolation_last;
+  InterpolationLastDraw m_interpolation_flushed_last;
 
   std::unique_ptr<AbstractShader> m_pink_pixel_shader;
   bool m_force_pink_ps = false;

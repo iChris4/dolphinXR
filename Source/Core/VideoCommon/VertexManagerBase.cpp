@@ -955,23 +955,34 @@ void VertexManagerBase::AddInterpolationSource(const VertexLoaderBase* loader, c
                                                u32 count)
 {
   InterpolationSource& s = m_interpolation_source;
+  if (s.vertices == 0)
+  {
+    s.continued_geometry = m_interpolation_last.geometry;
+    s.continued_topology = m_interpolation_last.topology;
+  }
+  const auto chain = [](u64 hash, u64 part) {
+    return XXH3_64bits_withSeed(&part, sizeof(part), hash);
+  };
   const u32 vertex_size = loader->m_vertex_size;
   // The vertex format, the arrays indexed attributes read, then the vertices' bytes.
-  u64 seed = s.geometry ^ (reinterpret_cast<uintptr_t>(loader) * 0x9E3779B97F4A7C15ull);
+  u64 seed = reinterpret_cast<uintptr_t>(loader) * 0x9E3779B97F4A7C15ull;
   seed =
       XXH3_64bits_withSeed(&g_main_cp_state.array_bases, sizeof(g_main_cp_state.array_bases), seed);
-  s.geometry = XXH3_64bits_withSeed(src, static_cast<size_t>(count) * vertex_size, seed);
+  const u64 bytes = XXH3_64bits_withSeed(src, static_cast<size_t>(count) * vertex_size, seed);
+  s.geometry = chain(s.geometry, bytes);
+  s.continued_geometry = chain(s.continued_geometry, bytes);
   // A matrix index is the first byte of each vertex (PNMTXIDX): the row of its matrix.
   if (loader->m_native_components & VB_HAS_POSMTXIDX)
   {
-    u64 topology = s.topology ^ 0xCBF29CE484222325ull;
+    u64 topology = 0xCBF29CE484222325ull;
     for (u32 i = 0; i < count; ++i)
     {
       const u8 row = src[static_cast<size_t>(i) * vertex_size] & 0x3f;
       s.rows_mask |= u64{1} << row;
       topology = (topology ^ row) * 0x100000001B3ull;
     }
-    s.topology = topology;
+    s.topology = chain(s.topology, topology);
+    s.continued_topology = chain(s.continued_topology, topology);
   }
   s.vertices += count;
 }
@@ -1224,6 +1235,7 @@ void VertexManagerBase::Flush()
 
   m_is_flushed = true;
   m_interpolation_flushed_source = std::exchange(m_interpolation_source, {});
+  m_interpolation_flushed_last = std::exchange(m_interpolation_last, {});
   const bool vr_culled = std::exchange(m_vr_culled_pending, false);
   const bool vr_cone_only = std::exchange(m_vr_cone_only_pending, false);
   const bool pink_preview_batch = std::exchange(m_pink_preview_batch, false);
@@ -3039,6 +3051,12 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
   pixel_shader_manager.SetConstants();
   UploadUniforms();
 
+#ifdef ENABLE_VR
+  // This batch's vertices, for VR frame interpolation (in the backend's mapped stream buffer).
+  const u8* const batch_vertices =
+      m_cur_buffer_pointer - m_index_generator.GetNumVerts() *
+                                 VertexLoaderManager::GetCurrentVertexFormat()->GetVertexStride();
+#endif
   u32 base_vertex, base_index;
   CommitBuffer(m_index_generator.GetNumVerts(),
                VertexLoaderManager::GetCurrentVertexFormat()->GetVertexStride(),
@@ -3120,12 +3138,12 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
       // The draw's identity across frames (Aurora's): its pipeline and shape, the viewport it is
       // drawn in, its textures, its mesh and the matrix indices of its vertices.
       const InterpolationSource& source = m_interpolation_flushed_source;
+      const InterpolationLastDraw& last = m_interpolation_flushed_last;
       const u32 num_indices = m_index_generator.GetIndexLen();
-      u64 pipeline_id = XXH3_64bits_withSeed(
-          &m_current_pipeline_config, sizeof(m_current_pipeline_config),
-          static_cast<u64>(primitive_type) | (static_cast<u64>(num_indices) << 8) |
-              (static_cast<u64>(source.vertices) << 36));
-      pipeline_id = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), pipeline_id);
+      u64 state_id =
+          XXH3_64bits_withSeed(&m_current_pipeline_config, sizeof(m_current_pipeline_config),
+                               static_cast<u64>(primitive_type));
+      state_id = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), state_id);
       u64 texture_id = 0x51ED270B27u;
       for (u32 stage = 0; stage < 8; ++stage)
       {
@@ -3145,13 +3163,33 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
                                           texture_id);
       }
       const auto combine = [](u64 a, u64 b) { return XXH3_64bits_withSeed(&b, sizeof(b), a); };
-      const u64 stable = combine(combine(pipeline_id, texture_id), source.topology);
-      const u64 combined =
-          combine(combine(combine(pipeline_id, texture_id), source.topology), source.geometry);
-      const u64 geometry_id = source.vertices != 0 ?
-                                  combine(combine(pipeline_id, source.geometry), source.topology) :
-                                  0;
-      VR::FrameInterpolation::RecordDraw({
+      const auto identity = [&](u64 geometry, u64 topology, u64 rows_mask, u32 indices,
+                                u32 vertices) {
+        const u64 pipeline_id =
+            combine(state_id, static_cast<u64>(indices) | (static_cast<u64>(vertices) << 32));
+        VR::FrameInterpolation::DrawIdentity id;
+        id.stable = combine(combine(pipeline_id, texture_id), topology);
+        id.combined = combine(id.stable, geometry);
+        id.geometry = vertices != 0 ? combine(combine(pipeline_id, geometry), topology) : 0;
+        id.rows_mask = rows_mask;
+        return id;
+      };
+      // A batch Dolphin cut without a state change: the draw recorded before it goes on.
+      const bool may_continue = last.valid && last.state == state_id && last.texture == texture_id;
+      const InterpolationLastDraw continued_draw = {
+          .valid = true,
+          .state = state_id,
+          .texture = texture_id,
+          .geometry = source.continued_geometry,
+          .topology = source.continued_topology,
+          .rows_mask = last.rows_mask | source.rows_mask,
+          .vertices = last.vertices + source.vertices,
+          .indices = last.indices + num_indices,
+      };
+      const VR::FrameInterpolation::DrawIdentity continued =
+          identity(continued_draw.geometry, continued_draw.topology, continued_draw.rows_mask,
+                   continued_draw.indices, continued_draw.vertices);
+      const VR::FrameInterpolation::RecordedDraw recorded = VR::FrameInterpolation::RecordDraw({
           .pipeline = current_pipeline,
           .primitive = primitive_type,
           .base_vertex = base_vertex,
@@ -3161,11 +3199,29 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
           .texture_mask = m_interpolation_texture_mask,
           .per_eye_texture_mask = m_interpolation_per_eye_mask,
           .samplers = &m_interpolation_samplers,
-          .combined_id = combined,
-          .geometry_id = geometry_id,
-          .stable_id = stable,
-          .rows_mask = source.rows_mask,
+          .identity = identity(source.geometry, source.topology, source.rows_mask, num_indices,
+                               source.vertices),
+          .continued = may_continue ? &continued : nullptr,
+          .vertices = batch_vertices,
+          .vertex_count = m_index_generator.GetNumVerts(),
+          .vertex_declaration =
+              &VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration(),
       });
+      if (recorded == VR::FrameInterpolation::RecordedDraw::Continued)
+      {
+        m_interpolation_last = continued_draw;
+      }
+      else if (recorded == VR::FrameInterpolation::RecordedDraw::New)
+      {
+        m_interpolation_last = {.valid = true,
+                                .state = state_id,
+                                .texture = texture_id,
+                                .geometry = source.geometry,
+                                .topology = source.topology,
+                                .rows_mask = source.rows_mask,
+                                .vertices = source.vertices,
+                                .indices = num_indices};
+      }
     }
   }
 #endif

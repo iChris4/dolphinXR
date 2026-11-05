@@ -24,6 +24,8 @@ enum class PrimitiveType : u32;
 // The game's own render still feeds EFB copies, readbacks and the desktop window. A frame that
 // cannot be drawn again (pixels poked by the CPU, an EFB format change, bounding box) falls back to
 // the game's own frame. Design: docs/VR/Frame-Interpolation.md.
+struct PortableVertexDeclaration;
+
 namespace VR::FrameInterpolation
 {
 // Why a recorded frame cannot be drawn again.
@@ -47,6 +49,16 @@ const char* GetUnsafeReasonName(UnsafeReason reason);
 bool IsRecording();
 
 // What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.
+// A draw's identity across frames (VR::FrameInterpolation::MatchEntry) and, for a matrix palette
+// draw, the matrices its vertices use.
+struct DrawIdentity
+{
+  u64 combined = 0;
+  u64 geometry = 0;
+  u64 stable = 0;
+  u64 rows_mask = 0;
+};
+
 struct DrawRecordInput
 {
   const AbstractPipeline* pipeline = nullptr;
@@ -59,14 +71,27 @@ struct DrawRecordInput
   u32 texture_mask = 0;
   u32 per_eye_texture_mask = 0;
   const std::array<SamplerState, 8>* samplers = nullptr;
-  // Identity across frames (VR::FrameInterpolation::MatchEntry) and, for a matrix palette draw,
-  // the matrices its vertices use.
-  u64 combined_id = 0;
-  u64 geometry_id = 0;
-  u64 stable_id = 0;
-  u64 rows_mask = 0;
+  DrawIdentity identity;
+  // Dolphin cuts a batch without a state change when the FIFO runs dry or an async request (a
+  // replay among them) flushes it. When this batch may continue the draw recorded just before
+  // (the same pipeline state and textures): the identity of the two as one draw, else nullptr.
+  const DrawIdentity* continued = nullptr;
+  // The draw's vertices in the backend's format (CPU-visible), vertex_count of them: a mesh the
+  // game transforms itself (an identity position matrix, the vertices in view space: Sonic's
+  // body) is blended vertex by vertex.
+  const u8* vertices = nullptr;
+  u32 vertex_count = 0;
+  const PortableVertexDeclaration* vertex_declaration = nullptr;
 };
-void RecordDraw(const DrawRecordInput& input);
+enum class RecordedDraw : u8
+{
+  None,
+  // A draw of its own.
+  New,
+  // Another piece of the draw recorded just before (DrawRecordInput::continued).
+  Continued,
+};
+RecordedDraw RecordDraw(const DrawRecordInput& input);
 // EFB clears, target_rc in framebuffer pixels. full: the whole EFB (the draws before it are not
 // needed by a replay).
 void RecordClear(const MathUtil::Rectangle<int>& target_rc, bool color_enable, bool alpha_enable,

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -63,6 +64,9 @@ enum class Blend : u8
   // A matrix palette: the rows of the matrices its vertices use, blended coefficient by
   // coefficient.
   Palette,
+  // A mesh the game moved itself (its vertices in view space): each vertex's position and normal
+  // blended (Frame::previous_vertices).
+  Vertices,
 };
 
 // A GX draw as RenderDrawCall issued it. Its vertices, indices and constant blocks stay in the
@@ -74,6 +78,20 @@ struct RetainedDraw
   u32 base_index = 0;
   u32 num_indices = 0;
   u32 vertex_stride = 0;
+  // Its vertices in the stream buffer (this first piece's).
+  u32 piece_vertices = 0;
+  // A batch Dolphin cut without a state change continues the draw (DrawRecordInput::continued):
+  // its other pieces, each with its own vertices and indices, and its own pixel blocks.
+  struct Piece
+  {
+    u32 base_vertex = 0;
+    u32 base_index = 0;
+    u32 num_indices = 0;
+    u32 vertex_count = 0;
+    u64 pixel_constants = 0;
+    u64 custom_pixel_constants = 0;
+  };
+  std::vector<Piece> pieces;
   // GPU addresses of the constant blocks by slot: pixel, vertex, custom pixel, geometry.
   std::array<u64, 4> constants{};
   // The vertex block's contents (Frame::vs_blocks).
@@ -105,6 +123,23 @@ struct RetainedDraw
   // Frame::cameras: the camera motion it moves with (interpolable draws of a viewport whose motion
   // was found), or -1.
   s8 camera = -1;
+  // A mesh the game transforms itself (identity position matrix): a copy of its vertices, where
+  // their float3 position and normal are (-1: none), and Frame::previous_vertices for its blend.
+  std::vector<u8> cpu_vertices;
+  u32 vertex_count = 0;
+  s32 position_offset = -1;
+  s32 normal_offset = -1;
+  u32 previous_vertices = 0;
+  // What the pairing compares: the transform, or for such a mesh the centre of its vertices.
+  Affine match_transform{};
+};
+
+// A vertex-blended draw's partner in the previous frame: its positions and normals in the current
+// frame's view space (3 floats a vertex).
+struct PreviousVertices
+{
+  std::vector<float> positions;
+  std::vector<float> normals;
 };
 
 struct RetainedClear
@@ -192,6 +227,12 @@ struct Frame
   // the viewports that had draws to find it from.
   std::vector<CameraBlend> cameras;
   u32 camera_groups = 0;
+  std::vector<PreviousVertices> previous_vertices;
+  // Vertices copied for vertex blends (a budget: they are read back from GPU upload memory).
+  u32 copied_vertices = 0;
+  u32 vertex_blended = 0;
+  // Batches Dolphin cut that were recorded as pieces of the draw before them.
+  u32 pieces = 0;
 
   void Reset()
   {
@@ -217,6 +258,10 @@ struct Frame
     wrap_cuts = 0;
     cameras.clear();
     camera_groups = 0;
+    previous_vertices.clear();
+    copied_vertices = 0;
+    vertex_blended = 0;
+    pieces = 0;
   }
 };
 
@@ -290,6 +335,8 @@ struct Stats
   // Viewports with a camera motion found, of those with draws to find it from.
   u64 cameras = 0;
   u64 camera_groups = 0;
+  u64 vertex_blended = 0;
+  u64 pieces = 0;
   double weight_sum = 0.0;
   float weight_min = 1.0f;
   float weight_max = 0.0f;
@@ -304,7 +351,7 @@ struct Stats
   // Encode phases: the frame's draws, the XFB pass, the eye blit and submit (max over the window).
   double draws_us = 0.0, xfb_us = 0.0, submit_us = 0.0;
   double draws_us_max = 0.0, submit_us_max = 0.0;
-  u64 vs_uploads = 0, gs_uploads = 0;
+  u64 vs_uploads = 0, gs_uploads = 0, vertex_uploads = 0;
 };
 
 struct State
@@ -332,6 +379,8 @@ struct State
   Stats stats;
   u64 last_dump_us = 0;
   u32 dump_index = 0;
+  // A replay's blended vertices before their upload (reused).
+  std::vector<u8> vertex_scratch;
   // The GPU work of the last two replays. One replay may still be drawing when the next one is
   // queued: the GPU draws the game's frames between replays, so a replay often finishes after the
   // next headset frame's request although the GPU keeps up. A replay is not queued while the GPU
@@ -493,27 +542,31 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} wrap cuts={} cameras={}/{} "
+        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
+        "wrap cuts={} "
+        "cameras={}/{} "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
         "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
         "period={:.2f}ms, held at 1={} | phases avg draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
-        "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f}",
+        "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f} "
+        "vertices={:.1f}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
-        st.interpolable / frames, st.matched / frames, st.blended / frames, st.wrap_cuts,
-        st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
-        st.replays ? st.encode_us / st.replays / 1000.0 : 0.0, st.encode_us_max / 1000.0,
-        retained[0] / 1024, retained[1] / 1024, retained[2] / 1024, st.drops,
-        st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0, st.seal_offset_min / 1000.0,
-        st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0, st.held_at_one,
-        st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
+        st.interpolable / frames, st.matched / frames, st.blended / frames,
+        st.vertex_blended / frames, st.pieces / frames, st.wrap_cuts, st.cameras, st.camera_groups,
+        st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
+        st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
+        st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
+        st.seal_offset_min / 1000.0, st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0,
+        st.held_at_one, st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.xfb_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.submit_us / st.replays / 1000.0 : 0.0, st.draws_us_max / 1000.0,
         st.submit_us_max / 1000.0,
         st.replays ? static_cast<double>(st.vs_uploads) / st.replays : 0.0,
-        st.replays ? static_cast<double>(st.gs_uploads) / st.replays : 0.0);
+        st.replays ? static_cast<double>(st.gs_uploads) / st.replays : 0.0,
+        st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0);
   }
   st = {};
   st.window_start_us = now;
@@ -809,11 +862,46 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   g_gfx->SetViewport(vp.viewport_x, vp.viewport_y, vp.viewport_width, vp.viewport_height,
                      vp.viewport_near_depth, vp.viewport_far_depth);
   g_gfx->SetScissorRect(vp.scissor_rect);
+  // A vertex blend: the frame's vertices with their positions and normals blended, uploaded.
+  u32 base_vertex = draw.base_vertex;
+  bool vertices_uploaded = false;
+  if (draw.blend == Blend::Vertices && weight < 1.0f &&
+      draw.previous_vertices < frame.previous_vertices.size())
+  {
+    const PreviousVertices& previous = frame.previous_vertices[draw.previous_vertices];
+    std::vector<u8>& vertices = s_state.vertex_scratch;
+    vertices = draw.cpu_vertices;
+    const u32 stride = draw.vertex_stride;
+    const float w = std::max(weight, 0.0f);
+    for (u32 v = 0; v < draw.vertex_count; ++v)
+    {
+      u8* vertex = vertices.data() + v * stride;
+      float p[3];
+      std::memcpy(p, vertex + draw.position_offset, sizeof(p));
+      for (int r = 0; r < 3; ++r)
+        p[r] = previous.positions[v * 3 + r] + (p[r] - previous.positions[v * 3 + r]) * w;
+      std::memcpy(vertex + draw.position_offset, p, sizeof(p));
+      if (draw.normal_offset >= 0 && !previous.normals.empty())
+      {
+        float n[3];
+        std::memcpy(n, vertex + draw.normal_offset, sizeof(n));
+        for (int r = 0; r < 3; ++r)
+          n[r] = previous.normals[v * 3 + r] + (n[r] - previous.normals[v * 3 + r]) * w;
+        std::memcpy(vertex + draw.normal_offset, n, sizeof(n));
+      }
+    }
+    u32 uploaded_vertex = 0, unused_index = 0;
+    g_vertex_manager->UploadUtilityVertices(vertices.data(), stride, draw.vertex_count, nullptr, 0,
+                                            &uploaded_vertex, &unused_index);
+    base_vertex = uploaded_vertex;
+    vertices_uploaded = true;
+    ++s_state.stats.vertex_uploads;
+  }
   g_vertex_manager->BindRetainedGXStreams(draw.vertex_stride);
 
   g_vertex_manager->BindRetainedConstants(0, draw.constants[0]);
   bool vertex_block_bound = false;
-  if (draw.blend != Blend::None && weight < 1.0f)
+  if (draw.blend != Blend::None && draw.blend != Blend::Vertices && weight < 1.0f)
   {
     if (cache.vs_draw && cache.vs_address != 0 && SameVertexBlend(*cache.vs_draw, draw))
     {
@@ -857,7 +945,18 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     g_vertex_manager->BindRetainedConstants(3, draw.constants[3]);
   }
 
-  g_gfx->DrawIndexed(draw.base_index, draw.num_indices, draw.base_vertex);
+  g_gfx->DrawIndexed(draw.base_index, draw.num_indices, base_vertex);
+  // The other pieces: the same vertex and geometry blocks, their own pixel blocks. Uploaded
+  // vertices are all the pieces' in order.
+  u32 uploaded_offset = draw.piece_vertices;
+  for (const RetainedDraw::Piece& piece : draw.pieces)
+  {
+    g_vertex_manager->BindRetainedConstants(0, piece.pixel_constants);
+    g_vertex_manager->BindRetainedConstants(2, piece.custom_pixel_constants);
+    g_gfx->DrawIndexed(piece.base_index, piece.num_indices,
+                       vertices_uploaded ? base_vertex + uploaded_offset : piece.base_vertex);
+    uploaded_offset += piece.vertex_count;
+  }
 }
 
 void DumpReplay(const Frame& frame, const AbstractTexture& replay_xfb)
@@ -1155,6 +1254,22 @@ u64 ViewportKey(const RetainedDraw& draw)
          q(vp.viewport_height) << 48;
 }
 
+// A draw whose vertices the game put in view space itself (an identity matrix): it moves with
+// whatever it is attached to, not necessarily with the world, and does not tell the camera's
+// motion.
+bool IsViewSpaceMesh(const RetainedDraw& d)
+{
+  if (d.rows_mask != 0)
+    return false;
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  for (size_t i = 0; i < IDENTITY.size(); ++i)
+  {
+    if (!(std::abs(d.transform[i] - IDENTITY[i]) <= 1.0e-6f))
+      return false;
+  }
+  return true;
+}
+
 // A draw's single position matrix (its own, or the only palette matrix its vertices use), or
 // nullopt for a palette of several.
 std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
@@ -1194,7 +1309,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     for (u32 i = 0; i < f.draws.size(); ++i)
     {
       const RetainedDraw& d = f.draws[i];
-      if (!d.interpolable || std::popcount(d.rows_mask) > 1)
+      if (!d.interpolable || std::popcount(d.rows_mask) > 1 || IsViewSpaceMesh(d))
         continue;
       for (size_t kind = 0; kind < ids.size(); ++kind)
       {
@@ -1213,7 +1328,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
   std::vector<std::vector<std::pair<Affine, Affine>>> pairs;
   for (const RetainedDraw& d : frame.draws)
   {
-    if (!d.interpolable || std::popcount(d.rows_mask) > 1)
+    if (!d.interpolable || std::popcount(d.rows_mask) > 1 || IsViewSpaceMesh(d))
       continue;
     // The partner by the most specific identity unique in both frames (some games change a draw's
     // full identity every frame: Mario Kart Wii); a wrong pair disagrees with the camera.
@@ -1329,6 +1444,70 @@ void RebasePrevious(Frame& previous, std::span<const Affine* const> motion,
   }
 }
 
+// A view-space mesh against its partner: the same vertices (count, stride, layout), the previous
+// ones taken into the current camera (motion, nullptr: none). Unmoved meshes are left to the
+// camera; false when it cannot be blended.
+// All the pieces' indices.
+u32 TotalIndices(const RetainedDraw& draw)
+{
+  u32 total = draw.num_indices;
+  for (const RetainedDraw::Piece& piece : draw.pieces)
+    total += piece.num_indices;
+  return total;
+}
+
+bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
+                        const Affine* motion)
+{
+  if (partner.cpu_vertices.size() != draw.cpu_vertices.size() ||
+      partner.vertex_count != draw.vertex_count || partner.vertex_stride != draw.vertex_stride ||
+      TotalIndices(partner) != TotalIndices(draw) ||
+      partner.position_offset != draw.position_offset ||
+      partner.normal_offset != draw.normal_offset)
+  {
+    return false;
+  }
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  const Affine& m = motion ? *motion : IDENTITY;
+  const Affine n = NormalTransform(m);
+  PreviousVertices previous;
+  previous.positions.resize(static_cast<size_t>(draw.vertex_count) * 3);
+  if (draw.normal_offset >= 0)
+    previous.normals.resize(previous.positions.size());
+  const u32 stride = draw.vertex_stride;
+  bool moved = false;
+  float size = 1.0f;
+  for (u32 v = 0; v < draw.vertex_count; ++v)
+  {
+    float p[3], c[3];
+    std::memcpy(p, partner.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(p));
+    std::memcpy(c, draw.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(c));
+    for (int r = 0; r < 3; ++r)
+    {
+      const float q = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+      if (!std::isfinite(q) || !std::isfinite(c[r]))
+        return false;
+      previous.positions[v * 3 + r] = q;
+      moved |= std::abs(q - c[r]) > 1.0e-4f * std::max(1.0f, std::abs(c[r]));
+      size = std::max(size, std::abs(c[r]));
+    }
+    if (draw.normal_offset >= 0)
+    {
+      float a[3];
+      std::memcpy(a, partner.cpu_vertices.data() + v * stride + draw.normal_offset, sizeof(a));
+      for (int r = 0; r < 3; ++r)
+        previous.normals[v * 3 + r] = n[r * 4] * a[0] + n[r * 4 + 1] * a[1] + n[r * 4 + 2] * a[2];
+    }
+  }
+  if (!moved)
+    return true;
+  draw.blend = Blend::Vertices;
+  draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
+  frame.previous_vertices.push_back(std::move(previous));
+  ++frame.vertex_blended;
+  return true;
+}
+
 // Whether a matrix did not move between the frames once the camera is taken out (float noise
 // only): the eye rows then place it, and its vertex block stays the frame's.
 bool Unmoved(const float* a, const float* b)
@@ -1361,6 +1540,16 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       FindCameraMotion(frame, previous, upm, &motions);
   std::vector<Affine> previous_transforms, previous_predictions;
   RebasePrevious(previous, previous_motion, &previous_transforms, &previous_predictions);
+  // What the pairing compares (a view-space mesh: the centre of its vertices).
+  std::vector<Affine> previous_match(previous.draws.size());
+  for (size_t i = 0; i < previous.draws.size(); ++i)
+  {
+    const RetainedDraw& d = previous.draws[i];
+    previous_match[i] =
+        d.cpu_vertices.empty() ? previous_transforms[i] :
+        previous_motion[i]     ? MultiplyAffine(*previous_motion[i], d.match_transform) :
+                                 d.match_transform;
+  }
 
   const auto make_entries = [](const Frame& f, const std::vector<Affine>* transforms,
                                const std::vector<Affine>* predictions) {
@@ -1377,14 +1566,14 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
-      e.transform = transforms ? (*transforms)[i] : d.transform;
+      e.transform = transforms ? (*transforms)[i] : d.match_transform;
       e.predicted = predictions ? (*predictions)[i] : d.predicted;
       e.has_prediction = d.has_prediction;
     }
     return entries;
   };
   const std::vector<MatchEntry> previous_entries =
-      make_entries(previous, &previous_transforms, &previous_predictions);
+      make_entries(previous, &previous_match, &previous_predictions);
   const std::vector<MatchEntry> current_entries = make_entries(frame, nullptr, nullptr);
   MatchStats match_stats;
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
@@ -1401,6 +1590,13 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     const Affine& partner_transform = previous_transforms[match[i]];
     const VSBlock& block = frame.vs_blocks[draw.vs_block];
     const VSBlock& partner_block = previous.vs_blocks[partner.vs_block];
+    // A mesh the game moved itself: blended vertex by vertex.
+    if (!draw.cpu_vertices.empty() &&
+        PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
+    {
+      ++blended;
+      continue;
+    }
     if (draw.rows_mask == 0)
     {
       // A looping animation back at its start: drawn as in the frame, and no prediction from it.
@@ -1551,19 +1747,181 @@ bool IsRecording()
   return s_state.recording;
 }
 
-void RecordDraw(const DrawRecordInput& input)
+namespace
+{
+// The vertices a frame may copy for vertex blends (read back from GPU upload memory, slow).
+constexpr u32 MAX_COPIED_VERTICES = 16384;
+
+bool IsIdentity(const Affine& m)
+{
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  for (size_t i = 0; i < m.size(); ++i)
+  {
+    if (!(std::abs(m[i] - IDENTITY[i]) <= 1.0e-6f))
+      return false;
+  }
+  return true;
+}
+
+s32 Float3Offset(const AttributeFormat& format)
+{
+  return format.enable && format.type == ComponentFormat::Float && format.components == 3 ?
+             format.offset :
+             -1;
+}
+
+// The pairing compares a view-space mesh's centre (RetainedDraw::match_transform).
+void UpdateVertexCentre(RetainedDraw& draw)
+{
+  float centre[3] = {};
+  for (u32 v = 0; v < draw.vertex_count; ++v)
+  {
+    float p[3];
+    std::memcpy(p,
+                draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
+                    draw.position_offset,
+                sizeof(p));
+    for (int c = 0; c < 3; ++c)
+      centre[c] += p[c];
+  }
+  for (int c = 0; c < 3; ++c)
+    draw.match_transform[c * 4 + 3] = centre[c] / static_cast<float>(draw.vertex_count);
+}
+
+// A mesh the game transforms itself (identity position matrix, no per-vertex matrix): its
+// vertices are copied for a vertex blend, and the pairing compares their centre.
+void CopyViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input)
+{
+  if (!draw.interpolable || draw.rows_mask != 0 || !input.vertices || !input.vertex_declaration ||
+      input.vertex_count == 0 || input.vertex_stride == 0 || !IsIdentity(draw.transform) ||
+      frame.copied_vertices + input.vertex_count > MAX_COPIED_VERTICES)
+  {
+    return;
+  }
+  const PortableVertexDeclaration& decl = *input.vertex_declaration;
+  const s32 position = Float3Offset(decl.position);
+  if (position < 0 || decl.posmtx.enable || static_cast<u32>(position) + 12 > input.vertex_stride)
+  {
+    return;
+  }
+  const s32 normal = Float3Offset(decl.normals[0]);
+  draw.cpu_vertices.assign(input.vertices,
+                           input.vertices +
+                               static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  draw.vertex_count = input.vertex_count;
+  draw.position_offset = position;
+  draw.normal_offset =
+      normal >= 0 && static_cast<u32>(normal) + 12 <= input.vertex_stride ? normal : -1;
+  frame.copied_vertices += input.vertex_count;
+  UpdateVertexCentre(draw);
+}
+
+// Another piece of such a mesh: its vertices follow (past the budget, the draw is not blended
+// vertex by vertex).
+void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input)
+{
+  if (draw.cpu_vertices.empty())
+    return;
+  if (!input.vertices || input.vertex_count == 0 ||
+      frame.copied_vertices + input.vertex_count > MAX_COPIED_VERTICES)
+  {
+    draw.cpu_vertices.clear();
+    draw.vertex_count = 0;
+    draw.position_offset = -1;
+    draw.normal_offset = -1;
+    draw.match_transform = draw.transform;
+    return;
+  }
+  draw.cpu_vertices.insert(draw.cpu_vertices.end(), input.vertices,
+                           input.vertices +
+                               static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  draw.vertex_count += input.vertex_count;
+  frame.copied_vertices += input.vertex_count;
+  UpdateVertexCentre(draw);
+}
+
+// A batch Dolphin cut without a state change continues the draw recorded just before it: the same
+// pipeline, vertex and geometry blocks, textures and viewport, with nothing recorded in between.
+bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
+{
+  if (frame.draws.empty() || frame.commands.empty() ||
+      frame.commands.back().kind != CommandKind::Draw ||
+      frame.commands.back().index + 1 != frame.draws.size())
+  {
+    return false;
+  }
+  RetainedDraw& draw = frame.draws.back();
+  auto& system = Core::System::GetInstance();
+  const auto& geometry_shader_manager = system.GetGeometryShaderManager();
+  // The blocks are compared by contents: a replay between the batches has them uploaded again.
+  if (draw.pipeline != input.pipeline || draw.vertex_stride != input.vertex_stride ||
+      draw.units_per_meter != geometry_shader_manager.vr_draw_units_per_meter ||
+      std::memcmp(&draw.gs, &geometry_shader_manager.constants, sizeof(draw.gs)) != 0 ||
+      std::memcmp(&frame.vs_blocks[draw.vs_block], &system.GetVertexShaderManager().constants,
+                  sizeof(VSBlock)) != 0)
+  {
+    return false;
+  }
+  const AbstractGfx::ViewportAndScissor viewport = g_gfx->GetStoredViewportAndScissor();
+  if (std::memcmp(&viewport, &draw.viewport, sizeof(viewport)) != 0)
+    return false;
+  u8 texture_mask = 0, per_eye_mask = 0;
+  for (u32 stage = 0; stage < draw.textures.size(); ++stage)
+  {
+    if ((input.texture_mask & (1u << stage)) == 0)
+      continue;
+    const RcTcacheEntry entry = g_texture_cache->GetBoundEntry(stage);
+    if (!entry)
+      continue;
+    if (entry != draw.textures[stage] ||
+        (input.samplers &&
+         std::memcmp(&(*input.samplers)[stage], &draw.samplers[stage], sizeof(SamplerState)) != 0))
+    {
+      return false;
+    }
+    texture_mask |= 1u << stage;
+    if (input.per_eye_texture_mask & (1u << stage))
+      per_eye_mask |= 1u << stage;
+  }
+  if (texture_mask != draw.texture_mask || per_eye_mask != draw.per_eye_mask)
+    return false;
+
+  const std::array<u64, 4> addresses = g_vertex_manager->GetGXConstantAddresses();
+  // The same contents as the draw's block (kept in Frame::vs_blocks).
+  frame.last_vs_address = addresses[1];
+  draw.pieces.push_back({.base_vertex = input.base_vertex,
+                         .base_index = input.base_index,
+                         .num_indices = input.num_indices,
+                         .vertex_count = input.vertex_count,
+                         .pixel_constants = addresses[0],
+                         .custom_pixel_constants = addresses[2]});
+  draw.combined_id = input.continued->combined;
+  draw.geometry_id = input.continued->geometry;
+  draw.stable_id = input.continued->stable;
+  draw.rows_mask = input.continued->rows_mask;
+  AppendViewSpaceVertices(frame, draw, input);
+  ++frame.pieces;
+  return true;
+}
+}  // namespace
+
+RecordedDraw RecordDraw(const DrawRecordInput& input)
 {
   State& s = s_state;
   if (!s.recording)
-    return;
+    return RecordedDraw::None;
   Frame& frame = *s.recording_frame;
   // A frame that will not be replayed is not recorded further; nothing is drawn without a pipeline.
   if (frame.unsafe != UnsafeReason::None || !input.pipeline)
-    return;
+    return RecordedDraw::None;
+  // A batch cut where the game's draw goes on: one draw, as in the frames where it is not cut, so
+  // that it pairs with them.
+  if (input.continued && ContinueLastDraw(frame, input))
+    return RecordedDraw::Continued;
   if (frame.draws.size() >= MAX_RECORDED_DRAWS)
   {
     MarkUnsafe(frame, UnsafeReason::TooManyDraws);
-    return;
+    return RecordedDraw::None;
   }
 
   auto& system = Core::System::GetInstance();
@@ -1583,6 +1941,7 @@ void RecordDraw(const DrawRecordInput& input)
   draw.base_index = input.base_index;
   draw.num_indices = input.num_indices;
   draw.vertex_stride = input.vertex_stride;
+  draw.piece_vertices = input.vertex_count;
   draw.constants = addresses;
   draw.vs_block = static_cast<u32>(frame.vs_blocks.size() - 1);
   draw.units_per_meter = geometry_shader_manager.vr_draw_units_per_meter;
@@ -1591,16 +1950,18 @@ void RecordDraw(const DrawRecordInput& input)
   // virtual screen and head-locked content keep the game's frame, as EFB effects do.
   const float route = draw.gs.stereoparams[3];
   draw.interpolable = route > 0.5f && route < 1.5f;
-  draw.combined_id = input.combined_id;
-  draw.geometry_id = input.geometry_id;
-  draw.stable_id = input.stable_id;
-  draw.rows_mask = input.rows_mask;
+  draw.combined_id = input.identity.combined;
+  draw.geometry_id = input.identity.geometry;
+  draw.stable_id = input.identity.stable;
+  draw.rows_mask = input.identity.rows_mask;
   const VSBlock& vs = frame.vs_blocks[draw.vs_block];
   for (size_t r = 0; r < 3; ++r)
   {
     for (size_t c = 0; c < 4; ++c)
       draw.transform[r * 4 + c] = vs.posnormalmatrix[r][c];
   }
+  draw.match_transform = draw.transform;
+  CopyViewSpaceVertices(frame, draw, input);
   draw.viewport = g_gfx->GetStoredViewportAndScissor();
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
   {
@@ -1616,6 +1977,7 @@ void RecordDraw(const DrawRecordInput& input)
       draw.samplers[stage] = (*input.samplers)[stage];
   }
   frame.commands.push_back({CommandKind::Draw, index});
+  return RecordedDraw::New;
 }
 
 void RecordClear(const MathUtil::Rectangle<int>& target_rc, bool color_enable, bool alpha_enable,
@@ -1772,6 +2134,8 @@ void Seal()
   st.blended += frame.blended;
   st.wrap_cuts += frame.wrap_cuts;
   st.cameras += frame.cameras.size();
+  st.vertex_blended += frame.vertex_blended;
+  st.pieces += frame.pieces;
   st.camera_groups += frame.camera_groups;
   if (frame.unsafe != UnsafeReason::None)
   {
