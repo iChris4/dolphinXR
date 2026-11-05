@@ -315,18 +315,23 @@ struct State
   Stats stats;
   u64 last_dump_us = 0;
   u32 dump_index = 0;
-  // The GPU work of the last replay: a replay is not queued before the GPU has drawn the one before
-  // (the headset then shows the last frame again), or the video thread would wait for the eye
-  // images and slow the game down.
-  u64 last_replay_gpu_work = 0;
+  // The GPU work of the last two replays. One replay may still be drawing when the next one is
+  // queued: the GPU draws the game's frames between replays, so a replay often finishes after the
+  // next headset frame's request although the GPU keeps up. A replay is not queued while the GPU
+  // has not drawn the one before the last (the headset then shows the last image again), or the
+  // video thread would wait for the eye images and slow the game down.
+  std::array<u64, 2> replay_gpu_work{};
   // GPU overload: when the GPU cannot draw a replay per headset frame, the headset shows the
-  // game's frames for a while (doubling while it lasts), then replays are tried again. Requests
-  // and those that found the GPU busy, in the current one-second window.
+  // game's frames for a while (doubling while it lasts), then replays are tried again. Requests,
+  // those that found the GPU busy, and the video thread's time in replays, in the current
+  // one-second window. A runtime may block the image release until the GPU catches up (SteamVR
+  // on D3D12): the replays then take the video thread's time instead of finding the GPU busy.
   u64 backoff_until_us = 0;
   u64 backoff_us = 0;
   u64 overload_window_start_us = 0;
   u32 overload_window_requests = 0;
   u32 overload_window_busy = 0;
+  u64 overload_window_replay_us = 0;
 };
 
 State s_state;
@@ -1133,18 +1138,27 @@ void UpdateOverload(u64 now)
   constexpr u64 MIN_BACKOFF_US = 2'000'000;
   constexpr u64 MAX_BACKOFF_US = 30'000'000;
   State& s = s_state;
-  if (now - s.overload_window_start_us < 1'000'000)
+  const u64 window_us = now - s.overload_window_start_us;
+  if (window_us < 1'000'000)
     return;
   if (s.overload_window_requests >= 30)
   {
-    if (s.overload_window_busy * 4 > s.overload_window_requests)
+    // More than a quarter of the requests skipped, or the replays held the video thread for more
+    // than 30% of the time (the game slows down when the video thread falls behind).
+    const bool busy = s.overload_window_busy * 4 > s.overload_window_requests;
+    const bool slow = s.overload_window_replay_us * 10 > window_us * 3;
+    if (busy || slow)
     {
       s.backoff_us = std::clamp(s.backoff_us * 2, MIN_BACKOFF_US, MAX_BACKOFF_US);
       s.backoff_until_us = now + s.backoff_us;
       INFO_LOG_FMT(OPENXR,
                    "VR frame interpolation: the GPU cannot draw a frame for each headset refresh "
-                   "({} of {} replays found it busy): the game's frames for {} s.",
-                   s.overload_window_busy, s.overload_window_requests, s.backoff_us / 1'000'000);
+                   "({} of {} replays found it busy, replays took {:.0f}% of the video thread): "
+                   "the game's frames for {} s.",
+                   s.overload_window_busy, s.overload_window_requests,
+                   100.0 * static_cast<double>(s.overload_window_replay_us) /
+                       static_cast<double>(window_us),
+                   s.backoff_us / 1'000'000);
     }
     else
     {
@@ -1154,6 +1168,7 @@ void UpdateOverload(u64 now)
   s.overload_window_start_us = now;
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;
+  s.overload_window_replay_us = 0;
 }
 }  // namespace
 
@@ -1496,8 +1511,8 @@ void ServiceReplayRequest()
                           request->swapchain_generation == g_openxr->GetSwapchainGeneration();
   if (can_replay)
     ++s.overload_window_requests;
-  if (can_replay && s.last_replay_gpu_work != 0 &&
-      !g_vertex_manager->IsGPUWorkDone(s.last_replay_gpu_work))
+  if (can_replay && s.replay_gpu_work[0] != 0 &&
+      !g_vertex_manager->IsGPUWorkDone(s.replay_gpu_work[0]))
   {
     ++st.gpu_busy;
     ++s.overload_window_busy;
@@ -1507,8 +1522,10 @@ void ServiceReplayRequest()
     const u64 start_us = Common::Timer::NowUs();
     if (EncodeReplay(*s.sealed_frame, &*request))
     {
-      s.last_replay_gpu_work = g_vertex_manager->GetLastSubmittedGPUWork();
-      const double encode_us = static_cast<double>(Common::Timer::NowUs() - start_us);
+      s.replay_gpu_work = {s.replay_gpu_work[1], g_vertex_manager->GetLastSubmittedGPUWork()};
+      const u64 replay_us = Common::Timer::NowUs() - start_us;
+      s.overload_window_replay_us += replay_us;
+      const double encode_us = static_cast<double>(replay_us);
       ++st.replays;
       st.encode_us += encode_us;
       st.encode_us_max = std::max(st.encode_us_max, encode_us);
@@ -1547,11 +1564,12 @@ void Shutdown()
   s.clock.Reset();
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
-  s.last_replay_gpu_work = 0;
+  s.replay_gpu_work = {};
   s.backoff_until_us = 0;
   s.backoff_us = 0;
   s.overload_window_start_us = 0;
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;
+  s.overload_window_replay_us = 0;
 }
 }  // namespace VR::FrameInterpolation
