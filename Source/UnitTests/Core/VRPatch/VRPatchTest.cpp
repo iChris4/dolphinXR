@@ -553,6 +553,41 @@ TEST(VRPatch, LogsAreRateLimited)
   EXPECT_LE(script.TakeLog().size(), 60u);
 }
 
+// vr.eye_view: each eye's field of view in degrees and its orientation relative to the view pose.
+TEST(VRPatch, ReadsEyeViews)
+{
+  Harness h;
+  constexpr float RAD = 0.01745329252f;
+  const float s = std::sin(5 * RAD), c = std::cos(5 * RAD);
+  h.input.eyes[0] = {true, {-61.5f * RAD, 43.4f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, 0, 0, 1}};
+  h.input.eyes[1] = {true, {-43.4f * RAD, 61.5f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, -s, 0, c}};
+  PatchScript script("eyes");
+  ASSERT_TRUE(h.Load(script, R"(
+    function on_frame()
+      local function near(a, b) return math.abs(a - b) < 1e-3 end
+      local ok, l, r, u, d, qx, qy, qz, qw = vr.eye_view(0)
+      assert(ok and near(l, -61.5) and near(r, 43.4) and near(u, 53) and near(d, -53))
+      assert(qx == 0 and qy == 0 and qz == 0 and qw == 1)
+      ok, l, r, u, d, qx, qy, qz, qw = vr.eye_view("right")
+      assert(ok and near(l, -43.4) and near(r, 61.5))
+      assert(near(qy, -math.sin(math.rad(5))) and near(qw, math.cos(math.rad(5))))
+      assert(not pcall(vr.eye_view, 2))
+    end
+  )")) << script.Error();
+  EXPECT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+
+  // Before the headset reports its views.
+  h.input.eyes = {};
+  PatchScript none("none");
+  ASSERT_TRUE(h.Load(none, R"(
+    function on_frame()
+      local ok, l = vr.eye_view(1)
+      assert(ok == false and l == 0)
+    end
+  )")) << none.Error();
+  EXPECT_TRUE(none.Call(Hook::OnFrame, h.env)) << none.Error();
+}
+
 TEST(VRPatch, HoldsControllerInput)
 {
   Harness h;

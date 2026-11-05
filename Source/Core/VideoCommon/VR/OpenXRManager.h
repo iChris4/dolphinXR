@@ -1126,6 +1126,9 @@ private:
   XrPosef m_input_head_pose{};
   // The head's centre (between the eyes) with the left eye's orientation, for the agent's hands.
   XrPosef m_input_head_center{};
+  // The eyes' fields of view and orientations relative to m_input_head_pose's (for the patches'
+  // vr.eye_view), with the poses.
+  std::array<Common::VR::OpenXREyeViewState, 2> m_input_eye_views{};
   std::array<XREyeView, 2> m_rendered_eye_views{};
   std::array<XREyeView, 2> m_submitted_eye_views{};
 

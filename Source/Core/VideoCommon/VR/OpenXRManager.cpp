@@ -1425,6 +1425,7 @@ void OpenXRManager::DestroySession()
     std::lock_guard lock(m_input_head_pose_mutex);
     m_input_head_pose = {};
     m_input_head_center = {};
+    m_input_eye_views = {};
   }
   m_rendered_eye_views = {};
   m_submitted_eye_views = {};
@@ -2983,10 +2984,12 @@ void OpenXRManager::UpdateInputActions()
   // This runs on the pacing thread, so read LocateViews' snapshot rather than m_eye_views.
   XrPosef eye_pose;
   XrPosef eye_center;
+  std::array<Common::VR::OpenXREyeViewState, 2> eye_views;
   {
     std::lock_guard lock(m_input_head_pose_mutex);
     eye_pose = m_input_head_pose;
     eye_center = m_input_head_center;
+    eye_views = m_input_eye_views;
   }
   Common::VR::OpenXRPoseState head_pose;
   Common::VR::OpenXRPoseState head_view_pose;
@@ -3017,7 +3020,7 @@ void OpenXRManager::UpdateInputActions()
 
   Common::VR::OpenXRInputState::SetControllers(
       controllers, true, head_pose, head_view_pose, profile_strings, m_session_focused, input_time,
-      m_menu_gate.input, GetEffectiveUnitsPerMeter(), head_rig_pose);
+      m_menu_gate.input, GetEffectiveUnitsPerMeter(), head_rig_pose, eye_views);
 
   UpdateHaptics();
 }
@@ -3537,6 +3540,25 @@ bool OpenXRManager::LocateViews()
         0.5f * (m_eye_views[0].pose.position.x + m_eye_views[1].pose.position.x),
         0.5f * (m_eye_views[0].pose.position.y + m_eye_views[1].pose.position.y),
         0.5f * (m_eye_views[0].pose.position.z + m_eye_views[1].pose.position.z)};
+    // Each eye relative to the left eye's orientation (the head's in the input snapshot):
+    // conjugate(q0) * qi.
+    const XrQuaternionf& q0 = m_eye_views[0].pose.orientation;
+    for (size_t i = 0; i < m_input_eye_views.size(); ++i)
+    {
+      const XrQuaternionf& q = m_eye_views[i].pose.orientation;
+      const XrFovf& fov = m_eye_views[i].fov;
+      Common::VR::OpenXREyeViewState& eye = m_input_eye_views[i];
+      eye.valid = (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0 &&
+                  fov.angleRight > fov.angleLeft && fov.angleUp > fov.angleDown;
+      eye.angle_left = fov.angleLeft;
+      eye.angle_right = fov.angleRight;
+      eye.angle_up = fov.angleUp;
+      eye.angle_down = fov.angleDown;
+      eye.orientation = {q0.w * q.x - q0.x * q.w - q0.y * q.z + q0.z * q.y,
+                         q0.w * q.y + q0.x * q.z - q0.y * q.w - q0.z * q.x,
+                         q0.w * q.z - q0.x * q.y + q0.y * q.x - q0.z * q.w,
+                         q0.w * q.w + q0.x * q.x + q0.y * q.y + q0.z * q.z};
+    }
   }
 
   // Diagnostic: log raw xrLocateViews output every ~2 seconds.  We want to know if the

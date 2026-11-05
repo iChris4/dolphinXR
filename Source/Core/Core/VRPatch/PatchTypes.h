@@ -140,6 +140,16 @@ struct HandInput
   float screen_distance = 0.0f;
 };
 
+// One eye's view relative to VRInputFrame::head_view (whose orientation is the left eye's).
+struct EyeViewInput
+{
+  bool valid = false;
+  // Half-angles in radians from the eye's axis: left, right, up, down (left and down negative).
+  std::array<float, 4> fov{};
+  // x, y, z, w relative to head_view's orientation.
+  std::array<float, 4> orientation{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 // The VR input a patch sees during one field (a trivially copyable copy of the OpenXR input
 // snapshot, so bindings never hold objects with destructors across Lua errors).
 struct VRInputFrame
@@ -157,6 +167,8 @@ struct VRInputFrame
   float view_units_per_meter = 0.0f;
   // The center of the eyes relative to the camera rig (HandInput::rig).
   PoseInput head_rig;
+  // The left and right eyes' fields of view and orientations.
+  std::array<EyeViewInput, 2> eyes{};
   std::array<HandInput, 2> hands{};
 };
 

@@ -120,6 +120,11 @@ vr (OpenXR reference space: meters, right-handed, +Y up, -Z forward; hand = "lef
   vr.view_units_per_meter()   -- the scale of the "view" poses: the Camera Anchor's own while it
       holds the camera (a first-person patch's upm), else the profile's. Multiply a view pose's
       meters by it to get game units.
+  vr.eye_view(eye) -> valid, left, right, up, down, qx, qy, qz, qw   -- eye 0 / "left" or 1 /
+      "right": its field of view as half-angles in degrees from its axis (left and down
+      negative) and its orientation relative to the "view" poses' (they use the left eye's):
+      canted displays (PSVR2) turn each eye outward, so the eyes together see more than one
+      eye's angles around the view pose. For culling what the headset shows.
   vr.refresh_rate()      -- the headset's refresh rate in Hz as the session reported it when it
                             started (e.g. 72, 90, 120), or nil without a VR session or before the
                             runtime reports it (the first frames). To run a game at the headset's

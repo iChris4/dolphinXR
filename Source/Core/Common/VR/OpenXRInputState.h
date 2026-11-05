@@ -19,6 +19,20 @@ struct OpenXRPoseState
   std::array<float, 4> orientation{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
+// One eye's view as the headset renders it, relative to OpenXRInputSnapshot::head_view_pose
+// (whose orientation is the left eye's): canted displays (PSVR2) turn the eyes outward.
+struct OpenXREyeViewState
+{
+  bool valid = false;
+  // The field of view's half-angles in radians from the eye's axis: left and down negative.
+  float angle_left = 0.0f;
+  float angle_right = 0.0f;
+  float angle_up = 0.0f;
+  float angle_down = 0.0f;
+  // x, y, z, w relative to head_view_pose's orientation.
+  std::array<float, 4> orientation{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 struct OpenXRVelocityState
 {
   bool linear_valid = false;
@@ -113,6 +127,8 @@ struct OpenXRInputSnapshot
   float view_units_per_meter = 0.0f;
   // The center of the eyes relative to the camera rig (OpenXRControllerState::rig_pose).
   OpenXRPoseState head_rig_pose;
+  // The left and right eyes' views (fields of view and orientations relative to head_view_pose).
+  std::array<OpenXREyeViewState, 2> eye_views{};
   bool runtime_active = false;
   uint64_t generation = 0;
   std::array<std::string, 2> interaction_profiles;  // Active profile path per hand
@@ -191,15 +207,13 @@ public:
   }
 
   static void SetControllers(const std::array<OpenXRControllerState, 2>& controllers,
-                             bool runtime_active,
-                             const OpenXRPoseState& head_pose,
+                             bool runtime_active, const OpenXRPoseState& head_pose,
                              const OpenXRPoseState& head_view_pose,
-                             const std::array<std::string, 2>& profiles,
-                             bool focused,
-                             int64_t sample_time_ns = 0,
-                             const OpenXRMenuInput& menu = {},
+                             const std::array<std::string, 2>& profiles, bool focused,
+                             int64_t sample_time_ns = 0, const OpenXRMenuInput& menu = {},
                              float view_units_per_meter = 0.0f,
-                             const OpenXRPoseState& head_rig_pose = {})
+                             const OpenXRPoseState& head_rig_pose = {},
+                             const std::array<OpenXREyeViewState, 2>& eye_views = {})
   {
     std::lock_guard lk(s_state_mutex);
     // Freeze the last sample from before input was withheld: the sample that opened the
@@ -212,6 +226,7 @@ public:
     s_state.head_view_pose = head_view_pose;
     s_state.view_units_per_meter = view_units_per_meter;
     s_state.head_rig_pose = head_rig_pose;
+    s_state.eye_views = eye_views;
     s_state.runtime_active = runtime_active;
     s_state.interaction_profiles = profiles;
     s_state.session_focused = focused;

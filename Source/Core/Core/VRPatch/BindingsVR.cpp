@@ -226,6 +226,22 @@ int VRViewUnitsPerMeter(lua_State* L)
   return VRUnitsPerMeter(L);
 }
 
+// vr.eye_view(eye) -> valid, left, right, up, down, qx, qy, qz, qw: the field of view of eye 0
+// (left) or 1 (right) as half-angles in degrees from its axis (left and down negative) and its
+// orientation relative to the "view" poses' (the left eye's); valid false before the headset
+// reports its views.
+int VREyeView(lua_State* L)
+{
+  const EyeViewInput& eye = Input(L).eyes[CheckHand(L, 1)];
+  lua_pushboolean(L, eye.valid);
+  constexpr double DEGREES = 57.29577951308232;
+  for (const float angle : eye.fov)
+    lua_pushnumber(L, angle * DEGREES);
+  for (const float value : eye.orientation)
+    lua_pushnumber(L, value);
+  return 9;
+}
+
 // vr.refresh_rate() -> the headset's refresh rate in Hz, or nil without a VR session or before
 // the runtime reports it.
 int VRRefreshRate(lua_State* L)
@@ -785,6 +801,7 @@ void RegisterVRBindings(lua_State* L)
       {"menu_open", VRMenuOpen},
       {"units_per_meter", VRUnitsPerMeter},
       {"view_units_per_meter", VRViewUnitsPerMeter},
+      {"eye_view", VREyeView},
       {"refresh_rate", VRRefreshRate},
       {"haptic", VRHaptic},
       {"setting", VRSettingGet},
