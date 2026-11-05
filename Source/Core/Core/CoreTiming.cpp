@@ -465,10 +465,30 @@ void CoreTimingManager::SleepUntil(TimePoint time_point)
   {
     const TimePoint time = Clock::now();
 
-    if (use_precision_timer)
-      m_precision_cpu_timer.SleepUntil(time_point);
+    const auto sleep_until = [&](TimePoint until) {
+      if (use_precision_timer)
+        m_precision_cpu_timer.SleepUntil(until);
+      else
+        std::this_thread::sleep_until(until);
+    };
+    auto& fifo = m_system.GetFifo();
+    if (fifo.ServesVideoRequestsOnCPU())
+    {
+      // Single core: the CPU thread also runs the video backend. Requests made of it (a VR replay
+      // every headset frame) are served while it waits.
+      while (true)
+      {
+        fifo.ServeVideoRequestsOnCPU();
+        const TimePoint now = Clock::now();
+        if (now >= time_point)
+          break;
+        sleep_until(std::min(time_point, now + std::chrono::microseconds(500)));
+      }
+    }
     else
-      std::this_thread::sleep_until(time_point);
+    {
+      sleep_until(time_point);
+    }
 
     // Count amount of time sleeping for analytics
     const TimePoint time_after_sleep = Clock::now();

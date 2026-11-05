@@ -93,9 +93,15 @@ void DropFrames(const char* why);
 // A stream buffer had to overwrite retained data.
 void OnRetentionLost();
 
-// GPU loop: whether emulation runs (replays stop while paused), and a pending replay request.
+// The thread that runs the video backend: the GPU loop in dual core (whether emulation runs:
+// replays stop while paused), the CPU thread in single core (Fifo's GPU slices and CoreTiming's
+// throttle wait).
 void SetEmulationRunning(bool running);
 void ServiceReplayRequest();
+// A replay request (or a self-test replay) waits to be served. The video backend's thread.
+bool HasPendingRequest();
+// Interpolation runs (recording frames and answering requests). The video backend's thread.
+bool IsActive();
 
 // Present(): the headset is fed by replays, so the game's frame is not published.
 bool ReplacesNativePublish();

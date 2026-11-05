@@ -82,6 +82,10 @@ public:
     if (m_gpu_loop_waiters.load() == 0)
       m_gpu_mainloop.Wakeup();
   }
+  // Single core: the CPU thread runs the video backend, so it serves the requests other threads
+  // make of it (VR frame interpolation's replays) after its GPU slices and while it throttles.
+  bool ServesVideoRequestsOnCPU() const;
+  void ServeVideoRequestsOnCPU();
   void RunGpuLoop();
   void ExitGpuLoop();
   void EmulatorState(bool running);

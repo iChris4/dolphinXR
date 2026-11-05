@@ -587,6 +587,8 @@ int FifoManager::RunGpuOnCpu(int ticks)
     Common::FPU::LoadSIMDState();
   }
 
+  ServeVideoRequestsOnCPU();
+
   // Discard all available ticks as there is nothing to do any more.
   m_sync_ticks.store(std::min(available_ticks, 0));
 
@@ -596,6 +598,28 @@ int FifoManager::RunGpuOnCpu(int ticks)
 
   // Always wait at least for GPU_TIME_SLOT_SIZE cycles.
   return -available_ticks + GPU_TIME_SLOT_SIZE;
+}
+
+bool FifoManager::ServesVideoRequestsOnCPU() const
+{
+#ifdef ENABLE_VR
+  return !m_system.IsDualCoreMode() && VR::FrameInterpolation::IsActive();
+#else
+  return false;
+#endif
+}
+
+void FifoManager::ServeVideoRequestsOnCPU()
+{
+#ifdef ENABLE_VR
+  if (m_system.IsDualCoreMode() || !VR::FrameInterpolation::HasPendingRequest())
+    return;
+  // The video backend runs with the host's default SIMD state, not the game's.
+  Common::FPU::SaveSIMDState();
+  Common::FPU::LoadDefaultSIMDState();
+  VR::FrameInterpolation::ServiceReplayRequest();
+  Common::FPU::LoadSIMDState();
+#endif
 }
 
 void FifoManager::UpdateWantDeterminism(bool want)

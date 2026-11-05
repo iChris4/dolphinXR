@@ -365,8 +365,8 @@ const char* ComputeInactiveReason(bool* self_test)
     return "multisampling without partial resolves";
   }
   auto& system = Core::System::GetInstance();
-  if (!system.IsDualCoreMode() || system.GetFifo().UseDeterministicGPUThread())
-    return "dual core only";
+  if (system.IsDualCoreMode() && system.GetFifo().UseDeterministicGPUThread())
+    return "deterministic GPU thread";
   return nullptr;
 }
 
@@ -1482,6 +1482,16 @@ void SetEmulationRunning(bool running)
     return;
   s.emulation_running = running;
   UpdateAvailability();
+}
+
+bool HasPendingRequest()
+{
+  return s_state.self_test_pending || (g_openxr && g_openxr->HasPendingReplayRequest());
+}
+
+bool IsActive()
+{
+  return s_state.active;
 }
 
 void ServiceReplayRequest()
