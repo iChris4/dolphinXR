@@ -69,7 +69,8 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_USE_OPENXR_PLAY_SPACE_CENTER),
       Entry(Config::GFX_VR_EAGER_HEARTBEAT),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION,
-            "every headset frame draws the last game frame again from its own head pose"),
+            "every headset frame draws the last game frame again from its own head pose, with "
+            "moving objects blended between the game's last two frames"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT,
             "debug: fixed interpolation weight from 0 (previous frame) to 1, < 0 = live"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_LOG, "debug: XRInterp log line every second"),

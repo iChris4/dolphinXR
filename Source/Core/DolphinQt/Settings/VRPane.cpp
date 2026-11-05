@@ -317,12 +317,13 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
       new ConfigBool(tr("Frame Interpolation (D3D12)"), Config::GFX_VR_FRAME_INTERPOLATION);
   m_frame_interpolation->setToolTip(
       tr("Gives every headset refresh (72, 90 or 120 Hz) a new image: the last game frame is "
-         "drawn again from the head pose of that refresh, so the head moves smoothly while the "
-         "game still runs at its own rate.<br><br>"
-         "Costs one more drawing of the scene per headset refresh. Frames that cannot be drawn "
-         "again (pixels the game writes with the CPU, EFB format changes, bounding box) show as "
-         "today.<br><br>"
-         "D3D12 in dual core only, without passthrough. Can be toggled while a game is running."));
+         "drawn again from the head pose of that refresh, with the moving objects and the camera "
+         "blended between the game's last two frames. The game still runs at its own rate, and "
+         "the scene is shown one game frame late.<br><br>"
+         "Costs one more drawing of the scene per headset refresh. When the GPU cannot keep up, "
+         "or a frame cannot be drawn again (pixels the game writes with the CPU, bounding box), "
+         "the headset shows the game's frames as without this option.<br><br>"
+         "D3D12 only, without passthrough. Can be toggled while a game is running."));
   framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
 
   m_clear_efb_slider = new ConfigSlider(Config::GFX_VR_CLEAR_EFB_MIN,
