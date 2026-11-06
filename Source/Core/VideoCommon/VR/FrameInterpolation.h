@@ -57,6 +57,8 @@ struct DrawIdentity
   u64 geometry = 0;
   u64 stable = 0;
   u64 rows_mask = 0;
+  // The pipeline state and textures alone, whatever the mesh and its size.
+  u64 family = 0;
 };
 
 struct DrawRecordInput

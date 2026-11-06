@@ -239,6 +239,46 @@ TEST(FrameInterpolationMath, CameraMotionFromStaticScenery)
 
 // Between the frames every static object is seen from one camera turning by slerp and moving on a
 // straight line: pieces of a building stay together, whatever their distance.
+// A mesh the game moved itself: the rigid motion of its vertices, or nothing when they do not fix
+// one or do not move rigidly.
+TEST(FrameInterpolationMath, FitRigidMotionOfVertices)
+{
+  const Affine motion = MakeRotY(23, {4, -2, 7});
+  const auto apply = [](const Affine& m, const std::vector<float>& points) {
+    std::vector<float> out(points.size());
+    for (size_t i = 0; i < points.size(); i += 3)
+    {
+      for (size_t r = 0; r < 3; ++r)
+      {
+        out[i + r] = m[r * 4] * points[i] + m[r * 4 + 1] * points[i + 1] +
+                     m[r * 4 + 2] * points[i + 2] + m[r * 4 + 3];
+      }
+    }
+    return out;
+  };
+  // A box corner fan, far from the origin like a view-space mesh.
+  const std::vector<float> mesh = {100, 20, -300, 110, 20, -300, 100, 35, -300,
+                                   100, 20, -312, 110, 35, -312, 104, 27, -305};
+  const std::optional<Affine> fit = FitRigidMotion(mesh, apply(motion, mesh), 0.01f);
+  ASSERT_TRUE(fit);
+  ExpectNear(*fit, motion, 1e-3f);
+
+  // A flat quad fixes the rotation too.
+  const std::vector<float> quad = {0, 0, -50, 10, 0, -50, 10, 10, -50, 0, 10, -50};
+  const std::optional<Affine> quad_fit = FitRigidMotion(quad, apply(motion, quad), 0.01f);
+  ASSERT_TRUE(quad_fit);
+  ExpectNear(*quad_fit, motion, 1e-3f);
+
+  // Points on a line, too few points, or a deformed mesh: nothing.
+  const std::vector<float> line = {0, 0, -50, 10, 0, -50, 20, 0, -50, 30, 0, -50};
+  EXPECT_FALSE(FitRigidMotion(line, apply(motion, line), 0.01f));
+  const std::vector<float> two(mesh.begin(), mesh.begin() + 6);
+  EXPECT_FALSE(FitRigidMotion(two, apply(motion, two), 0.01f));
+  std::vector<float> bent = apply(motion, mesh);
+  bent[3 * 4 + 1] += 3.0f;
+  EXPECT_FALSE(FitRigidMotion(mesh, bent, 0.01f));
+}
+
 TEST(FrameInterpolationMath, CameraBlendMovesTheWholeScene)
 {
   const float yaw0 = 10, yaw1 = 40;
@@ -255,6 +295,29 @@ TEST(FrameInterpolationMath, CameraBlendMovesTheWholeScene)
   const Affine k = blend.Evaluate(0.5f);
   for (const Affine& w : Scenery(6))
     ExpectNear(MultiplyAffine(k, MultiplyAffine(view1, w)), MultiplyAffine(view_half, w), 1e-3f);
+}
+
+// Two look-alike shoes whose feet pass each other: the closest pairs cross, the submission order
+// keeps each shoe with itself.
+TEST(FrameInterpolationMatch, LookAlikesKeepTheirOrderWhenItIsCloser)
+{
+  const auto entry = [](float x) {
+    MatchEntry e;
+    e.stable = 7;
+    e.transform = Make(0, 1, {x, 0, -70});
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {entry(1.0f), entry(-0.6f)};
+  const std::vector<MatchEntry> current = {entry(-0.6f + 0.05f), entry(-2.0f)};
+  const std::vector<s32> match = MatchFrames(previous, current, {});
+  EXPECT_EQ(match[0], 0);
+  EXPECT_EQ(match[1], 1);
+
+  // Sorted again (particles by depth): the closest pairs are kept.
+  const std::vector<MatchEntry> resorted = {entry(-0.6f), entry(1.0f)};
+  const std::vector<s32> by_distance = MatchFrames(previous, resorted, {});
+  EXPECT_EQ(by_distance[0], 1);
+  EXPECT_EQ(by_distance[1], 0);
 }
 
 TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)

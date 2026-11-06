@@ -383,6 +383,130 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
   return best;
 }
 
+std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
+                                     float max_rms)
+{
+  const size_t count = from.size() / 3;
+  if (count < 3 || from.size() != to.size())
+    return std::nullopt;
+  std::array<double, 3> p_mean{}, q_mean{};
+  for (size_t i = 0; i < count; ++i)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      p_mean[c] += from[i * 3 + c];
+      q_mean[c] += to[i * 3 + c];
+    }
+  }
+  for (size_t c = 0; c < 3; ++c)
+  {
+    p_mean[c] /= static_cast<double>(count);
+    q_mean[c] /= static_cast<double>(count);
+  }
+  // s[a][b] = sum of p_a * q_b about the centres.
+  std::array<std::array<double, 3>, 3> s{};
+  for (size_t i = 0; i < count; ++i)
+  {
+    for (size_t a = 0; a < 3; ++a)
+    {
+      const double p = from[i * 3 + a] - p_mean[a];
+      for (size_t b = 0; b < 3; ++b)
+        s[a][b] += p * (to[i * 3 + b] - q_mean[b]);
+    }
+  }
+  // Horn's matrix: its eigenvector of the largest eigenvalue is the rotation (w, x, y, z).
+  std::array<std::array<double, 4>, 4> n = {{
+      {s[0][0] + s[1][1] + s[2][2], s[1][2] - s[2][1], s[2][0] - s[0][2], s[0][1] - s[1][0]},
+      {s[1][2] - s[2][1], s[0][0] - s[1][1] - s[2][2], s[0][1] + s[1][0], s[2][0] + s[0][2]},
+      {s[2][0] - s[0][2], s[0][1] + s[1][0], -s[0][0] + s[1][1] - s[2][2], s[1][2] + s[2][1]},
+      {s[0][1] - s[1][0], s[2][0] + s[0][2], s[1][2] + s[2][1], -s[0][0] - s[1][1] + s[2][2]},
+  }};
+  // Cyclic Jacobi: n = v * diag * v^T.
+  std::array<std::array<double, 4>, 4> v{};
+  for (size_t i = 0; i < 4; ++i)
+    v[i][i] = 1.0;
+  for (int sweep = 0; sweep < 16; ++sweep)
+  {
+    double off = 0.0;
+    for (size_t i = 0; i < 4; ++i)
+    {
+      for (size_t j = i + 1; j < 4; ++j)
+        off += n[i][j] * n[i][j];
+    }
+    if (off < 1.0e-24)
+      break;
+    for (size_t i = 0; i < 4; ++i)
+    {
+      for (size_t j = i + 1; j < 4; ++j)
+      {
+        if (std::abs(n[i][j]) < 1.0e-30)
+          continue;
+        const double theta = (n[j][j] - n[i][i]) / (2.0 * n[i][j]);
+        const double t =
+            (theta >= 0.0 ? 1.0 : -1.0) / (std::abs(theta) + std::sqrt(theta * theta + 1.0));
+        const double c = 1.0 / std::sqrt(t * t + 1.0), sn = t * c;
+        for (size_t k = 0; k < 4; ++k)
+        {
+          const double a = n[k][i], b = n[k][j];
+          n[k][i] = c * a - sn * b;
+          n[k][j] = sn * a + c * b;
+        }
+        for (size_t k = 0; k < 4; ++k)
+        {
+          const double a = n[i][k], b = n[j][k];
+          n[i][k] = c * a - sn * b;
+          n[j][k] = sn * a + c * b;
+        }
+        for (size_t k = 0; k < 4; ++k)
+        {
+          const double a = v[k][i], b = v[k][j];
+          v[k][i] = c * a - sn * b;
+          v[k][j] = sn * a + c * b;
+        }
+      }
+    }
+  }
+  std::array<size_t, 4> order = {0, 1, 2, 3};
+  std::ranges::sort(order, [&n](size_t a, size_t b) { return n[a][a] > n[b][b]; });
+  // Points on a line leave the rotation about it free: two equal largest eigenvalues.
+  const double scale = std::abs(n[order[0]][order[0]]) + std::abs(n[order[3]][order[3]]);
+  if (!(n[order[0]][order[0]] - n[order[1]][order[1]] > 1.0e-6 * scale))
+    return std::nullopt;
+  const size_t best = order[0];
+  const std::array<float, 4> q = {static_cast<float>(v[1][best]), static_cast<float>(v[2][best]),
+                                  static_cast<float>(v[3][best]), static_cast<float>(v[0][best])};
+  const auto r = RotationFromQuaternion(q);
+  Affine m{};
+  for (size_t a = 0; a < 3; ++a)
+  {
+    double t = q_mean[a];
+    for (size_t b = 0; b < 3; ++b)
+    {
+      m[a * 4 + b] = r[a][b];
+      t -= r[a][b] * p_mean[b];
+    }
+    m[a * 4 + 3] = static_cast<float>(t);
+  }
+  double error2 = 0.0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    for (size_t a = 0; a < 3; ++a)
+    {
+      double x = m[a * 4 + 3];
+      for (size_t b = 0; b < 3; ++b)
+        x += static_cast<double>(m[a * 4 + b]) * from[i * 3 + b];
+      error2 += (x - to[i * 3 + a]) * (x - to[i * 3 + a]);
+    }
+  }
+  // NaN fails.
+  if (!(error2 <= static_cast<double>(max_rms) * max_rms * static_cast<double>(count)) ||
+      !IsFinite(m))
+  {
+    return std::nullopt;
+  }
+  return m;
+}
+
 bool CameraBlend::Prepare(const Affine& motion)
 {
   const std::optional<Affine> inverse = InvertAffine(motion);
@@ -540,12 +664,42 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                  (a.distance == b.distance &&
                   (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
         });
+        std::vector<std::pair<u32, u32>> closest;
+        double closest_cost = 0.0;
         for (const Edge& e : edges)
         {
           if (match[e.current] >= 0 || previous_taken[e.previous])
             continue;
           match[e.current] = static_cast<s32>(e.previous);
           previous_taken[e.previous] = true;
+          closest.emplace_back(e.previous, e.current);
+          closest_cost += e.distance;
+        }
+        // As many in both frames: the game may draw them in the same order (a character's two
+        // shoes, whose closest pairs cross as the feet pass each other). That order, when it
+        // pairs them all closer in total.
+        if (group.previous.size() == group.current.size())
+        {
+          double ordered_cost = 0.0;
+          for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
+          {
+            ordered_cost +=
+                EntryDistance(previous[group.previous[i]], current[group.current[i]], gate);
+          }
+          if (std::isfinite(ordered_cost) &&
+              (closest.size() < group.current.size() || ordered_cost <= closest_cost))
+          {
+            for (const auto& [p, c] : closest)
+            {
+              match[c] = -1;
+              previous_taken[p] = false;
+            }
+            for (size_t i = 0; i < group.current.size(); ++i)
+            {
+              match[group.current[i]] = static_cast<s32>(group.previous[i]);
+              previous_taken[group.previous[i]] = true;
+            }
+          }
         }
       }
       else if (pass == Pass::Stable)

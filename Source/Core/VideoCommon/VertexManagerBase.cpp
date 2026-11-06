@@ -3172,6 +3172,7 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
         id.combined = combine(id.stable, geometry);
         id.geometry = vertices != 0 ? combine(combine(pipeline_id, geometry), topology) : 0;
         id.rows_mask = rows_mask;
+        id.family = combine(state_id, texture_id);
         return id;
       };
       // A batch Dolphin cut without a state change: the draw recorded before it goes on.

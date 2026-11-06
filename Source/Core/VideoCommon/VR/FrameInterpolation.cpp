@@ -109,6 +109,7 @@ struct RetainedDraw
   u64 combined_id = 0;
   u64 geometry_id = 0;
   u64 stable_id = 0;
+  u64 family_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
   Affine transform{};
@@ -233,6 +234,8 @@ struct Frame
   u32 vertex_blended = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
+  // Draws that moved with another draw of the same matrix (MatrixMotions).
+  u32 mapped = 0;
 
   void Reset()
   {
@@ -262,6 +265,7 @@ struct Frame
     copied_vertices = 0;
     vertex_blended = 0;
     pieces = 0;
+    mapped = 0;
   }
 };
 
@@ -337,6 +341,7 @@ struct Stats
   u64 camera_groups = 0;
   u64 vertex_blended = 0;
   u64 pieces = 0;
+  u64 mapped = 0;
   double weight_sum = 0.0;
   float weight_min = 1.0f;
   float weight_max = 0.0f;
@@ -377,7 +382,11 @@ struct State
   ReplayTargets targets;
   PlaybackClock clock;
   Stats stats;
+  // Families (RetainedDraw::family_id) of meshes the game builds itself whose vertex count changes
+  // (particle systems), with the frame where it last changed.
+  std::unordered_map<u64, u64> unstable_families;
   u64 last_dump_us = 0;
+  u64 last_dump_sequence = 0;
   u32 dump_index = 0;
   // A replay's blended vertices before their upload (reused).
   std::vector<u8> vertex_scratch;
@@ -543,7 +552,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
-        "wrap cuts={} "
+        "same-matrix={:.1f} wrap cuts={} "
         "cameras={}/{} "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
@@ -555,12 +564,13 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.pieces / frames, st.wrap_cuts, st.cameras, st.camera_groups,
-        st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
-        st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
-        st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
-        st.seal_offset_min / 1000.0, st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0,
-        st.held_at_one, st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
+        st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
+        st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
+        st.replays ? st.encode_us / st.replays / 1000.0 : 0.0, st.encode_us_max / 1000.0,
+        retained[0] / 1024, retained[1] / 1024, retained[2] / 1024, st.drops,
+        st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0, st.seal_offset_min / 1000.0,
+        st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0, st.held_at_one,
+        st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.xfb_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.submit_us / st.replays / 1000.0 : 0.0, st.draws_us_max / 1000.0,
         st.submit_us_max / 1000.0,
@@ -1217,8 +1227,8 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
     stats.submit_us_max = std::max(stats.submit_us_max, submit_us);
   }
 
-  // Debug: a replay and the game's frames side by side, one a second while the setting is on (the
-  // self-test is scheduled at the seal).
+  // Debug: a replay and the game's frames side by side while the setting is on: one a second, or
+  // with a fixed weight the first replay of every frame (the self-test is scheduled at the seal).
   if (!request)
   {
     DumpReplay(frame, *t.xfb);
@@ -1226,9 +1236,12 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
   else if (g_ActiveConfig.vr_frame_interpolation_dump)
   {
     const u64 now = Common::Timer::NowUs();
-    if (now - s_state.last_dump_us >= LOG_INTERVAL_US)
+    const bool every_frame = g_ActiveConfig.vr_frame_interpolation_debug_weight >= 0.0f;
+    if (every_frame ? frame.sequence != s_state.last_dump_sequence :
+                      now - s_state.last_dump_us >= LOG_INTERVAL_US)
     {
       s_state.last_dump_us = now;
+      s_state.last_dump_sequence = frame.sequence;
       DumpReplay(frame, *t.xfb);
     }
   }
@@ -1272,6 +1285,14 @@ bool IsViewSpaceMesh(const RetainedDraw& d)
 
 // A draw's single position matrix (its own, or the only palette matrix its vertices use), or
 // nullopt for a palette of several.
+// Detect Skybox's verdict (GeometryShaderManager): the geometry shader drops the draw's
+// translations, its own and the eye rows' (the head's and the camera blend's), so the sky stays
+// around the camera.
+bool IsSkybox(const RetainedDraw& d)
+{
+  return d.gs.stereoparams[2] < 0.5f;
+}
+
 std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
 {
   if (d.rows_mask == 0)
@@ -1287,8 +1308,34 @@ std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
 // The game camera's motion per viewport, from the one-matrix draws (or palettes using one matrix)
 // that appear exactly once in both frames (static scenery agrees on it). Sets frame.cameras and
 // each interpolable draw's camera, and returns each previous draw's motion (nullptr: none).
+// A copied mesh's vertex positions (x, y, z a vertex).
+std::vector<float> CopiedPositions(const RetainedDraw& d)
+{
+  std::vector<float> positions(static_cast<size_t>(d.vertex_count) * 3);
+  for (u32 v = 0; v < d.vertex_count; ++v)
+  {
+    std::memcpy(&positions[static_cast<size_t>(v) * 3],
+                d.cpu_vertices.data() + static_cast<size_t>(v) * d.vertex_stride +
+                    d.position_offset,
+                sizeof(float) * 3);
+  }
+  return positions;
+}
+
+// The draws the camera's motion is found from: one matrix, or a mesh the game transforms itself
+// whose vertices were copied (Sonic Adventure 2 transforms its whole scene: the motion of a mesh's
+// vertices is then the camera's when it stands still), and not a skybox.
+bool ShowsCamera(const RetainedDraw& d)
+{
+  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+         (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
+}
+
+// rotations: the motions without their translation, for skyboxes (IsSkybox): they move with the
+// camera, and the eye rows' translation that would take the camera's away is not applied to them.
 std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous, float upm,
-                                            std::vector<Affine>* motions)
+                                            std::vector<Affine>* motions,
+                                            std::vector<Affine>* rotations)
 {
   std::vector<u64> keys;
   const auto group = [&keys](u64 key) {
@@ -1309,7 +1356,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     for (u32 i = 0; i < f.draws.size(); ++i)
     {
       const RetainedDraw& d = f.draws[i];
-      if (!d.interpolable || std::popcount(d.rows_mask) > 1 || IsViewSpaceMesh(d))
+      if (!ShowsCamera(d))
         continue;
       for (size_t kind = 0; kind < ids.size(); ++kind)
       {
@@ -1328,7 +1375,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
   std::vector<std::vector<std::pair<Affine, Affine>>> pairs;
   for (const RetainedDraw& d : frame.draws)
   {
-    if (!d.interpolable || std::popcount(d.rows_mask) > 1 || IsViewSpaceMesh(d))
+    if (!ShowsCamera(d))
       continue;
     // The partner by the most specific identity unique in both frames (some games change a draw's
     // full identity every frame: Mario Kart Wii); a wrong pair disagrees with the camera.
@@ -1347,19 +1394,41 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     const u64 key = ViewportKey(d);
     if (ViewportKey(*p) != key)
       continue;
-    const std::optional<Affine> past_transform = SingleTransform(previous, *p);
-    const std::optional<Affine> current_transform = SingleTransform(frame, d);
-    if (!past_transform || !current_transform)
-      continue;
+    std::pair<Affine, Affine> pair;
+    if (!d.cpu_vertices.empty())
+    {
+      // The motion of its vertices, when they moved rigidly.
+      if (p->cpu_vertices.empty() || p->vertex_count != d.vertex_count ||
+          p->vertex_stride != d.vertex_stride || p->position_offset != d.position_offset)
+      {
+        continue;
+      }
+      const float* t = &d.match_transform[0];
+      const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
+      const std::optional<Affine> fit = FitRigidMotion(CopiedPositions(*p), CopiedPositions(d),
+                                                       0.002f * upm + 1.0e-3f * distance);
+      if (!fit)
+        continue;
+      pair = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, *fit};
+    }
+    else
+    {
+      const std::optional<Affine> past_transform = SingleTransform(previous, *p);
+      const std::optional<Affine> current_transform = SingleTransform(frame, d);
+      if (!past_transform || !current_transform)
+        continue;
+      pair = {*past_transform, *current_transform};
+    }
     const size_t g = group(key);
     if (pairs.size() <= g)
       pairs.resize(g + 1);
-    pairs[g].emplace_back(*past_transform, *current_transform);
+    pairs[g].push_back(pair);
   }
 
   // Each viewport's motion, and its blend for the replays.
   std::vector<s8> camera_of_group(keys.size(), -1);
   motions->assign(keys.size(), Affine{});
+  rotations->assign(keys.size(), Affine{});
   frame.camera_groups = static_cast<u32>(keys.size());
   for (size_t g = 0; g < keys.size() && frame.cameras.size() < 127; ++g)
   {
@@ -1369,6 +1438,9 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     if (!estimate || !blend.Prepare(estimate->motion))
       continue;
     (*motions)[g] = estimate->motion;
+    Affine& rotation = (*rotations)[g];
+    rotation = estimate->motion;
+    rotation[3] = rotation[7] = rotation[11] = 0.0f;
     camera_of_group[g] = static_cast<s8>(frame.cameras.size());
     frame.cameras.push_back(blend);
   }
@@ -1388,7 +1460,10 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
       continue;
     const auto it = std::ranges::find(keys, ViewportKey(d));
     if (it != keys.end() && camera_of_group[it - keys.begin()] >= 0)
-      previous_motion[i] = &(*motions)[it - keys.begin()];
+    {
+      previous_motion[i] =
+          IsSkybox(d) ? &(*rotations)[it - keys.begin()] : &(*motions)[it - keys.begin()];
+    }
   }
   return previous_motion;
 }
@@ -1527,6 +1602,107 @@ bool Unmoved(const float* a, const float* b)
   return linear <= 1.0e-4f * linear_size && translation <= 1.0e-4f * translation_size;
 }
 
+// A matrix's motion between the frames, from the draws whose pair placed it: current -> previous
+// (in the current camera's view space), the closest pair kept. The parts of a node are drawn with
+// one matrix: a part whose mesh changes every frame (a face's expression, a fist, a thruster's
+// flame) has no partner of its own, or a wrong one, and moves with the others.
+class MatrixMotions
+{
+public:
+  void Add(const Affine& current, const Affine& previous)
+  {
+    const double distance = AffineDistanceSquared(previous, current);
+    if (!std::isfinite(distance))
+      return;
+    Entry& e = m_entries[Key(current)];
+    if (e.distance < 0.0 || distance < e.distance)
+      e = {current, previous, distance};
+  }
+  // The previous matrix of `current`, and how far it moved.
+  const std::pair<Affine, double>* Find(const Affine& current)
+  {
+    const auto it = m_entries.find(Key(current));
+    if (it == m_entries.end() || it->second.current != current)
+      return nullptr;
+    m_found = {it->second.previous, it->second.distance};
+    return &m_found;
+  }
+
+private:
+  struct Entry
+  {
+    Affine current{};
+    Affine previous{};
+    double distance = -1.0;
+  };
+  static u64 Key(const Affine& m)
+  {
+    u64 h = 0xCBF29CE484222325ull;
+    for (const float v : m)
+      h = (h ^ std::bit_cast<u32>(v)) * 0x100000001B3ull;
+    return h;
+  }
+  std::unordered_map<u64, Entry> m_entries;
+  std::pair<Affine, double> m_found;
+};
+
+// The previous matrices of a palette draw's slots. The game may load other objects into the same
+// slots from one frame to the next (Wind Waker loads its grass clumps by visibility): when the
+// slots' matrices have much closer ones among the partner's other slots, they pair by closeness
+// (a skeleton keeps its bones in their slots). Fills `remapped`, the partner's block with its rows
+// moved, and returns true then.
+bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows_mask,
+                       VSBlock* remapped)
+{
+  std::array<u32, 64> starts{};
+  size_t count = 0;
+  for (u64 mask = rows_mask; mask != 0; mask &= mask - 1)
+  {
+    const u32 row = static_cast<u32>(std::countr_zero(mask));
+    // Matrices that overlap cannot move apart.
+    if (row + 3 > 64 || (count > 0 && row < starts[count - 1] + 3))
+      return false;
+    starts[count++] = row;
+  }
+  if (count < 2)
+    return false;
+  std::array<u32, 64> source{};
+  double same = 0.0, closest = 0.0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    const Affine c = RowsToAffine(&current.transformmatrices[starts[i]]);
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t j = 0; j < count; ++j)
+    {
+      const double d =
+          AffineDistanceSquared(RowsToAffine(&previous.transformmatrices[starts[j]]), c);
+      if (j == i)
+        same += d;
+      if (d < best)
+      {
+        best = d;
+        source[i] = starts[j];
+      }
+    }
+    closest += best;
+  }
+  if (!std::isfinite(same) || !(same > 4.0 * closest + 1.0e-6))
+    return false;
+  *remapped = previous;
+  for (size_t i = 0; i < count; ++i)
+  {
+    for (u32 k = 0; k < 3; ++k)
+      remapped->transformmatrices[starts[i] + k] = previous.transformmatrices[source[i] + k];
+    const u32 to = NormalRow(starts[i]), from = NormalRow(source[i]);
+    if (to + 3 <= 32 && from + 3 <= 32)
+    {
+      for (u32 k = 0; k < 3; ++k)
+        remapped->normalmatrices[to + k] = previous.normalmatrices[from + k];
+    }
+  }
+  return true;
+}
+
 void MatchWithPrevious(Frame& frame, Frame& previous)
 {
   const float upm =
@@ -1535,9 +1711,9 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
   const TranslationGate gate{3.0f * std::max(upm, 0.0001f), 0.25f};
 
   // The camera's motion, and the previous frame seen from the current camera.
-  std::vector<Affine> motions;
+  std::vector<Affine> motions, rotations;
   const std::vector<const Affine*> previous_motion =
-      FindCameraMotion(frame, previous, upm, &motions);
+      FindCameraMotion(frame, previous, upm, &motions, &rotations);
   std::vector<Affine> previous_transforms, previous_predictions;
   RebasePrevious(previous, previous_motion, &previous_transforms, &previous_predictions);
   // What the pairing compares (a view-space mesh: the centre of its vertices).
@@ -1578,7 +1754,49 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
   MatchStats match_stats;
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
 
+  // Meshes the game builds itself whose vertex count changed (particle systems): a family left with
+  // a mesh without a partner in both frames. Blended vertex by vertex only in the frames where the
+  // count holds, they would jump in the others: for a while they keep their frame's vertices.
+  constexpr u64 UNSTABLE_FRAMES = 60;
+  {
+    std::vector<u64> unmatched_families;
+    for (size_t i = 0; i < frame.draws.size(); ++i)
+    {
+      const RetainedDraw& d = frame.draws[i];
+      if (match[i] < 0 && d.interpolable && IsViewSpaceMesh(d))
+        unmatched_families.push_back(d.family_id);
+    }
+    if (!unmatched_families.empty())
+    {
+      std::vector<bool> previous_matched(previous.draws.size(), false);
+      for (const s32 m : match)
+      {
+        if (m >= 0)
+          previous_matched[m] = true;
+      }
+      for (size_t i = 0; i < previous.draws.size(); ++i)
+      {
+        const RetainedDraw& d = previous.draws[i];
+        if (!previous_matched[i] && d.interpolable && IsViewSpaceMesh(d) &&
+            std::ranges::find(unmatched_families, d.family_id) != unmatched_families.end())
+        {
+          s_state.unstable_families[d.family_id] = frame.sequence;
+        }
+      }
+    }
+    std::erase_if(s_state.unstable_families, [&frame](const auto& entry) {
+      return frame.sequence - entry.second >= UNSTABLE_FRAMES;
+    });
+  }
+
   u32 matched = 0, blended = 0;
+  MatrixMotions motions_of_matrices;
+  // Palette blocks with their slots moved (RemapPaletteSlots), after the previous frame's blocks in
+  // Frame::previous_vs_blocks.
+  std::vector<VSBlock> remapped_blocks;
+  const u32 remapped_base = static_cast<u32>(previous.vs_blocks.size());
+  // The draws their own pair placed (blended, or still in the world).
+  std::vector<bool> placed(frame.draws.size(), false);
   for (size_t i = 0; i < frame.draws.size(); ++i)
   {
     if (match[i] < 0)
@@ -1590,11 +1808,15 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     const Affine& partner_transform = previous_transforms[match[i]];
     const VSBlock& block = frame.vs_blocks[draw.vs_block];
     const VSBlock& partner_block = previous.vs_blocks[partner.vs_block];
-    // A mesh the game moved itself: blended vertex by vertex.
-    if (!draw.cpu_vertices.empty() &&
-        PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
+    // A mesh the game moved itself: blended vertex by vertex, or drawn as in the frame where the
+    // camera puts it (its matrix is the same identity in both frames).
+    if (IsViewSpaceMesh(draw))
     {
-      ++blended;
+      if (!draw.cpu_vertices.empty() && !s_state.unstable_families.contains(draw.family_id) &&
+          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
+      {
+        ++blended;
+      }
       continue;
     }
     if (draw.rows_mask == 0)
@@ -1613,6 +1835,8 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
         draw.predicted = draw.transform;
         draw.has_prediction = true;
         ++blended;
+        placed[i] = true;
+        motions_of_matrices.Add(draw.transform, partner_transform);
         continue;
       }
       if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair))
@@ -1631,10 +1855,16 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
       draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
       draw.has_prediction = true;
       ++blended;
+      placed[i] = true;
+      motions_of_matrices.Add(draw.transform, partner_transform);
       continue;
     }
 
-    // A palette: every matrix its vertices use must blend, or the mesh would tear.
+    // A palette: every matrix its vertices use must blend, or the mesh would tear. Its slots'
+    // previous matrices: the partner's, or moved to the slots they went to.
+    VSBlock remapped;
+    const bool slots_moved = RemapPaletteSlots(partner_block, block, draw.rows_mask, &remapped);
+    const VSBlock& previous_rows = slots_moved ? remapped : partner_block;
     bool rows_ok = true;
     for (u64 mask = draw.rows_mask; mask != 0 && rows_ok; mask &= mask - 1)
     {
@@ -1644,29 +1874,108 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
         rows_ok = false;
         break;
       }
-      rows_ok = CanLerpMatrixRows(std::span(partner_block.transformmatrices).subspan(row, 3),
+      rows_ok = CanLerpMatrixRows(std::span(previous_rows.transformmatrices).subspan(row, 3),
                                   std::span(block.transformmatrices).subspan(row, 3), gate);
     }
     if (!rows_ok)
       continue;
     bool unmoved = draw.camera >= 0;
-    for (u64 mask = draw.rows_mask; mask != 0 && unmoved; mask &= mask - 1)
+    for (u64 mask = draw.rows_mask; mask != 0; mask &= mask - 1)
     {
       const u32 row = static_cast<u32>(std::countr_zero(mask));
-      unmoved = Unmoved(RowsToAffine(&partner_block.transformmatrices[row]).data(),
-                        RowsToAffine(&block.transformmatrices[row]).data());
+      const Affine previous_matrix = RowsToAffine(&previous_rows.transformmatrices[row]);
+      const Affine current_matrix = RowsToAffine(&block.transformmatrices[row]);
+      motions_of_matrices.Add(current_matrix, previous_matrix);
+      unmoved = unmoved && Unmoved(previous_matrix.data(), current_matrix.data());
     }
     ++blended;
+    placed[i] = true;
     if (unmoved)
       continue;
     draw.blend = Blend::Palette;
-    draw.previous_vs_block = partner.vs_block;
+    if (slots_moved)
+    {
+      draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
+      remapped_blocks.push_back(remapped);
+    }
+    else
+    {
+      draw.previous_vs_block = partner.vs_block;
+    }
+  }
+
+  // The parts of a node: one matrix, one motion. A draw its own pair did not place, or placed
+  // further than another draw with the same matrix, moves as that draw does.
+  for (size_t i = 0; i < frame.draws.size(); ++i)
+  {
+    RetainedDraw& draw = frame.draws[i];
+    if (!draw.interpolable || IsViewSpaceMesh(draw))
+      continue;
+    if (draw.rows_mask == 0)
+    {
+      const std::pair<Affine, double>* motion = motions_of_matrices.Find(draw.transform);
+      if (!motion)
+        continue;
+      if (placed[i])
+      {
+        const Affine& own = previous_transforms[match[i]];
+        if (AffineDistanceSquared(own, draw.transform) <= motion->second ||
+            AffineDistanceSquared(own, motion->first) <= 1.0e-10)
+        {
+          continue;
+        }
+      }
+      const Affine previous_matrix = motion->first;
+      draw.blend = Blend::None;
+      draw.normal_blend = false;
+      if (draw.camera >= 0 && Unmoved(previous_matrix.data(), draw.transform.data()))
+      {
+        draw.predicted = draw.transform;
+        draw.has_prediction = true;
+      }
+      else if (PrepareAffinePair(previous_matrix, draw.transform, gate, true, &draw.position_pair))
+      {
+        draw.blend = Blend::Rigid;
+        draw.predicted = ExtrapolateAffine(previous_matrix, draw.transform);
+        draw.has_prediction = true;
+      }
+      ++frame.mapped;
+      continue;
+    }
+    // A palette without a blend of its own: its slots' matrices, when all moved with other draws.
+    if (placed[i])
+      continue;
+    const VSBlock& block = frame.vs_blocks[draw.vs_block];
+    VSBlock synthesized = block;
+    bool found = true, unmoved = draw.camera >= 0;
+    for (u64 mask = draw.rows_mask; mask != 0 && found; mask &= mask - 1)
+    {
+      const u32 row = static_cast<u32>(std::countr_zero(mask));
+      const Affine current_matrix = RowsToAffine(&block.transformmatrices[row]);
+      const std::pair<Affine, double>* motion =
+          row + 3 <= 64 ? motions_of_matrices.Find(current_matrix) : nullptr;
+      found = motion != nullptr;
+      if (!found)
+        break;
+      AffineToRows(motion->first, &synthesized.transformmatrices[row]);
+      unmoved = unmoved && Unmoved(motion->first.data(), current_matrix.data());
+    }
+    if (!found)
+      continue;
+    ++frame.mapped;
+    if (unmoved)
+      continue;
+    draw.blend = Blend::Palette;
+    draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
+    remapped_blocks.push_back(synthesized);
   }
   frame.matched = matched;
   frame.blended = blended;
   frame.previous_rig = previous.rig;
   // The palettes read the previous frame's blocks; it is released after this seal.
   frame.previous_vs_blocks = std::move(previous.vs_blocks);
+  frame.previous_vs_blocks.insert(frame.previous_vs_blocks.end(), remapped_blocks.begin(),
+                                  remapped_blocks.end());
   // Debug dumps: the game's picture of the previous frame.
   if (previous.xfb)
     frame.previous_xfb_entry = previous.xfb->entry;
@@ -1678,6 +1987,9 @@ void UpdateOverload(u64 now)
   constexpr u64 MIN_BACKOFF_US = 2'000'000;
   constexpr u64 MAX_BACKOFF_US = 30'000'000;
   State& s = s_state;
+  // Debug dumps take their time on purpose: no backoff while they are on.
+  if (g_ActiveConfig.vr_frame_interpolation_dump)
+    s.backoff_us = s.backoff_until_us = 0;
   const u64 window_us = now - s.overload_window_start_us;
   if (window_us < 1'000'000)
     return;
@@ -1687,7 +1999,7 @@ void UpdateOverload(u64 now)
     // than 30% of the time (the game slows down when the video thread falls behind).
     const bool busy = s.overload_window_busy * 4 > s.overload_window_requests;
     const bool slow = s.overload_window_replay_us * 10 > window_us * 3;
-    if (busy || slow)
+    if ((busy || slow) && !g_ActiveConfig.vr_frame_interpolation_dump)
     {
       s.backoff_us = std::clamp(s.backoff_us * 2, MIN_BACKOFF_US, MAX_BACKOFF_US);
       s.backoff_until_us = now + s.backoff_us;
@@ -1953,6 +2265,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.combined_id = input.identity.combined;
   draw.geometry_id = input.identity.geometry;
   draw.stable_id = input.identity.stable;
+  draw.family_id = input.identity.family;
   draw.rows_mask = input.identity.rows_mask;
   const VSBlock& vs = frame.vs_blocks[draw.vs_block];
   for (size_t r = 0; r < 3; ++r)
@@ -2136,6 +2449,7 @@ void Seal()
   st.cameras += frame.cameras.size();
   st.vertex_blended += frame.vertex_blended;
   st.pieces += frame.pieces;
+  st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
   if (frame.unsafe != UnsafeReason::None)
   {

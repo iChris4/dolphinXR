@@ -91,6 +91,13 @@ struct CameraMotion
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance);
 
+// The rotation and translation that move the points `from` onto `to` (x, y, z a point, as many in
+// both) with the least squared error (Horn's quaternion method): a mesh the game transforms itself
+// gives its own motion this way. Nothing when the points do not fix a rotation (fewer than three,
+// or on one line), or do not move rigidly: an RMS residual above max_rms.
+std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
+                                     float max_rms);
+
 // The camera between two frames, applied to a draw's transform in the current frame's view space:
 // at weight 0 the inverse of the motion (the previous camera), at 1 identity. The camera turns
 // like a rigid body (slerp) and moves on a straight line in the world, so every draw moves with
@@ -135,7 +142,8 @@ struct MatchStats
 // For each current entry, the previous entry it continues, or -1. Three passes: the same draw
 // (combined), the same mesh (geometry), the same material (stable, where draws are also paired in
 // submission order when there are too many to compare). Within a group of look-alike draws the
-// closest transforms pair first.
+// closest transforms pair first, or the submission order when there are as many in both frames and
+// it pairs them closer in total.
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                              std::span<const MatchEntry> current, const TranslationGate& gate,
                              MatchStats* stats = nullptr);
