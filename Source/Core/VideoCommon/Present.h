@@ -130,6 +130,10 @@ public:
   bool SubmitOpenXRReplayFrame(const AbstractTexture* source_texture,
                                const MathUtil::Rectangle<int>& source_rc,
                                const std::array<VR::XREyeView, 2>& views);
+  // Frame interpolation on a monitor: shows a replay's XFB in the window, as Present() shows the
+  // game's (crop, aspect, post-processing, on-screen messages). Utility drawing must be on.
+  bool PresentFrameInterpolationReplay(const AbstractTexture* source_texture,
+                                       const MathUtil::Rectangle<int>& source_rc);
 #endif
 
   void DoState(PointerWrap& p);

@@ -274,6 +274,8 @@ struct VideoConfig final
   bool bArbitraryMipmapDetection = false;
   float fArbitraryMipmapDetectionThreshold = 0;
   bool bHDR = false;
+  // Frame interpolation on a monitor: 0 (off), 90, 120 or 144 Hz.
+  int iFrameInterpolationRate = 0;
 
   // Color Correction
   struct

@@ -175,6 +175,8 @@ const Info<bool> GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION{
 const Info<float> GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION_THRESHOLD{
     {System::GFX, "Enhancements", "ArbitraryMipmapDetectionThreshold"}, 14.0f};
 const Info<bool> GFX_ENHANCE_HDR_OUTPUT{{System::GFX, "Enhancements", "HDROutput"}, false};
+const Info<int> GFX_FRAME_INTERPOLATION_RATE{
+    {System::GFX, "Enhancements", "FrameInterpolationRate"}, 0};
 
 // Color.Correction
 

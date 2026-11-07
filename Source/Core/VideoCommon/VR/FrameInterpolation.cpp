@@ -49,6 +49,7 @@
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
 #include "VideoCommon/VideoConfig.h"
+#include "VideoCommon/XFMemory.h"
 
 namespace VR::FrameInterpolation
 {
@@ -125,6 +126,11 @@ struct RetainedDraw
   u64 family_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
+  // Detect Skybox's verdict (VR: GeometryShaderManager), IsSkybox.
+  bool skybox = false;
+  // Its partner's vertex block (Frame::previous_vs_blocks), -1: none. On a monitor the game's
+  // projection is drawn, and blended between the two (Mario Kart Wii widens it with speed).
+  s32 partner_vs_block = -1;
   Affine transform{};
   Affine predicted{};
   bool has_prediction = false;
@@ -401,6 +407,77 @@ private:
   bool m_quit = false;
 };
 
+// On a monitor (no headset): asks for a replay at the rate the user chose ([Enhancements]
+// FrameInterpolationRate), as the XR pacing thread does for every headset frame. The video thread
+// takes the request at its next poll (between FIFO chunks) and presents the replay in the window.
+class DesktopPacer
+{
+public:
+  ~DesktopPacer() { Stop(); }
+
+  void Start(u32 rate_hz)
+  {
+    if (m_thread.joinable() && rate_hz == m_rate_hz)
+      return;
+    Stop();
+    m_rate_hz = rate_hz;
+    m_quit.store(false, std::memory_order_release);
+    m_thread = std::thread(&DesktopPacer::Loop, this);
+  }
+  void Stop()
+  {
+    if (!m_thread.joinable())
+      return;
+    m_quit.store(true, std::memory_order_release);
+    m_thread.join();
+    m_pending.store(false, std::memory_order_release);
+  }
+  bool IsRunning() const { return m_thread.joinable(); }
+  u32 GetRate() const { return m_rate_hz; }
+  bool HasRequest() const { return m_pending.load(std::memory_order_acquire); }
+  bool TakeRequest() { return m_pending.exchange(false, std::memory_order_acq_rel); }
+  // The ticks that found the previous request still waiting (the video thread was busy).
+  u32 TakeLateCount() { return m_late.exchange(0, std::memory_order_relaxed); }
+
+private:
+  void Loop()
+  {
+    Common::SetCurrentThreadName("Frame interpolation pacer");
+    Common::PrecisionTimer timer;
+    const auto period = std::chrono::nanoseconds(1'000'000'000LL / std::max<u32>(m_rate_hz, 1));
+    auto next = Clock::now();
+    while (!m_quit.load(std::memory_order_acquire))
+    {
+      next += period;
+      // After a stall (a breakpoint, the system), no burst of ticks to catch up.
+      const auto now = Clock::now();
+      if (next < now)
+        next = now;
+      timer.SleepUntil(next);
+      if (m_pending.exchange(true, std::memory_order_acq_rel))
+        m_late.fetch_add(1, std::memory_order_relaxed);
+      Core::System::GetInstance().GetFifo().WakeGpuThread();
+    }
+  }
+
+  std::thread m_thread;
+  std::atomic<bool> m_quit{false};
+  std::atomic<bool> m_pending{false};
+  std::atomic<u32> m_late{0};
+  u32 m_rate_hz = 0;
+};
+
+// Where a replay goes.
+enum class ReplayKind : u8
+{
+  // Drawn with the frame's own geometry blocks and dumped, not shown (no OpenXR session).
+  SelfTest,
+  // The headset, from the views of a headset frame.
+  Headset,
+  // The window on a monitor, at the chosen rate.
+  Desktop,
+};
+
 struct Stats
 {
   u64 window_start_us = 0;
@@ -456,6 +533,10 @@ struct State
   bool self_test = false;
   bool self_test_pending = false;
   u64 last_self_test_dump_us = 0;
+  // On a monitor: no OpenXR session, replays at [Enhancements] FrameInterpolationRate in the
+  // window (DesktopPacer).
+  bool desktop = false;
+  DesktopPacer pacer;
   // A frame is being recorded (from the seal before it).
   bool recording = false;
   bool emulation_running = true;
@@ -517,13 +598,23 @@ struct State
 
 State s_state;
 
-const char* ComputeInactiveReason(bool* self_test)
+const char* ComputeInactiveReason(bool* self_test, bool* desktop)
 {
   *self_test = false;
-  if (!g_ActiveConfig.vr_frame_interpolation)
-    return "off";
+  *desktop = false;
   const bool session = g_openxr && g_openxr->IsSessionRunning() && g_openxr->GetSwapchain();
-  if (!session && g_ActiveConfig.vr_frame_interpolation_dump)
+  if (!session && !g_ActiveConfig.VRSessionActive() && g_ActiveConfig.iFrameInterpolationRate > 0)
+  {
+    // On a monitor.
+    *desktop = true;
+    if (g_ActiveConfig.stereo_mode != StereoMode::Off)
+      return "stereoscopy is on";
+  }
+  else if (!g_ActiveConfig.vr_frame_interpolation)
+  {
+    return "off";
+  }
+  else if (!session && g_ActiveConfig.vr_frame_interpolation_dump)
   {
     *self_test = true;
   }
@@ -608,15 +699,19 @@ void StopRecording()
 void UpdateActive()
 {
   State& s = s_state;
-  bool self_test = false;
-  const char* reason = ComputeInactiveReason(&self_test);
+  bool self_test = false, desktop = false;
+  const char* reason = ComputeInactiveReason(&self_test, &desktop);
   const bool active = reason == nullptr;
-  if (active != s.active || self_test != s.self_test || (!active && reason != s.inactive_reason))
+  const u32 rate = desktop ? static_cast<u32>(g_ActiveConfig.iFrameInterpolationRate) : 0;
+  if (active != s.active || self_test != s.self_test || desktop != s.desktop ||
+      (active && desktop && rate != s.pacer.GetRate()) || (!active && reason != s.inactive_reason))
   {
-    if (active)
+    if (active && desktop)
+      INFO_LOG_FMT(OPENXR, "Frame interpolation: on, on a monitor at {} Hz.", rate);
+    else if (active)
       INFO_LOG_FMT(OPENXR, "VR frame interpolation: on{}.", self_test ? " (self-test)" : "");
-    else if (s.active || g_ActiveConfig.vr_frame_interpolation)
-      INFO_LOG_FMT(OPENXR, "VR frame interpolation: inactive ({}).", reason);
+    else if (s.active || g_ActiveConfig.vr_frame_interpolation || desktop)
+      INFO_LOG_FMT(OPENXR, "Frame interpolation: inactive ({}).", reason);
   }
   s.inactive_reason = reason;
   if (self_test != s.self_test)
@@ -625,6 +720,17 @@ void UpdateActive()
     s.self_test_pending = false;
     UpdateAvailability();
   }
+  // Frames recorded for the headset are not the monitor's (what is drawn in 3D, the eye rows).
+  if (desktop != s.desktop)
+  {
+    if (s.active)
+      StopRecording();
+    s.desktop = desktop;
+  }
+  if (active && desktop)
+    s.pacer.Start(rate);
+  else
+    s.pacer.Stop();
   if (active == s.active)
     return;
   s.active = active;
@@ -677,7 +783,7 @@ void LogStats()
         "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
         "period={:.2f}ms, held at 1={} | phases avg draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
         "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f} "
-        "vertices={:.1f}",
+        "vertices={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
@@ -694,7 +800,10 @@ void LogStats()
         st.submit_us_max / 1000.0,
         st.replays ? static_cast<double>(st.vs_uploads) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.gs_uploads) / st.replays : 0.0,
-        st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0);
+        st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0,
+        s.desktop ? fmt::format(" | monitor {} Hz, late ticks={}", s.pacer.GetRate(),
+                                s.pacer.TakeLateCount()) :
+                    std::string());
   }
   st = {};
   st.window_start_us = now;
@@ -947,11 +1056,28 @@ void BlendVertexBlock(const Frame& frame, const RetainedDraw& draw, float weight
   }
 }
 
+// On a monitor there are no eye rows: the camera between the frames goes into the draw's projection
+// (P * K, as the eye rows take it in VR). K maps the frame's view space to the replay's.
+void ApplyCameraToProjection(VSBlock* block, const Affine& k)
+{
+  const std::array<float4, 4> p = block->projection;
+  for (size_t r = 0; r < 4; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+      block->projection[r][c] = p[r][0] * k[c] + p[r][1] * k[4 + c] + p[r][2] * k[8 + c];
+    block->projection[r][3] = p[r][0] * k[3] + p[r][1] * k[7] + p[r][2] * k[11] + p[r][3];
+  }
+}
+
 // The constant blocks a replay uploaded last: the next draw reuses them when it would upload the
 // same contents (draws of one model share a vertex block, and most geometry shader blocks repeat).
 struct UploadCache
 {
   const RetainedDraw* vs_draw = nullptr;
+  // The camera its projection took, and the partner block its projection was blended with
+  // (monitor).
+  const Affine* vs_camera = nullptr;
+  s32 vs_projection_partner = -1;
   u64 vs_address = 0;
   GeometryShaderConstants gs{};
   u64 gs_address = 0;
@@ -975,8 +1101,12 @@ bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
 // The game's EFB copies a replay made again: draws sample the replay's.
 using CopySubstitutions = std::vector<std::pair<const AbstractTexture*, AbstractTexture*>>;
 
+// desktop: on a monitor, where the game's projection is drawn: blended with the partner's, then
+// the camera between the frames applied to it (projection_camera, nullptr: none). In VR the eye
+// rows take the camera.
 void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet* rows, float weight,
-                  const Affine* camera, UploadCache& cache, const CopySubstitutions& substitutions)
+                  const Affine* camera, bool desktop, const Affine* projection_camera,
+                  UploadCache& cache, const CopySubstitutions& substitutions)
 {
   g_gfx->SetPipeline(draw.pipeline);
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
@@ -1046,9 +1176,21 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
 
   g_vertex_manager->BindRetainedConstants(0, draw.constants[0]);
   bool vertex_block_bound = false;
-  if (draw.blend != Blend::None && draw.blend != Blend::Vertices && weight < 1.0f)
+  const bool blended_block =
+      draw.blend != Blend::None && draw.blend != Blend::Vertices && weight < 1.0f;
+  const Affine* const block_camera = weight < 1.0f ? projection_camera : nullptr;
+  const VSBlock* const partner_block =
+      desktop && weight < 1.0f && draw.interpolable && draw.partner_vs_block >= 0 &&
+              static_cast<size_t>(draw.partner_vs_block) < frame.previous_vs_blocks.size() ?
+          &frame.previous_vs_blocks[draw.partner_vs_block] :
+          nullptr;
+  const bool blended_projection =
+      partner_block && partner_block->projection != frame.vs_blocks[draw.vs_block].projection;
+  const s32 projection_partner = blended_projection ? draw.partner_vs_block : -1;
+  if (blended_block || block_camera || blended_projection)
   {
-    if (cache.vs_draw && cache.vs_address != 0 && SameVertexBlend(*cache.vs_draw, draw))
+    if (cache.vs_draw && cache.vs_address != 0 && cache.vs_camera == block_camera &&
+        cache.vs_projection_partner == projection_partner && SameVertexBlend(*cache.vs_draw, draw))
     {
       g_vertex_manager->BindRetainedConstants(1, cache.vs_address);
       vertex_block_bound = true;
@@ -1056,10 +1198,29 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     else
     {
       VSBlock block;
-      BlendVertexBlock(frame, draw, weight, camera, &block);
+      if (blended_block)
+        BlendVertexBlock(frame, draw, weight, camera, &block);
+      else
+        block = frame.vs_blocks[draw.vs_block];
+      if (blended_projection)
+      {
+        const float w = std::max(weight, 0.0f);
+        for (size_t r = 0; r < 4; ++r)
+        {
+          for (size_t c = 0; c < 4; ++c)
+          {
+            const float from = partner_block->projection[r][c];
+            block.projection[r][c] = from + (block.projection[r][c] - from) * w;
+          }
+        }
+      }
+      if (block_camera)
+        ApplyCameraToProjection(&block, *block_camera);
       const u64 address = g_vertex_manager->UploadRetainedConstants(1, &block, sizeof(block));
       vertex_block_bound = address != 0;
       cache.vs_draw = &draw;
+      cache.vs_camera = block_camera;
+      cache.vs_projection_partner = projection_partner;
       cache.vs_address = address;
       ++s_state.stats.vs_uploads;
     }
@@ -1161,16 +1322,18 @@ OpenXRManager::RigSnapshot BlendRig(const OpenXRManager::RigSnapshot& previous,
 }
 
 // request: the headset frame the replay is for; none in the self-test.
-bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* request)
+bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::ReplayRequest* request)
 {
   if (!frame.xfb || !EnsureTargets(frame))
     return false;
   ReplayTargets& t = s_state.targets;
 
+  const bool headset = kind == ReplayKind::Headset && request;
   const OpenXRManager::ReplayViews views =
-      request ? g_openxr->PrepareReplayViews(request->views) : OpenXRManager::ReplayViews{};
+      headset ? g_openxr->PrepareReplayViews(request->views) : OpenXRManager::ReplayViews{};
   // Where between the previous frame and this one the replay is (the self-test draws the frame).
-  float weight = request ? s_state.clock.GetWeight(Common::Timer::NowUs()) : 1.0f;
+  float weight =
+      kind == ReplayKind::SelfTest ? 1.0f : s_state.clock.GetWeight(Common::Timer::NowUs());
   if (g_ActiveConfig.vr_frame_interpolation_debug_weight >= 0.0f)
     weight = std::min(g_ActiveConfig.vr_frame_interpolation_debug_weight, 1.0f);
   if (!frame.continuous)
@@ -1307,12 +1470,16 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
                                  nullptr;
       // A proxy has the camera's motion in its vertex block.
       const bool camera_in_rows = draw.blend != Blend::Proxy;
+      // On a monitor the camera goes into the projection instead of the eye rows.
+      const Affine* const projection_camera =
+          kind == ReplayKind::Desktop && camera_in_rows ? camera : nullptr;
       DrawRetained(frame, draw,
-                   request ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig,
+                   headset ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig,
                                          camera_in_rows ? draw.camera : -1,
                                          camera_in_rows ? camera : nullptr) :
                              nullptr,
-                   weight, camera, upload_cache, substitutions);
+                   weight, camera, kind == ReplayKind::Desktop, projection_camera, upload_cache,
+                   substitutions);
       break;
     }
     }
@@ -1351,8 +1518,11 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
   {
     source_rect = t.xfb->GetRect();
   }
-  const bool published =
-      request && g_presenter->SubmitOpenXRReplayFrame(t.xfb.get(), source_rect, views.submitted);
+  bool published = false;
+  if (headset)
+    published = g_presenter->SubmitOpenXRReplayFrame(t.xfb.get(), source_rect, views.submitted);
+  else if (kind == ReplayKind::Desktop)
+    published = g_presenter->PresentFrameInterpolationReplay(t.xfb.get(), source_rect);
 
   {
     const u64 end_us = Common::Timer::NowUs();
@@ -1367,7 +1537,7 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
 
   // Debug: a replay and the game's frames side by side while the setting is on: one a second, or
   // with a fixed weight the first replay of every frame (the self-test is scheduled at the seal).
-  if (!request)
+  if (kind == ReplayKind::SelfTest)
   {
     DumpReplay(frame, *t.xfb);
   }
@@ -1388,7 +1558,7 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
   g_gfx->EndUtilityDrawing();
   VertexManagerBase::InvalidateConstants();
   g_vertex_manager->RestoreGXConstantBindings();
-  return published || !request;
+  return published || kind == ReplayKind::SelfTest;
 }
 }  // namespace
 
@@ -1428,7 +1598,7 @@ bool IsViewSpaceMesh(const RetainedDraw& d)
 // around the camera.
 bool IsSkybox(const RetainedDraw& d)
 {
-  return d.gs.stereoparams[2] < 0.5f;
+  return d.skybox;
 }
 
 std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
@@ -2057,6 +2227,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
     ++matched;
     RetainedDraw& draw = frame.draws[i];
     const RetainedDraw& partner = previous.draws[match[i]];
+    draw.partner_vs_block = static_cast<s32>(partner.vs_block);
     // In the current camera's view space.
     const Affine& partner_transform = previous_transforms[match[i]];
     const VSBlock& block = frame.vs_blocks[draw.vs_block];
@@ -2660,6 +2831,14 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   // virtual screen and head-locked content keep the game's frame, as EFB effects do.
   const float route = draw.gs.stereoparams[3];
   draw.interpolable = route > 0.5f && route < 1.5f;
+  draw.skybox = draw.gs.stereoparams[2] < 0.5f;
+  if (s.desktop)
+  {
+    // On a monitor there are no VR routes: the scene is what the game draws in perspective
+    // (Aurora's rule), and no skybox verdict.
+    draw.interpolable = xfmem.projection.type == ProjectionType::Perspective;
+    draw.skybox = false;
+  }
   draw.combined_id = input.identity.combined;
   draw.geometry_id = input.identity.geometry;
   draw.stable_id = input.identity.stable;
@@ -2956,13 +3135,16 @@ void SetEmulationRunning(bool running)
 
 bool HasPendingRequest()
 {
-  return s_state.self_test_pending || (g_openxr && g_openxr->HasPendingReplayRequest());
+  return s_state.self_test_pending || (s_state.desktop && s_state.pacer.HasRequest()) ||
+         (g_openxr && g_openxr->HasPendingReplayRequest());
 }
 
 bool IsActive()
 {
   return s_state.active;
 }
+
+void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay);
 
 void ServiceReplayRequest()
 {
@@ -2977,11 +3159,18 @@ void ServiceReplayRequest()
     self.self_test_pending = false;
     if (self.active && self.self_test && self.sealed_valid)
     {
-      if (EncodeReplay(*self.sealed_frame, nullptr))
+      if (EncodeReplay(*self.sealed_frame, ReplayKind::SelfTest, nullptr))
         ++self.stats.replays;
       else
         ++self.stats.replays_failed;
     }
+  }
+  // On a monitor: the pacer's request. Not during a backoff: the game's present shows the window.
+  if (self.desktop && self.pacer.TakeRequest())
+  {
+    ServeReplay(ReplayKind::Desktop, nullptr,
+                self.active && self.sealed_valid && self.emulation_running &&
+                    Common::Timer::NowUs() >= self.backoff_until_us);
   }
   if (!g_openxr || !g_openxr->HasPendingReplayRequest())
     return;
@@ -2990,10 +3179,17 @@ void ServiceReplayRequest()
     return;
 
   State& s = s_state;
-  Stats& st = s.stats;
-  const bool can_replay = s.active && s.sealed_valid && s.emulation_running &&
+  const bool can_replay = s.active && !s.desktop && s.sealed_valid && s.emulation_running &&
                           g_openxr->IsSessionRunning() && g_openxr->GetSwapchain() &&
                           request->swapchain_generation == g_openxr->GetSwapchainGeneration();
+  ServeReplay(ReplayKind::Headset, &*request, can_replay);
+  g_openxr->AnswerReplayRequest(request->serial);
+}
+
+void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay)
+{
+  State& s = s_state;
+  Stats& st = s.stats;
   if (can_replay)
     ++s.overload_window_requests;
   if (can_replay && s.replay_gpu_work[0] != 0 &&
@@ -3005,7 +3201,7 @@ void ServiceReplayRequest()
   else if (can_replay)
   {
     const u64 start_us = Common::Timer::NowUs();
-    if (EncodeReplay(*s.sealed_frame, &*request))
+    if (EncodeReplay(*s.sealed_frame, kind, request))
     {
       s.replay_gpu_work = {s.replay_gpu_work[1], g_vertex_manager->GetLastSubmittedGPUWork()};
       const u64 replay_us = Common::Timer::NowUs() - start_us;
@@ -3024,7 +3220,13 @@ void ServiceReplayRequest()
   {
     ++st.requests_unserved;
   }
-  g_openxr->AnswerReplayRequest(request->serial);
+}
+
+bool ReplacesWindowPresent()
+{
+  const State& s = s_state;
+  return s.active && s.desktop && s.sealed_valid && s.emulation_running &&
+         Common::Timer::NowUs() >= s.backoff_until_us;
 }
 
 bool ReplacesNativePublish()
@@ -3040,6 +3242,8 @@ void Shutdown()
   s.recording = false;
   ResetFrames();
   s.matcher.Stop();
+  s.pacer.Stop();
+  s.desktop = false;
   s.targets.Reset();
   s.active = false;
   s.inactive_reason = nullptr;

@@ -147,6 +147,9 @@ extern const Info<bool> GFX_ENHANCE_DISABLE_COPY_FILTER;
 extern const Info<bool> GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION;
 extern const Info<float> GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION_THRESHOLD;
 extern const Info<bool> GFX_ENHANCE_HDR_OUTPUT;
+// Frame interpolation on a monitor (VR builds, no headset): the rate the window gets a new image
+// at, 0 (off), 90, 120 or 144 Hz; the game's frames are drawn again in between, blended.
+extern const Info<int> GFX_FRAME_INTERPOLATION_RATE;
 
 // Color.Correction
 

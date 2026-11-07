@@ -132,6 +132,9 @@ bool IsActive();
 
 // Present(): the headset is fed by replays, so the game's frame is not published.
 bool ReplacesNativePublish();
+// Present(): on a monitor, replays present the window at the chosen rate, so the game's present
+// leaves it alone.
+bool ReplacesWindowPresent();
 
 // Video backend shutdown.
 void Shutdown();

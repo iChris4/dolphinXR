@@ -1225,6 +1225,32 @@ bool Presenter::SubmitOpenXRReplayFrame(const AbstractTexture* source_texture,
   return true;
 }
 
+bool Presenter::PresentFrameInterpolationReplay(const AbstractTexture* source_texture,
+                                                const MathUtil::Rectangle<int>& source_rc)
+{
+  if (g_gfx->IsHeadless() || !g_gfx->SupportsUtilityDrawing() || !source_texture)
+    return false;
+  if (!g_gfx->BindBackbuffer({{0.0f, 0.0f, 0.0f, 1.0f}}))
+    return false;
+  MathUtil::Rectangle<int> target_rc = GetTargetRectangle();
+  MathUtil::Rectangle<int> render_source_rc = AdjustForCustomCrop(source_rc);
+  AdjustRectanglesToFitBounds(&target_rc, &render_source_rc, m_backbuffer_width,
+                              m_backbuffer_height);
+  RenderXFBToScreen(target_rc, source_texture, render_source_rc);
+  if (m_onscreen_ui)
+  {
+    m_onscreen_ui->Finalize();
+    m_onscreen_ui->DrawImGui();
+  }
+  {
+    std::lock_guard<std::mutex> guard(m_swap_mutex);
+    g_gfx->PresentBackbuffer();
+  }
+  if (m_onscreen_ui)
+    m_onscreen_ui->BeginImGuiFrame(m_backbuffer_width, m_backbuffer_height);
+  return true;
+}
+
 bool Presenter::SubmitOpenXRFrameFromCurrentSource(const AbstractTexture* source_texture,
                                                    const MathUtil::Rectangle<int>& source_rc,
                                                    bool blit_source)
@@ -1397,6 +1423,17 @@ void Presenter::Present(PresentInfo* present_info)
   UpdateDrawRectangle();
 
 #ifdef ENABLE_VR
+  // Frame interpolation on a monitor: the replays present the window at the chosen rate.
+  if (VR::FrameInterpolation::ReplacesWindowPresent())
+  {
+    if (m_xfb_entry)
+    {
+      const MathUtil::Rectangle<int> rect = AdjustForCustomCrop(m_xfb_rect);
+      SetSuggestedWindowSize(rect.GetWidth(), rect.GetHeight());
+    }
+    return;
+  }
+
   // OpenXR frame lifecycle.
   //
   // Pacing thread active (default): the thread owns WaitFrame/BeginFrame/EndFrame and

@@ -208,6 +208,25 @@ void EnhancementsWidget::CreateWidgets()
   enhancements_layout->addWidget(m_hdr, row, 1, 1, -1);
   ++row;
 
+#ifdef ENABLE_VR
+  // Frame interpolation on a monitor (VR builds; in a headset, Settings > VR has its own).
+  auto* frame_interpolation = new ConfigChoiceMap<int>(
+      {{tr("Off"), 0}, {tr("90 Hz"), 90}, {tr("120 Hz"), 120}, {tr("144 Hz"), 144}},
+      Config::GFX_FRAME_INTERPOLATION_RATE, m_game_layer);
+  frame_interpolation->SetDescription(
+      tr("Shows a new image at this rate on the monitor: the game's last frame is drawn again "
+         "with the camera and the moving objects blended between the game's last two frames. "
+         "The game still runs at its own rate, and the scene is shown one game frame late.<br><br>"
+         "Choose your monitor's refresh rate, with V-Sync on. Costs one more drawing of the scene "
+         "per image: when the GPU or the emulation cannot keep up, the game's own frames are "
+         "shown for a while.<br><br>"
+         "D3D12 and Vulkan, without stereoscopy and outside VR."
+         "<br><br><dolphin_emphasis>If unsure, select Off.</dolphin_emphasis>"));
+  enhancements_layout->addWidget(new QLabel(tr("Frame Interpolation:")), row, 0);
+  enhancements_layout->addWidget(frame_interpolation, row, 1, 1, -1);
+  ++row;
+#endif
+
   // Stereoscopy
   m_stereoscopy_box = new QGroupBox(tr("Stereoscopy"));
   auto* stereoscopy_layout = new QGridLayout();
