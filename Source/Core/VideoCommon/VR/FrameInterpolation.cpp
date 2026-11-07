@@ -2046,6 +2046,9 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
   const u32 remapped_base = static_cast<u32>(previous.vs_blocks.size());
   // The draws their own pair placed (blended, or still in the world).
   std::vector<bool> placed(frame.draws.size(), false);
+  // The draws still in the world with the same vertices: ordinary geometry, even near the camera
+  // with their matrix's origin far away (not a near-camera proxy).
+  std::vector<bool> in_world(frame.draws.size(), false);
   for (size_t i = 0; i < frame.draws.size(); ++i)
   {
     if (match[i] < 0)
@@ -2085,6 +2088,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
         draw.has_prediction = true;
         ++blended;
         placed[i] = true;
+        in_world[i] = draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id;
         motions_of_matrices.Add(draw.transform, partner_transform);
         continue;
       }
@@ -2181,6 +2185,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
       {
         draw.predicted = draw.transform;
         draw.has_prediction = true;
+        in_world[i] = true;
       }
       else if (PrepareAffinePair(previous_matrix, draw.transform, gate, true, &draw.position_pair))
       {
@@ -2219,10 +2224,18 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
     remapped_blocks.push_back(synthesized);
   }
   // Near-camera proxies: their matrix's motion (its own pair, or none: the camera's) scaled down.
-  for (RetainedDraw& draw : frame.draws)
+  // Not a mesh still in the world: the camera's motion alone moves it (scaled down, Sonic Heroes'
+  // level chunks lagged behind the camera and the rest of the level).
+  for (size_t i = 0; i < frame.draws.size(); ++i)
   {
+    RetainedDraw& draw = frame.draws[i];
     if (draw.proxy_scale <= 0.0f || draw.rows_mask != 0)
       continue;
+    if (in_world[i])
+    {
+      draw.proxy_scale = 0.0f;
+      continue;
+    }
     draw.proxy_moved = draw.blend == Blend::Rigid;
     draw.normal_blend = false;
     draw.blend = draw.camera >= 0 || draw.proxy_moved ? Blend::Proxy : Blend::None;
@@ -2429,6 +2442,10 @@ float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input)
   const float origin2 = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
   if (!(origin2 > 0.0f))
     return 0.0f;
+  // (A mesh in the world's coordinates under the world's matrix is near the camera with its origin
+  // far too: Sonic Heroes' level chunks, the world origin 5000 to 20000 units away. Rogue Leader's
+  // glows are not in their origin's direction either. MatchWithPrevious tells them apart by their
+  // motion: such a mesh stays where it is in the world.)
   float distance_sum = 0.0f;
   for (const u32 v : {0u, input.vertex_count / 2, input.vertex_count - 1})
   {

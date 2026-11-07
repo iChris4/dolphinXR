@@ -85,9 +85,9 @@ struct CameraMotion
   u32 inliers = 0;
 };
 
-// The motion most of these (previous, current) transform pairs agree on: at least 8 of them and
-// 30%. translation_tolerance: how far a pair may be from it (game units), plus a thousandth of its
-// distance.
+// The motion most of these (previous, current) transform pairs agree on: at least 8 of them, and
+// 30% or twice as many as any other motion explains among the rest. translation_tolerance: how far
+// a pair may be from it (game units), plus a thousandth of its distance.
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance);
 

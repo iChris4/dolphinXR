@@ -237,6 +237,38 @@ TEST(FrameInterpolationMath, CameraMotionFromStaticScenery)
   EXPECT_FALSE(EstimateCameraMotion(moving, 0.05f));
 }
 
+// Characters running with the camera outnumber the level (Sonic Heroes: 61 level pairs, 148 parts
+// of the team, each turned by its animation): the level's motion is still the camera's when no
+// other motion comes near it. A second motion with half as many pairs leaves it unknown.
+TEST(FrameInterpolationMath, CameraMotionFromAMinorityThatDominates)
+{
+  const Affine view0 = View(10, {0, 2, 0});
+  const Affine view1 = View(12, {0.5f, 2, -2});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  for (const Affine& w : Scenery(20))
+    pairs.emplace_back(MultiplyAffine(view0, w), MultiplyAffine(view1, w));
+  // Parts in front of the camera, each turned its own way, about where they were in view.
+  for (int i = 0; i < 50; ++i)
+  {
+    const float f = static_cast<float>(i);
+    pairs.emplace_back(MakeRotY(f * 7.0f, {f * 0.1f - 2, -1, -6}),
+                       MakeRotY(f * 7.0f + 5.0f + f * 0.3f, {f * 0.1f - 2, -0.9f, -6}));
+  }
+  const std::optional<CameraMotion> estimate = EstimateCameraMotion(pairs, 0.05f);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->inliers, 20u);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-3f);
+
+  // Eleven of the parts move together (a vehicle): 20 is not twice 11.
+  const Affine vehicle = MakeRotY(3.0f, {0.4f, 0, -0.3f});
+  for (int i = 0; i < 11; ++i)
+  {
+    const Affine part = Make(static_cast<float>(i) * 13.0f, 1, {i * 0.4f, 0, -8});
+    pairs.emplace_back(part, MultiplyAffine(vehicle, part));
+  }
+  EXPECT_FALSE(EstimateCameraMotion(pairs, 0.05f));
+}
+
 // Between the frames every static object is seen from one camera turning by slerp and moving on a
 // straight line: pieces of a building stay together, whatever their distance.
 // A mesh the game moved itself: the rigid motion of its vertices, or nothing when they do not fix

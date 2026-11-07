@@ -381,8 +381,37 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     if (!best || inliers > best->inliers)
       best = CameraMotion{motion, inliers};
   }
-  if (!best || best->inliers < MIN_INLIERS || best->inliers * 10 < pairs.size() * 3)
+  if (!best || best->inliers < MIN_INLIERS)
     return std::nullopt;
+  if (best->inliers * 10 < pairs.size() * 3)
+  {
+    // Under 30% of the pairs: still the camera when no other motion comes near it. The parts of
+    // characters that run with the camera (Sonic Heroes' team: 100 draws, each part turned by its
+    // own animation) outnumber the level's pairs, but agree on nothing much among themselves.
+    // The runner-up: the most pairs another motion explains among those the best one does not.
+    std::vector<size_t> rest;
+    for (size_t i = 0; i < pairs.size(); ++i)
+    {
+      if (!agrees(best->motion, pairs[i]))
+        rest.push_back(i);
+    }
+    u32 runner_up = 0;
+    for (const size_t i : rest)
+    {
+      const std::optional<Affine> inverse = InvertAffine(pairs[i].first);
+      if (!inverse)
+        continue;
+      const Affine motion = MultiplyAffine(pairs[i].second, *inverse);
+      if (!IsFinite(motion))
+        continue;
+      u32 inliers = 0;
+      for (const size_t j : rest)
+        inliers += agrees(motion, pairs[j]) ? 1 : 0;
+      runner_up = std::max(runner_up, inliers);
+    }
+    if (best->inliers < 2 * runner_up)
+      return std::nullopt;
+  }
   return best;
 }
 
