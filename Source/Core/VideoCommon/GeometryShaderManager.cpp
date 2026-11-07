@@ -713,13 +713,17 @@ void GeometryShaderManager::RefreshVREyeRowCache()
   // draw of a game frame sees one pose even when presents interleave with the next frame's
   // draws. Otherwise it is until OpenXRManager publishes a new pose generation (LocateViews,
   // a Camera Anchor commit), so draws keep using the freshest pose without rebuilding the rows
-  // for every draw. Free Look moves the camera between draws: without the lock it still
-  // rebuilds per draw, as before.
+  // for every draw. Free Look can move the camera between draws: without the lock the rows also
+  // follow its view when it changes (rebuilt for every draw while Free Look was merely enabled,
+  // they took 6% of the video thread in Sonic Adventure DX's 2000 draws).
   const bool lock = g_ActiveConfig.VRLockHeadPosePerFrame();
   const bool freelook = g_freelook_camera.IsActive();
   const u64 generation = VR::g_openxr->GetPoseGeneration();
+  const std::array<float, 16> freelook_view =
+      freelook && !lock ? g_freelook_camera.GetView().data : std::array<float, 16>{};
   if (!m_vr_pose_needs_refresh && freelook == m_vr_eye_rows_freelook &&
-      (lock || (!freelook && generation == m_vr_eye_rows_generation)))
+      (lock ||
+       (generation == m_vr_eye_rows_generation && freelook_view == m_vr_eye_rows_freelook_view)))
   {
     return;
   }
@@ -728,6 +732,7 @@ void GeometryShaderManager::RefreshVREyeRowCache()
     rows.valid = false;
   m_vr_eye_rows_generation = generation;
   m_vr_eye_rows_freelook = freelook;
+  m_vr_eye_rows_freelook_view = freelook_view;
   m_vr_pose_needs_refresh = false;
   // The first draw of a game frame: the game camera has its pitch for this frame, which the rows
   // remove. Only then: without the head-pose lock the rows are also rebuilt for each new head

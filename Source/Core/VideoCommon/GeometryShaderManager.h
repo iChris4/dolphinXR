@@ -217,6 +217,8 @@ private:
   u32 m_vr_eye_rows_next = 0;
   u64 m_vr_eye_rows_generation = 0;
   bool m_vr_eye_rows_freelook = false;
+  // The Free Look view the rows were built with (when it is active).
+  std::array<float, 16> m_vr_eye_rows_freelook_view{};
   bool m_vr_pose_needs_refresh = true;
   // The game camera's pitch is read once per game frame, whatever rebuilds the rows in between.
   bool m_vr_camera_pitch_needs_latch = true;
