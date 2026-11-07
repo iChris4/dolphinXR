@@ -730,8 +730,10 @@ void VRPane::AddDescriptions()
       "User/Logs/gpu-lost-&lt;time&gt;.txt then lists the operations the GPU had not finished "
       "and the allocations at the faulting address. Without it, the report has the removal "
       "reason and the first logged errors only."
-      "<br><br>Costs some GPU time. Only affects the D3D12 backend, and takes effect the next "
-      "time emulation starts."
+      "<br><br>Slows the GPU down a lot: each operation waits for the one before. In VR, a game "
+      "with many draws can take several times its normal GPU time at any resolution (Sonic "
+      "Adventure DX: 5 ms a frame instead of 0.6). Only for tracking a GPU crash; only affects "
+      "the D3D12 backend, and takes effect the next time emulation starts."
       "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static constexpr char TR_LEAN_BACK_ANGLE_DESCRIPTION[] = QT_TR_NOOP(
       "Applies a constant pitch offset (in degrees) to the VR camera."

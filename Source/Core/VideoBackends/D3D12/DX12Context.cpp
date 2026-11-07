@@ -26,6 +26,7 @@
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/GPUDeviceLost.h"
 #include "VideoCommon/GPUWaitStats.h"
+#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace DX12
@@ -237,8 +238,9 @@ bool DXContext::CreateDevice(u32 adapter_index, bool enable_debug_layer, bool en
 
   // Device Removed Extended Data: when the GPU faults, which operations of the command lists
   // in flight had run, and the allocations near a page fault (DescribeDeviceRemoval). The cost
-  // is a small write after each operation; it must be set before the device is created. The
-  // settings are process-wide: off hands an earlier game's forced-on back to the system default.
+  // is a write after each operation that the next one waits for; it must be set before the
+  // device is created. The settings are process-wide: off hands an earlier game's forced-on back
+  // to the system default.
   ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred_settings;
   if (SUCCEEDED(s_d3d12_get_debug_interface(IID_PPV_ARGS(&dred_settings))))
   {
@@ -247,6 +249,17 @@ bool DXContext::CreateDevice(u32 adapter_index, bool enable_debug_layer, bool en
     dred_settings->SetAutoBreadcrumbsEnablement(enablement);
     dred_settings->SetPageFaultEnablement(enablement);
     m_dred_enabled = enable_dred;
+    // The draws no longer overlap on the GPU. In VR stereo (geometry shader) that is most of the
+    // GPU's time in games with many small draws: Sonic Adventure DX at 1x, 5 ms a frame instead
+    // of 0.6, at every resolution. A setting left on after a crash hunt looks like a slow game.
+    if (enable_dred)
+    {
+      WARN_LOG_FMT(VIDEO, "D3D12 GPU Fault Report (DRED) is on: every GPU operation waits for "
+                          "the one before. Games with many draws run much slower in VR.");
+      OSD::AddMessage("D3D12 GPU Fault Report (DRED) is on: the GPU runs much slower, in VR "
+                      "above all. Turn it off in Settings > VR > Tools > Debug.",
+                      OSD::Duration::VERY_LONG);
+    }
   }
 
   // Create the actual device.
