@@ -312,10 +312,11 @@ private:
         "head-tracking judder.",
         Config::GFX_VR_EAGER_HEARTBEAT, touched);
     MenuWidgets::Checkbox(
-        "Frame Interpolation (D3D12)",
+        "Frame Interpolation",
         "Gives every headset refresh a new image: the last game frame drawn again from the head "
         "pose of that refresh, with moving objects blended between the game's last two frames. "
-        "Costs one more drawing of the scene per refresh. D3D12 only, without passthrough.",
+        "Costs one more drawing of the scene per refresh. D3D12 and Vulkan (PC), without "
+        "passthrough.",
         Config::GFX_VR_FRAME_INTERPOLATION, touched);
   }
 

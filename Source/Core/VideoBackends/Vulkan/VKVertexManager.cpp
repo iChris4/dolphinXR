@@ -4,6 +4,7 @@
 #include "VideoBackends/Vulkan/VKVertexManager.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "Common/Align.h"
 #include "Common/CommonTypes.h"
@@ -13,6 +14,7 @@
 
 #include "Core/System.h"
 
+#include "VideoBackends/Vulkan/CommandBufferManager.h"
 #include "VideoBackends/Vulkan/StateTracker.h"
 #include "VideoBackends/Vulkan/VKGfx.h"
 #include "VideoBackends/Vulkan/VKStreamBuffer.h"
@@ -59,6 +61,10 @@ VertexManager::~VertexManager()
 
 bool VertexManager::Initialize()
 {
+  // VR frame interpolation keeps whole frames in the vertex, index and uniform buffers.
+  static constexpr StreamBuffer::RetentionLostCallback on_retention_lost = [] {
+    g_vertex_manager->OnRetainedFramesLost();
+  };
   if (!VertexManagerBase::Initialize())
     return false;
 
@@ -74,6 +80,9 @@ bool VertexManager::Initialize()
     PanicAlertFmt("Failed to allocate streaming buffers");
     return false;
   }
+  m_vertex_stream_buffer->SetRetentionLostCallback(on_retention_lost);
+  m_index_stream_buffer->SetRetentionLostCallback(on_retention_lost);
+  m_uniform_stream_buffer->SetRetentionLostCallback(on_retention_lost);
 
   // The validation layer complains if max(offsets) + max(ubo_ranges) >= ubo_size.
   // To work around this we reserve the maximum buffer size at all times, but only commit
@@ -211,9 +220,8 @@ void VertexManager::UpdateVertexShaderConstants()
   if (!vertex_shader_manager.dirty || !ReserveConstantStorage())
     return;
 
-  VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_VS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset(), sizeof(VertexShaderConstants));
+  SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_VS, m_uniform_stream_buffer->GetCurrentOffset(),
+                     sizeof(VertexShaderConstants));
   std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &vertex_shader_manager.constants,
               sizeof(VertexShaderConstants));
   m_uniform_stream_buffer->CommitMemory(sizeof(VertexShaderConstants));
@@ -229,9 +237,8 @@ void VertexManager::UpdateGeometryShaderConstants()
   if (!geometry_shader_manager.dirty || !ReserveConstantStorage())
     return;
 
-  VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_GS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset(), sizeof(GeometryShaderConstants));
+  SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_GS, m_uniform_stream_buffer->GetCurrentOffset(),
+                     sizeof(GeometryShaderConstants));
   std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &geometry_shader_manager.constants,
               sizeof(GeometryShaderConstants));
   m_uniform_stream_buffer->CommitMemory(sizeof(GeometryShaderConstants));
@@ -249,9 +256,8 @@ void VertexManager::UpdatePixelShaderConstants()
 
   if (pixel_shader_manager.dirty)
   {
-    VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-        UBO_DESCRIPTOR_SET_BINDING_PS, m_uniform_stream_buffer->GetBuffer(),
-        m_uniform_stream_buffer->GetCurrentOffset(), sizeof(PixelShaderConstants));
+    SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_PS, m_uniform_stream_buffer->GetCurrentOffset(),
+                       sizeof(PixelShaderConstants));
     std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), &pixel_shader_manager.constants,
                 sizeof(PixelShaderConstants));
     m_uniform_stream_buffer->CommitMemory(sizeof(PixelShaderConstants));
@@ -261,10 +267,8 @@ void VertexManager::UpdatePixelShaderConstants()
 
   if (pixel_shader_manager.custom_constants_dirty)
   {
-    VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-        UBO_DESCRIPTOR_SET_BINDING_CUST, m_uniform_stream_buffer->GetBuffer(),
-        m_uniform_stream_buffer->GetCurrentOffset(),
-        static_cast<u32>(pixel_shader_manager.custom_constants.size()));
+    SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_CUST, m_uniform_stream_buffer->GetCurrentOffset(),
+                       static_cast<u32>(pixel_shader_manager.custom_constants.size()));
     std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(),
                 pixel_shader_manager.custom_constants.data(),
                 pixel_shader_manager.custom_constants.size());
@@ -326,26 +330,22 @@ void VertexManager::UploadAllConstants()
   auto& geometry_shader_manager = system.GetGeometryShaderManager();
 
   // Update bindings
-  VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_PS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset() + pixel_constants_offset,
-      sizeof(PixelShaderConstants));
-  VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_VS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset() + vertex_constants_offset,
-      sizeof(VertexShaderConstants));
+  SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_PS,
+                     m_uniform_stream_buffer->GetCurrentOffset() + pixel_constants_offset,
+                     sizeof(PixelShaderConstants));
+  SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_VS,
+                     m_uniform_stream_buffer->GetCurrentOffset() + vertex_constants_offset,
+                     sizeof(VertexShaderConstants));
 
   if (!pixel_shader_manager.custom_constants.empty())
   {
-    VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-        UBO_DESCRIPTOR_SET_BINDING_CUST, m_uniform_stream_buffer->GetBuffer(),
-        m_uniform_stream_buffer->GetCurrentOffset() + custom_pixel_constants_offset,
-        custom_constants_size);
+    SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_CUST,
+                       m_uniform_stream_buffer->GetCurrentOffset() + custom_pixel_constants_offset,
+                       custom_constants_size);
   }
-  VKGfx::GetInstance()->RecordSetGXUniformBuffer(
-      UBO_DESCRIPTOR_SET_BINDING_GS, m_uniform_stream_buffer->GetBuffer(),
-      m_uniform_stream_buffer->GetCurrentOffset() + geometry_constants_offset,
-      sizeof(GeometryShaderConstants));
+  SetGXUniformBuffer(UBO_DESCRIPTOR_SET_BINDING_GS,
+                     m_uniform_stream_buffer->GetCurrentOffset() + geometry_constants_offset,
+                     sizeof(GeometryShaderConstants));
 
   // Copy the actual data in
   std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer() + pixel_constants_offset,
@@ -379,6 +379,14 @@ void VertexManager::UploadUtilityUniforms(const void* data, u32 data_size)
   {
     WARN_LOG_FMT(VIDEO, "Executing command buffer while waiting for ext space in uniform buffer");
     VKGfx::GetInstance()->ExecuteCommandBuffer(false);
+    // The space a fence frees is only claimed by reserving again (VR frame interpolation keeps
+    // more of the buffer in use than one command buffer).
+    if (!m_uniform_stream_buffer->ReserveMemory(data_size,
+                                                g_vulkan_context->GetUniformBufferAlignment()))
+    {
+      PanicAlertFmt("Failed to allocate {} bytes from the uniform buffer", data_size);
+      return;
+    }
   }
 
   VKGfx::GetInstance()->RecordSetUtilityUniformBuffer(
@@ -452,4 +460,102 @@ bool VertexManager::UploadTexelBuffer(const void* data, u32 data_size, TexelBuff
   VKGfx::GetInstance()->RecordSetTexelBuffer(1, m_texel_buffer_views[palette_format]);
   return true;
 }
+void VertexManager::SetGXUniformBuffer(u32 binding, u32 offset, u32 size)
+{
+  VKGfx::GetInstance()->RecordSetGXUniformBuffer(binding, m_uniform_stream_buffer->GetBuffer(),
+                                                 offset, size);
+  m_gx_constant_addresses[binding] = (static_cast<u64>(size) << 32) | offset;
+}
+
+bool VertexManager::SupportsFrameRetention() const
+{
+  // The recording worker submits command buffers on its own thread: not with the replays yet.
+  return !VKGfx::GetInstance()->HasRecordingWorker();
+}
+
+void VertexManager::MarkRetainedFrameStart()
+{
+  m_vertex_stream_buffer->MarkRetentionFrameStart();
+  m_index_stream_buffer->MarkRetentionFrameStart();
+  m_uniform_stream_buffer->MarkRetentionFrameStart();
+}
+
+void VertexManager::SealRetainedFrame()
+{
+  m_vertex_stream_buffer->SealRetentionFrame();
+  m_index_stream_buffer->SealRetentionFrame();
+  m_uniform_stream_buffer->SealRetentionFrame();
+}
+
+void VertexManager::ClearRetainedFrames()
+{
+  m_vertex_stream_buffer->ClearRetention();
+  m_index_stream_buffer->ClearRetention();
+  m_uniform_stream_buffer->ClearRetention();
+}
+
+std::array<u32, 3> VertexManager::GetRetainedBytes() const
+{
+  return {m_vertex_stream_buffer->GetRetainedBytes(), m_index_stream_buffer->GetRetainedBytes(),
+          m_uniform_stream_buffer->GetRetainedBytes()};
+}
+
+void VertexManager::BindRetainedGXStreams(u32 vertex_stride)
+{
+  // As CommitBuffer: the bindings span the whole buffers, a draw picks its data by base vertex and
+  // base index (the stride is the pipeline's).
+  VKGfx::GetInstance()->RecordSetVertexBuffer(m_vertex_stream_buffer->GetBuffer(), 0,
+                                              VERTEX_STREAM_BUFFER_SIZE);
+  VKGfx::GetInstance()->RecordSetIndexBuffer(m_index_stream_buffer->GetBuffer(), 0,
+                                             VK_INDEX_TYPE_UINT16);
+}
+
+void VertexManager::BindRetainedConstants(u32 slot, u64 address)
+{
+  if (address == 0 || slot >= NUM_UBO_DESCRIPTOR_SET_BINDINGS)
+    return;
+  VKGfx::GetInstance()->RecordSetGXUniformBuffer(slot, m_uniform_stream_buffer->GetBuffer(),
+                                                 static_cast<u32>(address),
+                                                 static_cast<u32>(address >> 32));
+}
+
+u64 VertexManager::UploadRetainedConstants(u32 slot, const void* data, u32 size)
+{
+  if (size == 0 || slot >= NUM_UBO_DESCRIPTOR_SET_BINDINGS)
+    return 0;
+  const u32 alignment = static_cast<u32>(g_vulkan_context->GetUniformBufferAlignment());
+  if (!m_uniform_stream_buffer->ReserveMemory(size, alignment))
+  {
+    WARN_LOG_FMT(VIDEO, "Executing command buffer while waiting for space in uniform buffer");
+    VKGfx::GetInstance()->ExecuteCommandBuffer(false);
+    if (!m_uniform_stream_buffer->ReserveMemory(size, alignment))
+      return 0;
+  }
+
+  const u32 offset = m_uniform_stream_buffer->GetCurrentOffset();
+  std::memcpy(m_uniform_stream_buffer->GetCurrentHostPointer(), data, size);
+  m_uniform_stream_buffer->CommitMemory(size);
+  ADDSTAT(g_stats.this_frame.bytes_uniform_streamed, size);
+  const u64 address = (static_cast<u64>(size) << 32) | offset;
+  BindRetainedConstants(slot, address);
+  return address;
+}
+
+void VertexManager::RestoreGXConstantBindings()
+{
+  for (u32 slot = 0; slot < static_cast<u32>(m_gx_constant_addresses.size()); ++slot)
+    BindRetainedConstants(slot, m_gx_constant_addresses[slot]);
+}
+
+u64 VertexManager::GetLastSubmittedGPUWork() const
+{
+  // The fence counter of the last submitted command buffer (the current one is being recorded).
+  return g_command_buffer_mgr->GetCurrentFenceCounter() - 1;
+}
+
+bool VertexManager::IsGPUWorkDone(u64 work)
+{
+  return g_command_buffer_mgr->PollFenceCounter(work);
+}
+
 }  // namespace Vulkan

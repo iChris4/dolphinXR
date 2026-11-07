@@ -82,6 +82,11 @@ public:
   virtual std::unique_ptr<AbstractFramebuffer>
   CreateFramebuffer(AbstractTexture* color_attachment, AbstractTexture* depth_attachment,
                     std::vector<AbstractTexture*> additional_color_attachments = {}) = 0;
+  // A framebuffer drawn with the EFB's pipelines (VR frame interpolation's copy of the EFB): the
+  // same kind of render pass as the EFB's. Vulkan: multiview when the EFB is.
+  virtual std::unique_ptr<AbstractFramebuffer>
+  CreateEFBCompatibleFramebuffer(AbstractTexture* color_attachment,
+                                 AbstractTexture* depth_attachment);
 
   // Framebuffer operations.
   virtual void SetFramebuffer(AbstractFramebuffer* framebuffer);

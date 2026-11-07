@@ -339,7 +339,7 @@ void VRConfigWidget::CreateWidgets()
   framerate_layout->addWidget(
       make_bool(tr("Eager Frame Heartbeat"), Config::GFX_VR_EAGER_HEARTBEAT), 1, 0, 1, 2);
   framerate_layout->addWidget(
-      make_bool(tr("Frame Interpolation (D3D12)"), Config::GFX_VR_FRAME_INTERPOLATION), 2, 0, 1, 2);
+      make_bool(tr("Frame Interpolation"), Config::GFX_VR_FRAME_INTERPOLATION), 2, 0, 1, 2);
 
   auto* shaders_group = new QGroupBox(tr("Shaders"));
   auto* shaders_layout = new QVBoxLayout(shaders_group);

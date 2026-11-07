@@ -99,42 +99,19 @@ bool StreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
 
   // Is the GPU behind or up to date with our current offset?
   UpdateCurrentFencePosition();
-  if (m_current_offset >= m_current_gpu_position)
-  {
-    const u32 remaining_bytes = m_size - m_current_offset;
-    if (required_bytes <= remaining_bytes)
-    {
-      // Place at the current position, after the GPU position.
-      m_current_offset = Common::AlignUp(m_current_offset, alignment);
-      m_last_allocation_size = num_bytes;
-      return true;
-    }
+  PollReleasing();
+  if (TryReserveWithoutWait(required_bytes, alignment, num_bytes))
+    return true;
 
-    // Check for space at the start of the buffer
-    // We use < here because we don't want to have the case of m_current_offset ==
-    // m_current_gpu_position. That would mean the code above would assume the
-    // GPU has caught up to us, which it hasn't.
-    if (required_bytes < m_current_gpu_position)
-    {
-      // Reset offset to zero, since we're allocating behind the gpu now
-      m_current_offset = 0;
-      m_last_allocation_size = num_bytes;
-      return true;
-    }
-  }
-
-  // Is the GPU ahead of our current offset?
-  if (m_current_offset < m_current_gpu_position)
+  // A released frame a replay may still read is in the way: once the command buffer that was being
+  // recorded when it was released has completed, it is free.
+  if (m_releasing_start && m_releasing_fence < g_command_buffer_mgr->GetCurrentFenceCounter())
   {
-    // We have from m_current_offset..m_current_gpu_position space to use.
-    const u32 remaining_bytes = m_current_gpu_position - m_current_offset;
-    if (required_bytes < remaining_bytes)
-    {
-      // Place at the current position, since this is still behind the GPU.
-      m_current_offset = Common::AlignUp(m_current_offset, alignment);
-      m_last_allocation_size = num_bytes;
+    g_command_buffer_mgr->WaitForFenceCounter(m_releasing_fence);
+    UpdateGPUPosition();
+    PollReleasing();
+    if (TryReserveWithoutWait(required_bytes, alignment, num_bytes))
       return true;
-    }
   }
 
   // Can we find a fence to wait on that will give us enough memory?
@@ -142,12 +119,70 @@ bool StreamBuffer::ReserveMemory(u32 num_bytes, u32 alignment)
   {
     m_current_offset = Common::AlignUp(m_current_offset, alignment);
     m_last_allocation_size = num_bytes;
+    OnReserved();
     return true;
+  }
+
+  // Retained frames are in the way, even once the GPU has caught up: drop them and allocate as
+  // without retention.
+  if (m_retained_start && !FitsBesideRetainedData(required_bytes))
+  {
+    ClearRetention();
+    if (m_retention_lost_callback)
+      m_retention_lost_callback();
+    return ReserveMemory(num_bytes, alignment);
   }
 
   // We tried everything we could, and still couldn't get anything. This means that too much space
   // in the buffer is being used by the command buffer currently being recorded. Therefore, the
   // only option is to execute it, and wait until it's done.
+  return false;
+}
+
+bool StreamBuffer::TryReserveWithoutWait(u32 required_bytes, u32 alignment, u32 num_bytes)
+{
+  // Retained frames count as data the GPU has not consumed yet.
+  const u32 gpu_position = EffectiveGPUPosition(m_current_gpu_position,
+                                                g_command_buffer_mgr->GetCompletedFenceCounter());
+  if (m_current_offset >= gpu_position)
+  {
+    const u32 remaining_bytes = m_size - m_current_offset;
+    if (required_bytes <= remaining_bytes)
+    {
+      // Place at the current position, after the GPU position.
+      m_current_offset = Common::AlignUp(m_current_offset, alignment);
+      m_last_allocation_size = num_bytes;
+      OnReserved();
+      return true;
+    }
+
+    // Check for space at the start of the buffer
+    // We use < here because we don't want to have the case of m_current_offset ==
+    // m_current_gpu_position. That would mean the code above would assume the
+    // GPU has caught up to us, which it hasn't.
+    if (required_bytes < gpu_position)
+    {
+      // Reset offset to zero, since we're allocating behind the gpu now
+      OnOffsetJump(m_current_offset, 0);
+      m_current_offset = 0;
+      m_last_allocation_size = num_bytes;
+      OnReserved();
+      return true;
+    }
+  }
+  else
+  {
+    // We have from m_current_offset..m_current_gpu_position space to use.
+    const u32 remaining_bytes = gpu_position - m_current_offset;
+    if (required_bytes < remaining_bytes)
+    {
+      // Place at the current position, since this is still behind the GPU.
+      m_current_offset = Common::AlignUp(m_current_offset, alignment);
+      m_last_allocation_size = num_bytes;
+      OnReserved();
+      return true;
+    }
+  }
   return false;
 }
 
@@ -212,8 +247,11 @@ bool StreamBuffer::WaitForClearSpace(u32 num_bytes)
     // This is the "last resort" case, where a command buffer execution has been forced
     // after no additional data has been written to it, so we can assume that after the
     // fence has been signaled the entire buffer is now consumed.
-    u32 gpu_position = iter->second;
-    if (m_current_offset == gpu_position)
+    // Retained data stays in use: the space checks use the effective position, which never
+    // passes the start of the oldest retained frame.
+    const u32 gpu_position = iter->second;
+    const u32 effective_position = EffectiveGPUPosition(gpu_position, iter->first);
+    if (m_current_offset == effective_position)
     {
       new_offset = 0;
       new_gpu_position = 0;
@@ -221,7 +259,7 @@ bool StreamBuffer::WaitForClearSpace(u32 num_bytes)
     }
 
     // Assuming that we wait for this fence, are we allocating in front of the GPU?
-    if (m_current_offset > gpu_position)
+    if (m_current_offset > effective_position)
     {
       // This would suggest the GPU has now followed us and wrapped around, so we have from
       // m_current_position..m_size free, as well as and 0..gpu_position.
@@ -237,7 +275,7 @@ bool StreamBuffer::WaitForClearSpace(u32 num_bytes)
       // We can wrap around to the start, behind the GPU, if there is enough space.
       // We use > here because otherwise we'd end up lining up with the GPU, and then the
       // allocator would assume that the GPU has consumed what we just wrote.
-      if (gpu_position > num_bytes)
+      if (effective_position > num_bytes)
       {
         new_offset = 0;
         new_gpu_position = gpu_position;
@@ -249,7 +287,7 @@ bool StreamBuffer::WaitForClearSpace(u32 num_bytes)
       // We're currently allocating behind the GPU. This would give us between the current
       // offset and the GPU position worth of space to work with. Again, > because we can't
       // align the GPU position with the buffer offset.
-      u32 available_space_inbetween = gpu_position - m_current_offset;
+      u32 available_space_inbetween = effective_position - m_current_offset;
       if (available_space_inbetween > num_bytes)
       {
         // Leave the offset as-is, but update the GPU position.
@@ -272,9 +310,112 @@ bool StreamBuffer::WaitForClearSpace(u32 num_bytes)
   g_command_buffer_mgr->WaitForFenceCounter(iter->first);
   m_tracked_fences.erase(m_tracked_fences.begin(),
                          m_current_offset == iter->second ? m_tracked_fences.end() : ++iter);
+  if (new_offset != m_current_offset)
+    OnOffsetJump(m_current_offset, new_offset);
   m_current_offset = new_offset;
   m_current_gpu_position = new_gpu_position;
   return true;
+}
+
+u32 StreamBuffer::DistanceBehindCurrent(u32 position) const
+{
+  return m_current_offset >= position ? m_current_offset - position :
+                                        m_size - position + m_current_offset;
+}
+
+u32 StreamBuffer::EffectiveGPUPosition(u32 gpu_position, u64 completed_fence) const
+{
+  u32 effective = gpu_position;
+  const auto keep = [&](u32 start) {
+    if (DistanceBehindCurrent(start) > DistanceBehindCurrent(effective))
+      effective = start;
+  };
+  if (m_retained_start)
+    keep(*m_retained_start);
+  if (m_releasing_start && completed_fence < m_releasing_fence)
+    keep(*m_releasing_start);
+  return effective;
+}
+
+void StreamBuffer::ReleaseRetainedStart()
+{
+  if (!m_retained_start || DistanceBehindCurrent(*m_retained_start) == 0)
+    return;
+  // Keep whichever released start lies further behind; the newest fence covers both.
+  if (!m_releasing_start ||
+      DistanceBehindCurrent(*m_retained_start) > DistanceBehindCurrent(*m_releasing_start))
+  {
+    m_releasing_start = m_retained_start;
+  }
+  m_releasing_fence = g_command_buffer_mgr->GetCurrentFenceCounter();
+}
+
+void StreamBuffer::PollReleasing()
+{
+  if (m_releasing_start && g_command_buffer_mgr->GetCompletedFenceCounter() >= m_releasing_fence)
+    m_releasing_start.reset();
+}
+
+bool StreamBuffer::FitsBesideRetainedData(u32 required_bytes) const
+{
+  const u32 retained_start = *m_retained_start;
+  if (DistanceBehindCurrent(retained_start) == 0)
+    return true;
+  if (m_current_offset >= retained_start)
+    return required_bytes <= m_size - m_current_offset || required_bytes < retained_start;
+  return required_bytes < retained_start - m_current_offset;
+}
+
+void StreamBuffer::OnOffsetJump(u32 old_offset, u32 new_offset)
+{
+  // A marker at the current offset has no data behind it yet: it follows the offset.
+  if (m_retained_start == old_offset)
+    m_retained_start = new_offset;
+  if (m_frame_start == old_offset)
+    m_frame_start = new_offset;
+  if (m_releasing_start == old_offset)
+    m_releasing_start = new_offset;
+}
+
+void StreamBuffer::OnReserved()
+{
+  if (!m_frame_start_pending)
+    return;
+  m_frame_start_pending = false;
+  m_frame_start = m_current_offset;
+  // With no older frame retained, the frame being recorded is the oldest.
+  if (!m_retained_start)
+    m_retained_start = m_current_offset;
+}
+
+void StreamBuffer::MarkRetentionFrameStart()
+{
+  m_frame_start.reset();
+  m_frame_start_pending = true;
+}
+
+void StreamBuffer::SealRetentionFrame()
+{
+  // The sealed frame becomes the oldest retained one. Nothing is retained in a buffer the frame
+  // did not use. The frame before it may still be drawn by a replay in flight.
+  if (m_retained_start != m_frame_start)
+    ReleaseRetainedStart();
+  m_retained_start = m_frame_start;
+  m_frame_start.reset();
+  m_frame_start_pending = false;
+}
+
+void StreamBuffer::ClearRetention()
+{
+  ReleaseRetainedStart();
+  m_retained_start.reset();
+  m_frame_start.reset();
+  m_frame_start_pending = false;
+}
+
+u32 StreamBuffer::GetRetainedBytes() const
+{
+  return m_retained_start ? DistanceBehindCurrent(*m_retained_start) : 0;
 }
 
 }  // namespace Vulkan

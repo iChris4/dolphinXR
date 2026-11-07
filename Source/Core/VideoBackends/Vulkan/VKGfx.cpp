@@ -139,6 +139,24 @@ VKGfx::CreateFramebuffer(AbstractTexture* color_attachment, AbstractTexture* dep
                                std::move(additional_color_attachments));
 }
 
+std::unique_ptr<AbstractFramebuffer>
+VKGfx::CreateEFBCompatibleFramebuffer(AbstractTexture* color_attachment,
+                                      AbstractTexture* depth_attachment)
+{
+  // The GX pipelines are built for the EFB's render pass: a multiview one (view mask 0b11) when
+  // the EFB uses VK_KHR_multiview, which the depth attachment alone decides for other framebuffers.
+  const auto* efb =
+      g_framebuffer_manager ?
+          static_cast<const VKFramebuffer*>(g_framebuffer_manager->GetEFBFramebuffer()) :
+          nullptr;
+  if (efb && efb->IsMultiview())
+  {
+    return VKFramebuffer::CreateMultiview(static_cast<VKTexture*>(color_attachment),
+                                          static_cast<VKTexture*>(depth_attachment), {});
+  }
+  return CreateFramebuffer(color_attachment, depth_attachment, {});
+}
+
 void VKGfx::SetPipeline(const AbstractPipeline* pipeline)
 {
   m_current_pipeline = pipeline;

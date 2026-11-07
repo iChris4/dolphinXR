@@ -44,6 +44,13 @@ void AbstractGfx::EndUtilityDrawing()
   SetScissorRect(m_viewport_and_scissor.scissor_rect);
 }
 
+std::unique_ptr<AbstractFramebuffer>
+AbstractGfx::CreateEFBCompatibleFramebuffer(AbstractTexture* color_attachment,
+                                            AbstractTexture* depth_attachment)
+{
+  return CreateFramebuffer(color_attachment, depth_attachment);
+}
+
 void AbstractGfx::SetFramebuffer(AbstractFramebuffer* framebuffer)
 {
   m_current_framebuffer = framebuffer;

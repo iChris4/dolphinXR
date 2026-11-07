@@ -537,7 +537,7 @@ const char* ComputeInactiveReason(bool* self_test)
       return "no XR pacing thread";
   }
   if (!g_vertex_manager || !g_vertex_manager->SupportsFrameRetention())
-    return "this video backend cannot keep frames (D3D12 only)";
+    return "this video backend cannot keep frames (D3D12, or Vulkan without its recording worker)";
   if (!g_framebuffer_manager || g_framebuffer_manager->HasEFBCoverage())
     return "passthrough coverage is not replayed yet";
   if (g_framebuffer_manager->IsEFBMultisampled() &&
@@ -797,8 +797,9 @@ bool EnsureTargets(const Frame& frame)
       t.Reset();
       return false;
     }
-    t.framebuffer = g_gfx->CreateFramebuffer(t.color.get(), t.depth.get());
-    t.convert_framebuffer = g_gfx->CreateFramebuffer(t.convert_color.get(), t.depth.get());
+    t.framebuffer = g_gfx->CreateEFBCompatibleFramebuffer(t.color.get(), t.depth.get());
+    t.convert_framebuffer =
+        g_gfx->CreateEFBCompatibleFramebuffer(t.convert_color.get(), t.depth.get());
     if (color_config.IsMultisampled())
     {
       t.resolve = g_gfx->CreateTexture(

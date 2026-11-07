@@ -314,7 +314,7 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
   framerate_layout->addWidget(m_eager_heartbeat, 3, 1, 1, 2);
 
   m_frame_interpolation =
-      new ConfigBool(tr("Frame Interpolation (D3D12)"), Config::GFX_VR_FRAME_INTERPOLATION);
+      new ConfigBool(tr("Frame Interpolation"), Config::GFX_VR_FRAME_INTERPOLATION);
   m_frame_interpolation->setToolTip(
       tr("Gives every headset refresh (72, 90 or 120 Hz) a new image: the last game frame is "
          "drawn again from the head pose of that refresh, with the moving objects and the camera "
@@ -323,7 +323,7 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "Costs one more drawing of the scene per headset refresh. When the GPU cannot keep up, "
          "or a frame cannot be drawn again (pixels the game writes with the CPU, bounding box), "
          "the headset shows the game's frames as without this option.<br><br>"
-         "D3D12 only, without passthrough. Can be toggled while a game is running."));
+         "D3D12 and Vulkan (PC), without passthrough. Can be toggled while a game is running."));
   framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
 
   m_clear_efb_slider = new ConfigSlider(Config::GFX_VR_CLEAR_EFB_MIN,
