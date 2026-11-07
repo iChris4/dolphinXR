@@ -5,12 +5,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -22,6 +27,7 @@
 #include "Common/FileUtil.h"
 #include "Common/Intrinsics.h"
 #include "Common/Logging/Log.h"
+#include "Common/Thread.h"
 #include "Common/Timer.h"
 #include "Core/System.h"
 #include "VideoCommon/AbstractFramebuffer.h"
@@ -34,6 +40,7 @@
 #include "VideoCommon/FreeLookCamera.h"
 #include "VideoCommon/GeometryShaderManager.h"
 #include "VideoCommon/NativeVertexFormat.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/RenderState.h"
 #include "VideoCommon/TextureCacheBase.h"
@@ -328,6 +335,72 @@ struct EyeRowSet
   std::array<std::array<float, 4>, 2> tracked_z{};
 };
 
+// The matching of a sealed frame with the one before (MatchWithPrevious: the camera, the pairs,
+// the blends) on a thread of its own: the video thread seals and goes on decoding the next frame
+// (Sonic Adventure DX: 2.5 ms a frame, a tenth of the thread), and the replays of the frame wait
+// for the match (in the request mailbox, polled between FIFO chunks).
+class MatchWorker
+{
+public:
+  ~MatchWorker() { Stop(); }
+
+  // Runs the job on the worker (started on first use). Not while one runs: Wait() first.
+  void Run(std::function<void()> job)
+  {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (!m_thread.joinable())
+      m_thread = std::thread(&MatchWorker::Loop, this);
+    m_job = std::move(job);
+    m_busy.store(true, std::memory_order_release);
+    m_cv.notify_all();
+  }
+  bool IsBusy() const { return m_busy.load(std::memory_order_acquire); }
+  // Returns once the job is done (its writes visible).
+  void Wait()
+  {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_cv.wait(lock, [this] { return !m_busy.load(std::memory_order_acquire); });
+  }
+  void Stop()
+  {
+    {
+      std::unique_lock<std::mutex> lock(m_mutex);
+      m_cv.wait(lock, [this] { return !m_busy.load(std::memory_order_acquire); });
+      m_quit = true;
+      m_cv.notify_all();
+    }
+    if (m_thread.joinable())
+      m_thread.join();
+    m_quit = false;
+  }
+
+private:
+  void Loop()
+  {
+    Common::SetCurrentThreadName("VR interpolation matcher");
+    std::unique_lock<std::mutex> lock(m_mutex);
+    while (true)
+    {
+      m_cv.wait(lock, [this] { return m_quit || m_busy.load(std::memory_order_acquire); });
+      if (m_quit)
+        return;
+      const std::function<void()> job = std::move(m_job);
+      lock.unlock();
+      job();
+      lock.lock();
+      m_busy.store(false, std::memory_order_release);
+      m_cv.notify_all();
+    }
+  }
+
+  std::thread m_thread;
+  std::mutex m_mutex;
+  std::condition_variable m_cv;
+  std::function<void()> m_job;
+  std::atomic<bool> m_busy{false};
+  bool m_quit = false;
+};
+
 struct Stats
 {
   u64 window_start_us = 0;
@@ -387,9 +460,17 @@ struct State
   bool recording = false;
   bool emulation_running = true;
   bool sealed_valid = false;
-  std::array<Frame, 2> frames;
+  // The frame being recorded, the sealed one replays draw, and the one sealed before it (the
+  // match's input while the match runs; recorded into next).
+  std::array<Frame, 3> frames;
   Frame* recording_frame = &frames[0];
   Frame* sealed_frame = &frames[1];
+  Frame* previous_frame = &frames[2];
+  // The sealed frame's match runs on the worker (CompleteMatch); its seal time, for the clock.
+  MatchWorker matcher;
+  bool match_pending = false;
+  u64 match_seal_us = 0;
+  u64 match_duration_us = 0;
   u64 sequence = 0;
   u64 last_seal_us = 0;
   ReplayTargets targets;
@@ -425,6 +506,9 @@ struct State
   // on D3D12): the replays then take the video thread's time instead of finding the GPU busy.
   u64 backoff_until_us = 0;
   u64 backoff_us = 0;
+  // The game's speed measured during a backoff (-1: not yet): a game slower with the replays than
+  // without them backs off; one as slow without them keeps them.
+  double speed_without_replays = -1.0;
   u64 overload_window_start_us = 0;
   u32 overload_window_requests = 0;
   u32 overload_window_busy = 0;
@@ -472,16 +556,27 @@ void UpdateAvailability()
   State& s = s_state;
   if (!g_openxr)
     return;
-  g_openxr->SetReplayAvailable(s.active && !s.self_test && s.sealed_valid &&
-                              s.emulation_running &&
-                              Common::Timer::NowUs() >= s.backoff_until_us);
+  g_openxr->SetReplayAvailable(s.active && !s.self_test && s.sealed_valid && s.emulation_running &&
+                               Common::Timer::NowUs() >= s.backoff_until_us);
+}
+
+// The sealed frame's match given up (the frames go): waits for the worker, accounts nothing.
+void AbandonMatch()
+{
+  State& s = s_state;
+  if (!s.match_pending)
+    return;
+  s.matcher.Wait();
+  s.match_pending = false;
 }
 
 void ResetFrames()
 {
   State& s = s_state;
+  AbandonMatch();
   s.recording_frame->Reset();
   s.sealed_frame->Reset();
+  s.previous_frame->Reset();
   s.sealed_valid = false;
 }
 
@@ -504,6 +599,7 @@ void StopRecording()
   // A new scene (a savestate, another game) gets its own chance: no GPU overload backoff.
   s.backoff_until_us = 0;
   s.backoff_us = 0;
+  s.speed_without_replays = -1.0;
   if (g_vertex_manager)
     g_vertex_manager->ClearRetainedFrames();
   UpdateAvailability();
@@ -1849,10 +1945,8 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
 }
 
 // Returns false when the frame does not continue the previous one (a camera cut).
-bool MatchWithPrevious(Frame& frame, Frame& previous)
+bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
 {
-  const float upm =
-      g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter;
   // A draw moving more than 3 m in one frame near the camera is a cut.
   const TranslationGate gate{3.0f * std::max(upm, 0.0001f), 0.25f};
 
@@ -2136,8 +2230,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous)
   frame.matched = matched;
   frame.blended = blended;
   frame.previous_rig = previous.rig;
-  // The palettes read the previous frame's blocks; it is released after this seal.
-  frame.previous_vs_blocks = std::move(previous.vs_blocks);
+  // The palettes read the previous frame's blocks; it is released after this seal. Swapped, not
+  // moved: the previous frame records the next one, and its buffer keeps its capacity (moved
+  // away, it grew again from nothing every frame: 16 MB copied a frame in Sonic Adventure DX).
+  std::swap(frame.previous_vs_blocks, previous.vs_blocks);
+  previous.vs_blocks.clear();
   frame.previous_vs_blocks.insert(frame.previous_vs_blocks.end(), remapped_blocks.begin(),
                                   remapped_blocks.end());
   // Debug dumps: the game's picture of the previous frame.
@@ -2158,29 +2255,50 @@ void UpdateOverload(u64 now)
   const u64 window_us = now - s.overload_window_start_us;
   if (window_us < 1'000'000)
     return;
+  // The game's speed over about the last second (1: full speed).
+  const double speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
   if (s.overload_window_requests >= 30)
   {
     // More than a quarter of the requests skipped, or the replays held the video thread for more
-    // than 30% of the time (the game slows down when the video thread falls behind).
+    // than 30% of the time (the game slows down when the video thread falls behind), or the game
+    // below full speed with the replays and not as slow without them (Sonic Adventure DX's
+    // Mystic Ruins at 4x: the GPU draws the scene once a game frame, not three times; a game
+    // bound by its own emulation keeps its replays).
     const bool busy = s.overload_window_busy * 4 > s.overload_window_requests;
     const bool slow = s.overload_window_replay_us * 10 > window_us * 3;
-    if ((busy || slow) && !g_ActiveConfig.vr_frame_interpolation_dump)
+    const bool slow_game =
+        speed < 0.9 && (s.speed_without_replays < 0.0 || speed < s.speed_without_replays - 0.05);
+    if ((busy || slow || slow_game) && !g_ActiveConfig.vr_frame_interpolation_dump)
     {
       s.backoff_us = std::clamp(s.backoff_us * 2, MIN_BACKOFF_US, MAX_BACKOFF_US);
       s.backoff_until_us = now + s.backoff_us;
       INFO_LOG_FMT(OPENXR,
-                   "VR frame interpolation: the GPU cannot draw a frame for each headset refresh "
-                   "({} of {} replays found it busy, replays took {:.0f}% of the video thread): "
-                   "the game's frames for {} s.",
+                   "VR frame interpolation: a replay for each headset refresh does not fit ({} of "
+                   "{} replays found the GPU busy, replays took {:.0f}% of the video thread, the "
+                   "game ran at {:.0f}%{}): the game's frames for {} s.",
                    s.overload_window_busy, s.overload_window_requests,
                    100.0 * static_cast<double>(s.overload_window_replay_us) /
                        static_cast<double>(window_us),
+                   speed * 100.0,
+                   s.speed_without_replays >= 0.0 ?
+                       fmt::format(", {:.0f}% without replays", s.speed_without_replays * 100.0) :
+                       "",
                    s.backoff_us / 1'000'000);
     }
     else
     {
       s.backoff_us = 0;
+      // Full speed with the replays: the next slowdown is measured afresh.
+      if (speed >= 0.97)
+        s.speed_without_replays = -1.0;
     }
+  }
+  else if (s.overload_window_requests == 0 && s.backoff_us != 0 &&
+           s.backoff_until_us - s.backoff_us <= s.overload_window_start_us &&
+           now <= s.backoff_until_us)
+  {
+    // The game's frames alone for the whole second: its speed without replays.
+    s.speed_without_replays = speed;
   }
   s.overload_window_start_us = now;
   s.overload_window_requests = 0;
@@ -2646,6 +2764,37 @@ void MarkFrameUnsafe(UnsafeReason reason)
     MarkUnsafe(*s.recording_frame, reason);
 }
 
+// The sealed frame's match is done: its results into the clock and the stats (the video thread).
+void CompleteMatch()
+{
+  State& s = s_state;
+  if (!s.match_pending || s.matcher.IsBusy())
+    return;
+  s.match_pending = false;
+  const Frame& frame = *s.sealed_frame;
+  Stats& st = s.stats;
+  if (!frame.continuous)
+    ++st.camera_cuts;
+  st.match_us += static_cast<double>(s.match_duration_us);
+  s.clock.OnSeal(s.match_seal_us, frame.continuous);
+  st.matched += frame.matched;
+  st.blended += frame.blended;
+  st.wrap_cuts += frame.wrap_cuts;
+  st.cameras += frame.cameras.size();
+  st.vertex_blended += frame.vertex_blended;
+  st.mapped += frame.mapped;
+  st.camera_groups += frame.camera_groups;
+}
+
+void WaitForMatch()
+{
+  State& s = s_state;
+  if (!s.match_pending)
+    return;
+  s.matcher.Wait();
+  CompleteMatch();
+}
+
 void Seal()
 {
   State& s = s_state;
@@ -2689,18 +2838,8 @@ void Seal()
   s.last_seal_us = now;
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
   frame.sequence = ++s.sequence;
-
-  // Blends from the frame sealed just before, when both can be drawn again.
-  if (frame.unsafe == UnsafeReason::None && s.sealed_valid &&
-      s.sealed_frame->sequence + 1 == frame.sequence)
-  {
-    const u64 match_start = Common::Timer::NowUs();
-    frame.continuous = MatchWithPrevious(frame, *s.sealed_frame);
-    if (!frame.continuous)
-      ++s.stats.camera_cuts;
-    s.stats.match_us += static_cast<double>(Common::Timer::NowUs() - match_start);
-  }
-  s.clock.OnSeal(now, frame.continuous);
+  // The frame sealed before: its match done (long ago, normally) before it is read again.
+  WaitForMatch();
 
   Stats& st = s.stats;
   ++st.sealed;
@@ -2708,27 +2847,47 @@ void Seal()
   st.clears = frame.clears.size();
   st.interpolable +=
       std::ranges::count_if(frame.draws, [](const RetainedDraw& d) { return d.interpolable; });
-  st.matched += frame.matched;
-  st.blended += frame.blended;
-  st.wrap_cuts += frame.wrap_cuts;
-  st.cameras += frame.cameras.size();
-  st.vertex_blended += frame.vertex_blended;
   st.pieces += frame.pieces;
-  st.mapped += frame.mapped;
-  st.camera_groups += frame.camera_groups;
   if (frame.unsafe != UnsafeReason::None)
   {
     ++st.unsafe;
     ++st.unsafe_reasons[static_cast<size_t>(frame.unsafe)];
   }
 
-  // The frame becomes the one replays draw; the one before is released.
+  // Blends from the frame sealed just before, when both can be drawn again.
+  const bool match = frame.unsafe == UnsafeReason::None && s.sealed_valid &&
+                     s.sealed_frame->sequence + 1 == frame.sequence;
+  // The frame becomes the one replays draw; the one before is released (its GPU data: the match
+  // reads the CPU copies).
   if (frame.unsafe == UnsafeReason::None)
     g_vertex_manager->SealRetainedFrame();
   else
     g_vertex_manager->ClearRetainedFrames();
-  std::swap(s.recording_frame, s.sealed_frame);
-  s.sealed_valid = s.sealed_frame->unsafe == UnsafeReason::None;
+  Frame* const previous = s.sealed_frame;
+  s.sealed_frame = s.recording_frame;
+  s.recording_frame = s.previous_frame;
+  s.previous_frame = previous;
+  s.sealed_valid = frame.unsafe == UnsafeReason::None;
+  if (match)
+  {
+    // On the worker; the replays wait for it (ServiceReplayRequest). The world scale is read
+    // here: the video thread owns it.
+    const float upm =
+        g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter;
+    s.match_pending = true;
+    s.match_seal_us = now;
+    Frame* const sealed = &frame;
+    s.matcher.Run([sealed, previous, upm] {
+      const u64 start = Common::Timer::NowUs();
+      sealed->continuous = MatchWithPrevious(*sealed, *previous, upm);
+      s_state.match_duration_us = Common::Timer::NowUs() - start;
+    });
+  }
+  else
+  {
+    frame.continuous = false;
+    s.clock.OnSeal(now, false);
+  }
   BeginRecording();
   UpdateAvailability();
   if (s.self_test && s.sealed_valid && now - s.last_self_test_dump_us >= LOG_INTERVAL_US)
@@ -2786,6 +2945,11 @@ bool IsActive()
 void ServiceReplayRequest()
 {
   State& self = s_state;
+  // The sealed frame's match still running: the request stays in the mailbox for the next poll
+  // (between FIFO chunks), and takes the views of the headset frames that come meanwhile.
+  CompleteMatch();
+  if (self.match_pending)
+    return;
   if (self.self_test_pending) [[unlikely]]
   {
     self.self_test_pending = false;
@@ -2845,8 +3009,7 @@ bool ReplacesNativePublish()
 {
   const State& s = s_state;
   return s.active && !s.self_test && s.sealed_valid && s.emulation_running &&
-         Common::Timer::NowUs() >= s.backoff_until_us && g_openxr &&
-         g_openxr->IsReplayAvailable();
+         Common::Timer::NowUs() >= s.backoff_until_us && g_openxr && g_openxr->IsReplayAvailable();
 }
 
 void Shutdown()
@@ -2854,6 +3017,7 @@ void Shutdown()
   State& s = s_state;
   s.recording = false;
   ResetFrames();
+  s.matcher.Stop();
   s.targets.Reset();
   s.active = false;
   s.inactive_reason = nullptr;
@@ -2866,6 +3030,7 @@ void Shutdown()
   s.replay_gpu_work = {};
   s.backoff_until_us = 0;
   s.backoff_us = 0;
+  s.speed_without_replays = -1.0;
   s.overload_window_start_us = 0;
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;

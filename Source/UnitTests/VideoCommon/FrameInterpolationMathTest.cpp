@@ -401,6 +401,43 @@ TEST(FrameInterpolationMatch, LargeLookAlikeGroupsPairByPlace)
   EXPECT_EQ(MatchFrames(previous, current, {}), expected);
 }
 
+// Hundreds of draws at one place (one-matrix meshes past the copy budget, all at their identity
+// matrix's origin, Wind Waker): the alike ones pair in order, and two objects at the origin that
+// are unlike them find each other wherever they are drawn.
+TEST(FrameInterpolationMatch, CrowdedCellsPairInOrder)
+{
+  const auto alike = [] {
+    MatchEntry e;
+    e.combined = 9;
+    e.transform = Make(0, 1, {0, 0, 0});
+    return e;
+  };
+  const auto unlike = [](float rot) {
+    MatchEntry e;
+    e.combined = 9;
+    e.transform = Make(rot, 1, {0, 0, 0});
+    return e;
+  };
+  constexpr int COUNT = 300;
+  std::vector<MatchEntry> previous, current;
+  std::vector<s32> expected;
+  previous.push_back(unlike(30.0f));
+  for (int i = 0; i < COUNT; ++i)
+    previous.push_back(alike());
+  previous.push_back(unlike(60.0f));
+  for (int i = 0; i < COUNT; ++i)
+  {
+    current.push_back(alike());
+    expected.push_back(i + 1);
+  }
+  current.push_back(unlike(60.0f));
+  expected.push_back(COUNT + 1);
+  current.push_back(unlike(30.0f));
+  expected.push_back(0);
+  ASSERT_GT(previous.size() * current.size(), 16384u);
+  EXPECT_EQ(MatchFrames(previous, current, {}), expected);
+}
+
 TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5})),

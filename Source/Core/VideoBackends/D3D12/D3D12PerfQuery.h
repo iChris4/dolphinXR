@@ -45,7 +45,11 @@ private:
   // when testing in SMS: 64 was too small, 128 was ok
   // TODO: This should be size_t, but the base class uses u32s
   using PerfQueryDataType = u64;
-  static const u32 PERF_QUERY_BUFFER_SIZE = 512;
+  // A game that reads its pixel counters needs a query per draw. The ring full, the video thread
+  // waits for the GPU to finish the oldest ones: 512 held Super Mario Sunshine (430 draws a
+  // frame, 4x) to a frame of the GPU's lag, a sixth of its video thread; with VR frame
+  // interpolation's replays between the game's frames, a third. Several frames' worth.
+  static const u32 PERF_QUERY_BUFFER_SIZE = 4096;
   std::array<ActiveQuery, PERF_QUERY_BUFFER_SIZE> m_query_buffer = {};
   u32 m_unresolved_queries = 0;
   u32 m_query_resolve_pos = 0;

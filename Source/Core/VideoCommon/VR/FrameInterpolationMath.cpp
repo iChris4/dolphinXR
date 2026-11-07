@@ -704,13 +704,64 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
 
   constexpr s32 MAX_RING = 4;
   constexpr u32 ENOUGH = 4;
+  // A cell holds about one draw by construction. Many more are draws at one place: one-matrix
+  // meshes past the copy budget all sit at their identity matrix's origin (Wind Waker: hundreds,
+  // whose every pair compared and sorted took 25 ms a frame).
+  constexpr size_t CROWDED_CELL = 32;
+  // A draw's candidates: its nearest few (the pairing takes the closest first; the rest of a
+  // draw's list is reached only when draws nearer to those have taken them all).
+  constexpr size_t MAX_CANDIDATES = 8;
+  // Where a crowded cell's pairing in order stands (its key -> the next of its previous draws).
+  std::unordered_map<u64, size_t> crowded_next;
+  std::vector<Edge> candidates;
+  const auto keep_nearest = [&candidates, edges] {
+    if (candidates.size() > MAX_CANDIDATES)
+    {
+      std::ranges::nth_element(candidates, candidates.begin() + MAX_CANDIDATES, {},
+                               &Edge::distance);
+      candidates.resize(MAX_CANDIDATES);
+    }
+    edges->insert(edges->end(), candidates.begin(), candidates.end());
+  };
   for (const u32 c : group_current)
   {
     const std::optional<std::array<float, 3>> position = EntryPosition(current[c], false);
     if (!position)
       continue;
     const std::array<s32, 3> center = cell_of(*position);
-    u32 found = 0;
+    const u64 center_key = key_of(center);
+    candidates.clear();
+    if (const auto own = cells.find(center_key);
+        own != cells.end() && own->second.size() > CROWDED_CELL)
+    {
+      // Draws at one place: the alike ones (the same transform), told apart by nothing but
+      // their order, pair in it, as the game draws them. One unlike them (an object at the
+      // origin) compares with them all.
+      size_t& next = crowded_next[center_key];
+      constexpr size_t LOOKAHEAD = 4;
+      bool paired = false;
+      for (size_t j = next; j < own->second.size() && j < next + LOOKAHEAD && !paired; ++j)
+      {
+        const u32 p = own->second[j];
+        if (EntryDistance(previous[p], current[c], gate) == 0.0)
+        {
+          edges->push_back({0.0, p, c});
+          next = j + 1;
+          paired = true;
+        }
+      }
+      if (!paired)
+      {
+        for (const u32 p : own->second)
+        {
+          const double d = EntryDistance(previous[p], current[c], gate);
+          if (std::isfinite(d))
+            candidates.push_back({d, p, c});
+        }
+        keep_nearest();
+      }
+      continue;
+    }
     for (s32 ring = 0; ring <= MAX_RING; ++ring)
     {
       for (s32 dx = -ring; dx <= ring; ++dx)
@@ -728,18 +779,16 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
             {
               const double d = EntryDistance(previous[p], current[c], gate);
               if (std::isfinite(d))
-              {
-                edges->push_back({d, p, c});
-                ++found;
-              }
+                candidates.push_back({d, p, c});
             }
           }
         }
       }
       // The ring around its own cell too: the closest may lie just across a border.
-      if (ring >= 1 && found >= ENOUGH)
+      if (ring >= 1 && candidates.size() >= ENOUGH)
         break;
     }
+    keep_nearest();
   }
 }
 }  // namespace
