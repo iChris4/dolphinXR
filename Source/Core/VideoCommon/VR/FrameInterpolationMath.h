@@ -91,6 +91,21 @@ struct CameraMotion
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance);
 
+// Whether the camera's motion between two frames is a cut (the game put the camera elsewhere)
+// rather than its travel, against its motion in the frame before (nullptr: unknown): a turn that
+// changed by more than 20 degrees, or a step that changed by more than twice the step before and a
+// tenth of the scene's distance (scene_distance: the median distance from the camera of the draws
+// the motion was found from). Not in metres: many games have no units per meter set.
+bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance);
+
+// A draw whose vertices the game put near the camera for its current matrix (a distant object's
+// glow scaled down towards the camera, scale: the vertices' distance over the matrix origin's):
+// its matrix at a replay's weight. Its origin's motion from this frame (camera * matrix * current
+// inverse; camera: the camera's motion at that weight, nullptr: none) with the translation scaled
+// down, so the vertices keep their direction from the camera relative to the origin.
+std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current,
+                                     const Affine* camera, float scale);
+
 // The rotation and translation that move the points `from` onto `to` (x, y, z a point, as many in
 // both) with the least squared error (Horn's quaternion method): a mesh the game transforms itself
 // gives its own motion this way. Nothing when the points do not fix a rotation (fewer than three,

@@ -17,8 +17,10 @@
 
 #include <fmt/format.h>
 
+#include "Common/CPUDetect.h"
 #include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
+#include "Common/Intrinsics.h"
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 #include "Core/System.h"
@@ -67,6 +69,10 @@ enum class Blend : u8
   // A mesh the game moved itself (its vertices in view space): each vertex's position and normal
   // blended (Frame::previous_vertices).
   Vertices,
+  // Vertices the game put near the camera for this frame's matrix (RetainedDraw::proxy_scale):
+  // they move as their matrix's origin does on screen, its motion's translation scaled down to
+  // them, with the camera's in it (not in the eye rows).
+  Proxy,
 };
 
 // A GX draw as RenderDrawCall issued it. Its vertices, indices and constant blocks stay in the
@@ -124,6 +130,12 @@ struct RetainedDraw
   // Frame::cameras: the camera motion it moves with (interpolable draws of a viewport whose motion
   // was found), or -1.
   s8 camera = -1;
+  // Its vertices are far closer to the camera than its matrix puts its origin (NearCameraProxy):
+  // their distance over the origin's, else 0.
+  float proxy_scale = 0.0f;
+  // Blend::Proxy: whether position_pair holds its matrix's own motion (else it moved with the
+  // camera alone).
+  bool proxy_moved = false;
   // A mesh the game transforms itself (identity position matrix): a copy of its vertices, where
   // their float3 position and normal are (-1: none), and Frame::previous_vertices for its blend.
   std::vector<u8> cpu_vertices;
@@ -336,6 +348,7 @@ struct Stats
   u64 matched = 0;
   u64 blended = 0;
   u64 wrap_cuts = 0;
+  u64 camera_cuts = 0;
   // Viewports with a camera motion found, of those with draws to find it from.
   u64 cameras = 0;
   u64 camera_groups = 0;
@@ -385,6 +398,15 @@ struct State
   // Families (RetainedDraw::family_id) of meshes the game builds itself whose vertex count changes
   // (particle systems), with the frame where it last changed.
   std::unordered_map<u64, u64> unstable_families;
+  // Each viewport's camera travel (ViewportKey -> CameraTravel), to tell a cut from it.
+  struct CameraTravel
+  {
+    // The last motion that was not a cut, the frame it was last checked in, and the cuts since.
+    Affine motion{};
+    u64 sequence = 0;
+    u32 cuts = 0;
+  };
+  std::unordered_map<u64, CameraTravel> camera_travel;
   u64 last_dump_us = 0;
   u64 last_dump_sequence = 0;
   u32 dump_index = 0;
@@ -552,7 +574,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
-        "same-matrix={:.1f} wrap cuts={} "
+        "same-matrix={:.1f} wrap cuts={} camera cuts={} "
         "cameras={}/{} "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
@@ -565,7 +587,7 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
-        st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
+        st.camera_cuts, st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
         st.replays ? st.encode_us / st.replays / 1000.0 : 0.0, st.encode_us_max / 1000.0,
         retained[0] / 1024, retained[1] / 1024, retained[2] / 1024, st.drops,
         st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0, st.seal_offset_min / 1000.0,
@@ -762,9 +784,22 @@ constexpr u32 NormalRow(u32 row)
 
 // The draw's vertex block at weight (0 = the previous frame's partner, 1 = this frame): its own
 // motion, in the current frame's view space (the camera's is in the eye rows, GetEyeRows).
-void BlendVertexBlock(const Frame& frame, const RetainedDraw& draw, float weight, VSBlock* out)
+void BlendVertexBlock(const Frame& frame, const RetainedDraw& draw, float weight,
+                      const Affine* camera, VSBlock* out)
 {
   *out = frame.vs_blocks[draw.vs_block];
+  if (draw.blend == Blend::Proxy)
+  {
+    const Affine matrix = draw.proxy_moved ?
+                              EvaluateAffinePair(draw.position_pair, draw.transform, weight) :
+                              draw.transform;
+    if (const std::optional<Affine> proxy =
+            ProxyTransform(matrix, draw.transform, camera, draw.proxy_scale))
+    {
+      AffineToRows(*proxy, &out->posnormalmatrix[0]);
+    }
+    return;
+  }
   if (draw.blend == Blend::Rigid)
   {
     AffineToRows(EvaluateAffinePair(draw.position_pair, draw.transform, weight),
@@ -828,8 +863,11 @@ struct UploadCache
 // Whether two draws blend into the same vertex block.
 bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
 {
-  if (a.vs_block != b.vs_block || a.blend != b.blend || a.rows_mask != b.rows_mask)
+  if (a.vs_block != b.vs_block || a.blend != b.blend || a.rows_mask != b.rows_mask ||
+      a.blend == Blend::Proxy)
+  {
     return false;
+  }
   if (a.blend == Blend::Palette)
     return a.previous_vs_block == b.previous_vs_block;
   return a.normal_blend == b.normal_blend &&
@@ -841,7 +879,7 @@ bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
 using CopySubstitutions = std::vector<std::pair<const AbstractTexture*, AbstractTexture*>>;
 
 void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet* rows, float weight,
-                  UploadCache& cache, const CopySubstitutions& substitutions)
+                  const Affine* camera, UploadCache& cache, const CopySubstitutions& substitutions)
 {
   g_gfx->SetPipeline(draw.pipeline);
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
@@ -921,7 +959,7 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     else
     {
       VSBlock block;
-      BlendVertexBlock(frame, draw, weight, &block);
+      BlendVertexBlock(frame, draw, weight, camera, &block);
       const u64 address = g_vertex_manager->UploadRetainedConstants(1, &block, sizeof(block));
       vertex_block_bound = address != 0;
       cache.vs_draw = &draw;
@@ -1170,11 +1208,14 @@ bool EncodeReplay(const Frame& frame, const OpenXRManager::ReplayRequest* reques
       const Affine* camera = draw.camera >= 0 && static_cast<size_t>(draw.camera) < cameras.size() ?
                                  &cameras[draw.camera] :
                                  nullptr;
+      // A proxy has the camera's motion in its vertex block.
+      const bool camera_in_rows = draw.blend != Blend::Proxy;
       DrawRetained(frame, draw,
                    request ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig,
-                                         draw.camera, camera) :
+                                         camera_in_rows ? draw.camera : -1,
+                                         camera_in_rows ? camera : nullptr) :
                              nullptr,
-                   weight, upload_cache, substitutions);
+                   weight, camera, upload_cache, substitutions);
       break;
     }
     }
@@ -1327,15 +1368,16 @@ std::vector<float> CopiedPositions(const RetainedDraw& d)
 // vertices is then the camera's when it stands still), and not a skybox.
 bool ShowsCamera(const RetainedDraw& d)
 {
-  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) && d.proxy_scale == 0 &&
          (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
 }
 
 // rotations: the motions without their translation, for skyboxes (IsSkybox): they move with the
 // camera, and the eye rows' translation that would take the camera's away is not applied to them.
+// cut: set when a viewport's camera cut (IsCameraCut).
 std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous, float upm,
                                             std::vector<Affine>* motions,
-                                            std::vector<Affine>* rotations)
+                                            std::vector<Affine>* rotations, bool* cut)
 {
   std::vector<u64> keys;
   const auto group = [&keys](u64 key) {
@@ -1373,6 +1415,13 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
   const Census previous_ids = census(previous);
   const Census current_ids = census(frame);
   std::vector<std::vector<std::pair<Affine, Affine>>> pairs;
+  // The distance of each pair's draw from the camera (its matrix, or its vertices' centre).
+  std::vector<std::vector<float>> distances;
+  // The partners first. A mesh's vertex fit is slow (Sonic Adventure 2 has 140 such partners a
+  // frame): at most MAX_FITS, spread over the frame (the estimate needs 8 that agree, and 30%).
+  constexpr u32 MAX_FITS = 48;
+  std::vector<std::pair<const RetainedDraw*, const RetainedDraw*>> partners;
+  u32 fit_candidates = 0;
   for (const RetainedDraw& d : frame.draws)
   {
     if (!ShowsCamera(d))
@@ -1391,10 +1440,8 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     }
     if (!p)
       continue;
-    const u64 key = ViewportKey(d);
-    if (ViewportKey(*p) != key)
+    if (ViewportKey(*p) != ViewportKey(d))
       continue;
-    std::pair<Affine, Affine> pair;
     if (!d.cpu_vertices.empty())
     {
       // The motion of its vertices, when they moved rigidly.
@@ -1403,6 +1450,21 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
       {
         continue;
       }
+      ++fit_candidates;
+    }
+    partners.emplace_back(&d, p);
+  }
+  const u32 fit_stride = std::max<u32>(1, (fit_candidates + MAX_FITS - 1) / MAX_FITS);
+  u32 fit_index = 0;
+  for (const auto& [current_draw, p] : partners)
+  {
+    const RetainedDraw& d = *current_draw;
+    const u64 key = ViewportKey(d);
+    std::pair<Affine, Affine> pair;
+    if (!d.cpu_vertices.empty())
+    {
+      if (fit_index++ % fit_stride != 0)
+        continue;
       const float* t = &d.match_transform[0];
       const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
       const std::optional<Affine> fit = FitRigidMotion(CopiedPositions(*p), CopiedPositions(d),
@@ -1421,8 +1483,13 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     }
     const size_t g = group(key);
     if (pairs.size() <= g)
+    {
       pairs.resize(g + 1);
+      distances.resize(g + 1);
+    }
     pairs[g].push_back(pair);
+    const float* t = &d.match_transform[0];
+    distances[g].push_back(std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]));
   }
 
   // Each viewport's motion, and its blend for the replays.
@@ -1436,7 +1503,41 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
         EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f));
     CameraBlend blend;
     if (!estimate || !blend.Prepare(estimate->motion))
+    {
+      s_state.camera_travel.erase(keys[g]);
       continue;
+    }
+    std::vector<float>& d = distances[g];
+    std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+    const float scene_distance = d[d.size() / 2];
+    State::CameraTravel& travel = s_state.camera_travel[keys[g]];
+    const bool known = travel.sequence != 0 && travel.sequence + 1 == frame.sequence;
+    const bool camera_cut =
+        IsCameraCut(estimate->motion, known ? &travel.motion : nullptr, scene_distance);
+    travel.sequence = frame.sequence;
+    // A jump from an unknown motion (a load) is not the travel either.
+    if (camera_cut && !known)
+    {
+      s_state.camera_travel.erase(keys[g]);
+      *cut = true;
+      continue;
+    }
+    // The frames after a cut are compared with the travel before it (a cut can take two frames
+    // and the frame after it does not continue it), unless the cuts go on: then the camera's
+    // travel changed.
+    if (camera_cut && known && travel.cuts < 2)
+    {
+      ++travel.cuts;
+      *cut = true;
+      continue;
+    }
+    travel.motion = estimate->motion;
+    travel.cuts = 0;
+    if (camera_cut)
+    {
+      *cut = true;
+      continue;
+    }
     (*motions)[g] = estimate->motion;
     Affine& rotation = (*rotations)[g];
     rotation = estimate->motion;
@@ -1544,28 +1645,52 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   }
   constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   const Affine& m = motion ? *motion : IDENTITY;
+  const u32 stride = draw.vertex_stride;
+  // Whether a vertex moved: float noise of the camera's motion grows with the distance (0.025 at
+  // 1000 units). Most meshes stay where the camera puts them.
+  bool moved = false;
+  for (u32 v = 0; v < draw.vertex_count && !moved; ++v)
+  {
+    float p[3], c[3];
+    std::memcpy(p, partner.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(p));
+    std::memcpy(c, draw.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(c));
+    float step2 = 0.0f, distance2 = 0.0f;
+    for (int r = 0; r < 3; ++r)
+    {
+      const float q = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+      step2 += (q - c[r]) * (q - c[r]);
+      distance2 += c[r] * c[r];
+    }
+    // NaN: moved (refused below).
+    moved = !(step2 <= 1.0e-8f * std::max(1.0f, distance2));
+  }
+  if (!moved)
+    return true;
   const Affine n = NormalTransform(m);
   PreviousVertices previous;
   previous.positions.resize(static_cast<size_t>(draw.vertex_count) * 3);
   if (draw.normal_offset >= 0)
     previous.normals.resize(previous.positions.size());
-  const u32 stride = draw.vertex_stride;
-  bool moved = false;
-  float size = 1.0f;
+  // The vertices' mean step, and the mesh's mean radius around its centre.
+  double step_sum = 0.0, radius_sum = 0.0;
+  const float* centre = &draw.match_transform[0];
   for (u32 v = 0; v < draw.vertex_count; ++v)
   {
     float p[3], c[3];
     std::memcpy(p, partner.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(p));
     std::memcpy(c, draw.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(c));
+    float step2 = 0.0f, radius2 = 0.0f;
     for (int r = 0; r < 3; ++r)
     {
       const float q = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
       if (!std::isfinite(q) || !std::isfinite(c[r]))
         return false;
       previous.positions[v * 3 + r] = q;
-      moved |= std::abs(q - c[r]) > 1.0e-4f * std::max(1.0f, std::abs(c[r]));
-      size = std::max(size, std::abs(c[r]));
+      step2 += (q - c[r]) * (q - c[r]);
+      radius2 += (c[r] - centre[r * 4 + 3]) * (c[r] - centre[r * 4 + 3]);
     }
+    step_sum += std::sqrt(step2);
+    radius_sum += std::sqrt(radius2);
     if (draw.normal_offset >= 0)
     {
       float a[3];
@@ -1574,8 +1699,28 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
         previous.normals[v * 3 + r] = n[r * 4] * a[0] + n[r * 4 + 1] * a[1] + n[r * 4 + 2] * a[2];
     }
   }
-  if (!moved)
-    return true;
+  // Vertices that went further than the mesh is wide around its centre (the centre's own step
+  // aside) are another mesh's: a wrong pair, not a deformation. Drawn as in the frame.
+  float centre_step2 = 0.0f;
+  {
+    float previous_centre[3] = {};
+    for (u32 v = 0; v < draw.vertex_count; ++v)
+    {
+      for (int r = 0; r < 3; ++r)
+        previous_centre[r] += previous.positions[v * 3 + r];
+    }
+    for (int r = 0; r < 3; ++r)
+    {
+      const float d =
+          previous_centre[r] / static_cast<float>(draw.vertex_count) - centre[r * 4 + 3];
+      centre_step2 += d * d;
+    }
+  }
+  if (!(step_sum <=
+        (std::sqrt(centre_step2) + radius_sum / draw.vertex_count) * draw.vertex_count + 1.0e-3))
+  {
+    return false;
+  }
   draw.blend = Blend::Vertices;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
   frame.previous_vertices.push_back(std::move(previous));
@@ -1703,7 +1848,8 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
   return true;
 }
 
-void MatchWithPrevious(Frame& frame, Frame& previous)
+// Returns false when the frame does not continue the previous one (a camera cut).
+bool MatchWithPrevious(Frame& frame, Frame& previous)
 {
   const float upm =
       g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter;
@@ -1712,8 +1858,17 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
 
   // The camera's motion, and the previous frame seen from the current camera.
   std::vector<Affine> motions, rotations;
+  bool cut = false;
   const std::vector<const Affine*> previous_motion =
-      FindCameraMotion(frame, previous, upm, &motions, &rotations);
+      FindCameraMotion(frame, previous, upm, &motions, &rotations, &cut);
+  if (cut)
+  {
+    // Shown as it is: blending across a cut draws the scene between two shots.
+    frame.cameras.clear();
+    for (RetainedDraw& d : frame.draws)
+      d.camera = -1;
+    return false;
+  }
   std::vector<Affine> previous_transforms, previous_predictions;
   RebasePrevious(previous, previous_motion, &previous_transforms, &previous_predictions);
   // What the pairing compares (a view-space mesh: the centre of its vertices).
@@ -1969,6 +2124,15 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
     draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
     remapped_blocks.push_back(synthesized);
   }
+  // Near-camera proxies: their matrix's motion (its own pair, or none: the camera's) scaled down.
+  for (RetainedDraw& draw : frame.draws)
+  {
+    if (draw.proxy_scale <= 0.0f || draw.rows_mask != 0)
+      continue;
+    draw.proxy_moved = draw.blend == Blend::Rigid;
+    draw.normal_blend = false;
+    draw.blend = draw.camera >= 0 || draw.proxy_moved ? Blend::Proxy : Blend::None;
+  }
   frame.matched = matched;
   frame.blended = blended;
   frame.previous_rig = previous.rig;
@@ -1979,6 +2143,7 @@ void MatchWithPrevious(Frame& frame, Frame& previous)
   // Debug dumps: the game's picture of the previous frame.
   if (previous.xfb)
     frame.previous_xfb_entry = previous.xfb->entry;
+  return true;
 }
 
 // GPU overload (State::backoff_until_us), once per second at a seal.
@@ -2061,8 +2226,9 @@ bool IsRecording()
 
 namespace
 {
-// The vertices a frame may copy for vertex blends (read back from GPU upload memory, slow).
-constexpr u32 MAX_COPIED_VERTICES = 16384;
+// The vertices a frame may copy for vertex blends (read back from GPU upload memory: about 18 ns
+// a vertex with streaming loads; Sonic Adventure 2's scenes copy 25000).
+constexpr u32 MAX_COPIED_VERTICES = 65536;
 
 bool IsIdentity(const Affine& m)
 {
@@ -2075,6 +2241,46 @@ bool IsIdentity(const Affine& m)
   return true;
 }
 
+#if defined(_M_X86_64)
+FUNCTION_TARGET_SSR41
+void StreamingCopy(u8* destination, const u8* source, size_t size)
+{
+  // Plain loads up to the source's 16-byte alignment and after the last whole block.
+  const size_t head =
+      std::min(size, static_cast<size_t>((16 - (reinterpret_cast<uintptr_t>(source) & 15)) & 15));
+  std::memcpy(destination, source, head);
+  destination += head;
+  source += head;
+  size -= head;
+  // The writes of the vertex loader leave the write-combining buffers first.
+  _mm_sfence();
+  const size_t blocks = size / 16;
+  for (size_t i = 0; i < blocks; ++i)
+  {
+    const __m128i v =
+        _mm_stream_load_si128(reinterpret_cast<__m128i*>(const_cast<u8*>(source) + i * 16));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(destination + i * 16), v);
+  }
+  std::memcpy(destination + blocks * 16, source + blocks * 16, size - blocks * 16);
+}
+#endif
+
+// Appends bytes of the backend's mapped upload memory. It is write-combined: plain loads are
+// uncached (about 110 ns a vertex in Sonic Adventure 2), streaming loads read it a line at a time.
+void AppendUploadMemory(std::vector<u8>& out, const u8* source, size_t size)
+{
+  const size_t start = out.size();
+  out.resize(start + size);
+#if defined(_M_X86_64)
+  if (cpu_info.bSSE4_1)
+  {
+    StreamingCopy(out.data() + start, source, size);
+    return;
+  }
+#endif
+  std::memcpy(out.data() + start, source, size);
+}
+
 s32 Float3Offset(const AttributeFormat& format)
 {
   return format.enable && format.type == ComponentFormat::Float && format.components == 3 ?
@@ -2082,7 +2288,53 @@ s32 Float3Offset(const AttributeFormat& format)
              -1;
 }
 
-// The pairing compares a view-space mesh's centre (RetainedDraw::match_transform).
+// A draw whose vertices the game placed for this frame's matrix only: they lie far closer to the
+// camera than the matrix puts its origin (Rogue Leader's engine glows: quads 23 units from the
+// camera on a ship 560 away, so they scale down with the distance and its depth test still meets
+// the nozzle). A blended matrix moves such vertices by its change times their distance from the
+// origin: a few hundredths of a unit put the glows behind the nozzle in every replay.
+float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input)
+{
+  // Small (quads, sprites): the test reads the stream buffer, write-combined memory.
+  if (draw.rows_mask != 0 || !input.vertices || !input.vertex_declaration ||
+      input.vertex_count == 0 || input.vertex_count > 256)
+  {
+    return 0.0f;
+  }
+  const PortableVertexDeclaration& decl = *input.vertex_declaration;
+  const s32 position = Float3Offset(decl.position);
+  if (position < 0 || decl.posmtx.enable || static_cast<u32>(position) + 12 > input.vertex_stride)
+  {
+    return 0.0f;
+  }
+  const Affine& m = draw.transform;
+  const float origin2 = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
+  if (!(origin2 > 0.0f))
+    return 0.0f;
+  float distance_sum = 0.0f;
+  for (const u32 v : {0u, input.vertex_count / 2, input.vertex_count - 1})
+  {
+    float p[3];
+    std::memcpy(p, input.vertices + static_cast<size_t>(v) * input.vertex_stride + position,
+                sizeof(p));
+    float view2 = 0.0f;
+    for (int r = 0; r < 3; ++r)
+    {
+      const float q = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+      view2 += q * q;
+    }
+    // Ten times closer (NaN: not).
+    if (!(view2 * 100.0f < origin2))
+      return 0.0f;
+    distance_sum += std::sqrt(view2);
+  }
+  return distance_sum / 3.0f / std::sqrt(origin2);
+}
+
+// The pairing compares a view-space mesh's centre (RetainedDraw::match_transform's translation)
+// and shape: the columns of its 3x3 part are three of its vertices' offsets from the centre (they
+// turn with the camera as the matrix does). Two meshes of the same material and size can share a
+// centre (Sonic Adventure 2's bridge cables, left and right): the centre alone paired them crossed.
 void UpdateVertexCentre(RetainedDraw& draw)
 {
   float centre[3] = {};
@@ -2098,6 +2350,17 @@ void UpdateVertexCentre(RetainedDraw& draw)
   }
   for (int c = 0; c < 3; ++c)
     draw.match_transform[c * 4 + 3] = centre[c] / static_cast<float>(draw.vertex_count);
+  for (u32 k = 0; k < 3; ++k)
+  {
+    float p[3];
+    std::memcpy(p,
+                draw.cpu_vertices.data() +
+                    static_cast<size_t>(draw.vertex_count * k / 3) * draw.vertex_stride +
+                    draw.position_offset,
+                sizeof(p));
+    for (int r = 0; r < 3; ++r)
+      draw.match_transform[r * 4 + k] = p[r] - draw.match_transform[r * 4 + 3];
+  }
 }
 
 // A mesh the game transforms itself (identity position matrix, no per-vertex matrix): its
@@ -2117,9 +2380,9 @@ void CopyViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInp
     return;
   }
   const s32 normal = Float3Offset(decl.normals[0]);
-  draw.cpu_vertices.assign(input.vertices,
-                           input.vertices +
-                               static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  draw.cpu_vertices.clear();
+  AppendUploadMemory(draw.cpu_vertices, input.vertices,
+                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
   draw.vertex_count = input.vertex_count;
   draw.position_offset = position;
   draw.normal_offset =
@@ -2144,9 +2407,8 @@ void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordI
     draw.match_transform = draw.transform;
     return;
   }
-  draw.cpu_vertices.insert(draw.cpu_vertices.end(), input.vertices,
-                           input.vertices +
-                               static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  AppendUploadMemory(draw.cpu_vertices, input.vertices,
+                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
   draw.vertex_count += input.vertex_count;
   frame.copied_vertices += input.vertex_count;
   UpdateVertexCentre(draw);
@@ -2275,6 +2537,8 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   }
   draw.match_transform = draw.transform;
   CopyViewSpaceVertices(frame, draw, input);
+  if (draw.interpolable)
+    draw.proxy_scale = NearCameraProxy(draw, input);
   draw.viewport = g_gfx->GetStoredViewportAndScissor();
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
   {
@@ -2431,8 +2695,9 @@ void Seal()
       s.sealed_frame->sequence + 1 == frame.sequence)
   {
     const u64 match_start = Common::Timer::NowUs();
-    MatchWithPrevious(frame, *s.sealed_frame);
-    frame.continuous = true;
+    frame.continuous = MatchWithPrevious(frame, *s.sealed_frame);
+    if (!frame.continuous)
+      ++s.stats.camera_cuts;
     s.stats.match_us += static_cast<double>(Common::Timer::NowUs() - match_start);
   }
   s.clock.OnSeal(now, frame.continuous);

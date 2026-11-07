@@ -320,6 +320,87 @@ TEST(FrameInterpolationMatch, LookAlikesKeepTheirOrderWhenItIsCloser)
   EXPECT_EQ(by_distance[1], 0);
 }
 
+TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
+{
+  const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});
+  // Steady travel and a gentle change of it (Wind Waker running: 14 units a frame).
+  EXPECT_FALSE(IsCameraCut(travel, &travel, 500.0f));
+  EXPECT_FALSE(IsCameraCut(Make(2.0f, 1, {-5.0f, -7.6f, 14.2f}), &travel, 500.0f));
+  // Sonic Adventure 2's intro: 1.5 units a frame, then 488 to the tower.
+  const Affine slow = Make(0, 1, {-1.1f, 0.4f, -0.95f});
+  EXPECT_TRUE(IsCameraCut(Make(0, 1, {-13.8f, -24.9f, 488.2f}), &slow, 2500.0f));
+  // A turn of 21 degrees in one frame.
+  EXPECT_TRUE(IsCameraCut(Make(21.0f, 1, {0, 0, 0}), &slow, 2500.0f));
+  // Unknown travel: a step under a tenth of the scene's distance is travel (F-Zero after a frame
+  // without a camera estimate), a larger one a cut.
+  EXPECT_FALSE(IsCameraCut(Make(0, 1, {0, 0, 4.6f}), nullptr, 100.0f));
+  EXPECT_TRUE(IsCameraCut(Make(0, 1, {0, 0, 40.0f}), nullptr, 100.0f));
+  EXPECT_TRUE(IsCameraCut(Make(0, 1, {std::nanf(""), 0, 0}), &slow, 100.0f));
+}
+
+TEST(FrameInterpolationCamera, ProxiesKeepTheirDirection)
+{
+  const auto apply = [](const Affine& m, std::array<float, 3> p) {
+    std::array<float, 3> q;
+    for (int r = 0; r < 3; ++r)
+      q[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+    return q;
+  };
+  // A glow 23 units from the camera standing for an engine 560 away.
+  const Affine current = Make(0, 1, {23.2f, -103.0f, -560.0f});
+  const float scale = 23.0f / 560.0f;
+  const std::array<float, 3> engine = {0, 0, 0};
+  const std::array<float, 3> glow_vertex = {-23.2f * (1 - scale), 103.0f * (1 - scale),
+                                            560.0f * (1 - scale)};
+  // The engine 2 units to the right at the weight: the glow's direction follows the engine's.
+  const Affine moved = Make(0, 1, {25.2f, -103.0f, -560.0f});
+  const std::optional<Affine> proxy = ProxyTransform(moved, current, nullptr, scale);
+  ASSERT_TRUE(proxy.has_value());
+  const std::array<float, 3> e = apply(moved, engine);
+  const std::array<float, 3> g = apply(*proxy, glow_vertex);
+  EXPECT_NEAR(g[0] / g[2], e[0] / e[2], 1e-5f);
+  EXPECT_NEAR(g[1] / g[2], e[1] / e[2], 1e-5f);
+  // As far from the camera as the engine, scaled.
+  EXPECT_NEAR(std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]),
+              scale * std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]), 1e-3f);
+  // Unmoved, no camera motion: the frame's matrix.
+  const std::optional<Affine> same = ProxyTransform(current, current, nullptr, scale);
+  ASSERT_TRUE(same.has_value());
+  for (size_t i = 0; i < 12; ++i)
+    EXPECT_NEAR((*same)[i], current[i], 1e-4f);
+}
+
+// A field of grass clumps alike, too many to compare pair by pair (Wind Waker): drawn in another
+// order as clumps leave and enter the view, each still pairs with itself.
+TEST(FrameInterpolationMatch, LargeLookAlikeGroupsPairByPlace)
+{
+  const auto clump = [](int x, int z) {
+    MatchEntry e;
+    e.combined = 9;
+    e.transform = Make(0, 1, {x * 12.0f, -100.0f, -200.0f - z * 12.0f});
+    return e;
+  };
+  std::vector<MatchEntry> previous;
+  for (int z = 0; z < 20; ++z)
+  {
+    for (int x = 0; x < 15; ++x)
+      previous.push_back(clump(x, z));
+  }
+  // The nearest row left the view, a new row came in, and the game sorts them back to front.
+  std::vector<MatchEntry> current;
+  std::vector<s32> expected;
+  for (int z = 20; z >= 1; --z)
+  {
+    for (int x = 0; x < 15; ++x)
+    {
+      current.push_back(clump(x, z));
+      expected.push_back(z < 20 ? z * 15 + x : -1);
+    }
+  }
+  ASSERT_GT(previous.size() * current.size(), 16384u);
+  EXPECT_EQ(MatchFrames(previous, current, {}), expected);
+}
+
 TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5})),

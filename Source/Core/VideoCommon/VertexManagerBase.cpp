@@ -3140,9 +3140,13 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
       const InterpolationSource& source = m_interpolation_flushed_source;
       const InterpolationLastDraw& last = m_interpolation_flushed_last;
       const u32 num_indices = m_index_generator.GetIndexLen();
-      u64 state_id =
-          XXH3_64bits_withSeed(&m_current_pipeline_config, sizeof(m_current_pipeline_config),
-                               static_cast<u64>(primitive_type));
+      // Which lights reach a draw is not part of it: a light that comes and goes (Rogue Leader's
+      // laser bolts light the ships they pass) would leave the draws it lights without a pair.
+      VideoCommon::GXPipelineUid identity_config = m_current_pipeline_config;
+      identity_config.vs_uid.GetUidData()->lighting.light_mask = 0;
+      identity_config.ps_uid.GetUidData()->lighting.light_mask = 0;
+      u64 state_id = XXH3_64bits_withSeed(&identity_config, sizeof(identity_config),
+                                          static_cast<u64>(primitive_type));
       state_id = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), state_id);
       u64 texture_id = 0x51ED270B27u;
       for (u32 stage = 0; stage < 8; ++stage)

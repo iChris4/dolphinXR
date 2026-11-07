@@ -7,7 +7,10 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace VR::FrameInterpolation
@@ -15,7 +18,7 @@ namespace VR::FrameInterpolation
 namespace
 {
 constexpr float MIN_SCALE = 1.0e-5f;
-// Groups with more look-alike pairs than this are not compared pair by pair.
+// Groups with more look-alike pairs than this are compared through a grid (NearbyEdges).
 constexpr size_t MAX_GROUP_EDGES = 16384;
 
 bool IsFinite(const Affine& m)
@@ -383,6 +386,52 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
   return best;
 }
 
+// Whether the camera's motion is a cut (the game put the camera elsewhere) rather than its
+// travel, against its motion in the frame before (none: unknown): a turn that changed by more than
+// 20 degrees, or a step that changed by more than twice the step before and a tenth of the
+// scene's distance (scene_distance: the median distance of the draws the motion was found from).
+// Not in metres: many games have no units per meter set.
+bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
+{
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  const Affine& before = last ? *last : IDENTITY;
+  constexpr float MAX_DEGREES = 20.0f;
+  float step2 = 0.0f, last_step2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    const float d = motion[r * 4 + 3] - before[r * 4 + 3];
+    step2 += d * d;
+    last_step2 += before[r * 4 + 3] * before[r * 4 + 3];
+  }
+  const float limit = std::max(2.0f * std::sqrt(last_step2), 0.1f * scene_distance);
+  // The rotation between them: trace(A * B^T) = 1 + 2 cos(angle).
+  float trace = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+      trace += motion[r * 4 + c] * before[r * 4 + c];
+  }
+  const float min_cos = std::cos(MAX_DEGREES * std::numbers::pi_v<float> / 180.0f);
+  // NaN: a cut.
+  return !(step2 <= limit * limit) || !((trace - 1.0f) * 0.5f >= min_cos);
+}
+
+std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current,
+                                     const Affine* camera, float scale)
+{
+  const std::optional<Affine> inverse = InvertAffine(current);
+  if (!inverse)
+    return std::nullopt;
+  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  Affine motion = MultiplyAffine(MultiplyAffine(camera ? *camera : IDENTITY, matrix), *inverse);
+  for (size_t r = 0; r < 3; ++r)
+    motion[r * 4 + 3] *= scale;
+  const Affine result = MultiplyAffine(motion, current);
+  if (!IsFinite(result))
+    return std::nullopt;
+  return result;
+}
+
 std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
                                      float max_rms)
 {
@@ -583,6 +632,116 @@ struct Edge
   u32 previous;
   u32 current;
 };
+
+// Where a draw is, for the grid of a large group: a one-matrix draw's translation (a previous
+// draw's prediction when it has one, as EntryDistance compares), a palette's first matrix's.
+std::optional<std::array<float, 3>> EntryPosition(const MatchEntry& e, bool previous_side)
+{
+  std::array<float, 3> position;
+  if (e.indexed)
+  {
+    if (e.rows_mask == 0 || !e.rows)
+      return std::nullopt;
+    const u32 row = static_cast<u32>(std::countr_zero(e.rows_mask));
+    if (row + 3 > 64)
+      return std::nullopt;
+    position = {e.rows[row][3], e.rows[row + 1][3], e.rows[row + 2][3]};
+  }
+  else
+  {
+    position = Translation(previous_side && e.has_prediction ? e.predicted : e.transform);
+  }
+  if (!std::ranges::all_of(position, [](float v) { return std::isfinite(v); }))
+    return std::nullopt;
+  return position;
+}
+
+// The candidate pairs of a group too large to compare pair by pair (Wind Waker draws ~300 grass
+// clumps alike): each current draw against the previous draws in the grid cells around it, ring
+// by ring until it has a few, the cells about one draw each.
+void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntry> current,
+                 std::span<const u32> group_previous, std::span<const u32> group_current,
+                 const TranslationGate& gate, std::vector<Edge>* edges)
+{
+  std::array<float, 3> low, high;
+  low.fill(std::numeric_limits<float>::infinity());
+  high.fill(-std::numeric_limits<float>::infinity());
+  std::vector<std::pair<u32, std::array<float, 3>>> placed;
+  placed.reserve(group_previous.size());
+  for (const u32 p : group_previous)
+  {
+    const std::optional<std::array<float, 3>> position = EntryPosition(previous[p], true);
+    if (!position)
+      continue;
+    placed.emplace_back(p, *position);
+    for (size_t k = 0; k < 3; ++k)
+    {
+      low[k] = std::min(low[k], (*position)[k]);
+      high[k] = std::max(high[k], (*position)[k]);
+    }
+  }
+  if (placed.empty())
+    return;
+  const float extent = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]});
+  const float cell = std::max(extent / std::cbrt(static_cast<float>(placed.size())), 1.0e-3f);
+  const auto cell_of = [&low, cell](const std::array<float, 3>& position) {
+    std::array<s32, 3> c;
+    for (size_t k = 0; k < 3; ++k)
+    {
+      c[k] =
+          static_cast<s32>(std::clamp(std::floor((position[k] - low[k]) / cell), -1.0e6f, 1.0e6f));
+    }
+    return c;
+  };
+  const auto key_of = [](const std::array<s32, 3>& c) {
+    constexpr s32 BIAS = 1 << 20;
+    return static_cast<u64>(c[0] + BIAS) | static_cast<u64>(c[1] + BIAS) << 21 |
+           static_cast<u64>(c[2] + BIAS) << 42;
+  };
+  std::unordered_map<u64, std::vector<u32>> cells;
+  for (const auto& [p, position] : placed)
+    cells[key_of(cell_of(position))].push_back(p);
+
+  constexpr s32 MAX_RING = 4;
+  constexpr u32 ENOUGH = 4;
+  for (const u32 c : group_current)
+  {
+    const std::optional<std::array<float, 3>> position = EntryPosition(current[c], false);
+    if (!position)
+      continue;
+    const std::array<s32, 3> center = cell_of(*position);
+    u32 found = 0;
+    for (s32 ring = 0; ring <= MAX_RING; ++ring)
+    {
+      for (s32 dx = -ring; dx <= ring; ++dx)
+      {
+        for (s32 dy = -ring; dy <= ring; ++dy)
+        {
+          for (s32 dz = -ring; dz <= ring; ++dz)
+          {
+            if (std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) != ring)
+              continue;
+            const auto it = cells.find(key_of({center[0] + dx, center[1] + dy, center[2] + dz}));
+            if (it == cells.end())
+              continue;
+            for (const u32 p : it->second)
+            {
+              const double d = EntryDistance(previous[p], current[c], gate);
+              if (std::isfinite(d))
+              {
+                edges->push_back({d, p, c});
+                ++found;
+              }
+            }
+          }
+        }
+      }
+      // The ring around its own cell too: the closest may lie just across a border.
+      if (ring >= 1 && found >= ENOUGH)
+        break;
+    }
+  }
+}
 }  // namespace
 
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
@@ -646,18 +805,25 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         continue;
       }
 
-      if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
       {
-        // Look-alike draws (crowds, item boxes, speed lines): the closest transforms pair first.
+        // Look-alike draws (crowds, item boxes, speed lines, grass): the closest transforms pair
+        // first; in a large group, each with those around it.
         edges.clear();
-        for (const u32 c : group.current)
+        if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
         {
-          for (const u32 p : group.previous)
+          for (const u32 c : group.current)
           {
-            const double d = EntryDistance(previous[p], current[c], gate);
-            if (std::isfinite(d))
-              edges.push_back({d, p, c});
+            for (const u32 p : group.previous)
+            {
+              const double d = EntryDistance(previous[p], current[c], gate);
+              if (std::isfinite(d))
+                edges.push_back({d, p, c});
+            }
           }
+        }
+        else
+        {
+          NearbyEdges(previous, current, group.previous, group.current, gate, &edges);
         }
         std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
           return a.distance < b.distance ||
@@ -677,8 +843,10 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         }
         // As many in both frames: the game may draw them in the same order (a character's two
         // shoes, whose closest pairs cross as the feet pass each other). That order, when it
-        // pairs them all closer in total.
-        if (group.previous.size() == group.current.size())
+        // pairs them all closer in total. Not in a large group: draws leaving and entering the
+        // view shift the order (grass).
+        if (group.previous.size() == group.current.size() &&
+            group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
         {
           double ordered_cost = 0.0;
           for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
@@ -699,20 +867,6 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
               match[group.current[i]] = static_cast<s32>(group.previous[i]);
               previous_taken[group.previous[i]] = true;
             }
-          }
-        }
-      }
-      else if (pass == Pass::Stable)
-      {
-        // Too many to compare: in submission order, as long as the steps stay plausible.
-        const size_t n = std::min(group.previous.size(), group.current.size());
-        for (size_t i = 0; i < n; ++i)
-        {
-          const u32 p = group.previous[i], c = group.current[i];
-          if (std::isfinite(EntryDistance(previous[p], current[c], gate)))
-          {
-            match[c] = static_cast<s32>(p);
-            previous_taken[p] = true;
           }
         }
       }
