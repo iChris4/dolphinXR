@@ -2881,6 +2881,10 @@ void Seal()
       const u64 start = Common::Timer::NowUs();
       sealed->continuous = MatchWithPrevious(*sealed, *previous, upm);
       s_state.match_duration_us = Common::Timer::NowUs() - start;
+      // A request that came during the match waits in the mailbox: the GPU loop may be asleep
+      // until the game's next commands (a 30 fps game's video thread idles most of the time;
+      // a quarter of the replays were late).
+      Core::System::GetInstance().GetFifo().WakeGpuThread();
     });
   }
   else
