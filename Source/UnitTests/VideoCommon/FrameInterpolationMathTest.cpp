@@ -259,7 +259,9 @@ TEST(FrameInterpolationMath, CameraMotionFromAMinorityThatDominates)
   EXPECT_EQ(estimate->inliers, 20u);
   ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-3f);
 
-  // Eleven of the parts move together (a vehicle): 20 is not twice 11.
+  // Eleven of the parts move together (a vehicle): 20 is not twice 11. Without distances that
+  // leaves the camera unknown; with them the scenery, 40 to 220 units away against the vehicle's
+  // 8, is the camera's.
   const Affine vehicle = MakeRotY(3.0f, {0.4f, 0, -0.3f});
   for (int i = 0; i < 11; ++i)
   {
@@ -267,6 +269,23 @@ TEST(FrameInterpolationMath, CameraMotionFromAMinorityThatDominates)
     pairs.emplace_back(part, MultiplyAffine(vehicle, part));
   }
   EXPECT_FALSE(EstimateCameraMotion(pairs, 0.05f));
+  std::vector<float> distances;
+  for (const auto& pair : pairs)
+  {
+    const Affine& m = pair.second;
+    distances.push_back(std::sqrt(m[3] * m[3] + m[7] * m[7] + m[11] * m[11]));
+  }
+  CameraEstimateReport report;
+  const std::optional<CameraMotion> with_distances =
+      EstimateCameraMotion(pairs, 0.05f, &report, distances);
+  ASSERT_TRUE(with_distances);
+  EXPECT_EQ(with_distances->inliers, 20u);
+  EXPECT_EQ(report.runner_up, 11u);
+  EXPECT_GT(report.distance, 3.0f * report.runner_up_distance);
+  // The same eleven as far away as the scenery (a moving platform): unknown again.
+  for (int i = 0; i < 11; ++i)
+    distances[pairs.size() - 11 + i] = distances[i];
+  EXPECT_FALSE(EstimateCameraMotion(pairs, 0.05f, &report, distances));
 }
 
 // Between the frames every static object is seen from one camera turning by slerp and moving on a

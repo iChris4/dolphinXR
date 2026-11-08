@@ -359,6 +359,9 @@ private:
   u32 m_interpolation_texture_mask = 0;
   u32 m_interpolation_per_eye_mask = 0;
   std::array<SamplerState, 8> m_interpolation_samplers{};
+  // The draw's VR override handling puts it on a screen or head-locked: 2D content whatever its
+  // projection (frame interpolation on a monitor has no VR routes to tell it by).
+  bool m_interpolation_overlay = false;
   // The source vertices of the batch being built, and of the batch being flushed: a hash of their
   // bytes (mesh), of their matrix indices (topology), and the matrices they use (bit i: the matrix
   // at row i of the XF memory). The continued hashes go on from the draw recorded last, for a

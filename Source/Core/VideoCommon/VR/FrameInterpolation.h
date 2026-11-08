@@ -72,6 +72,9 @@ struct DrawRecordInput
   // Bound texture stages, and those bound to their entry's per-eye texture (PerEyeScreenCopies).
   u32 texture_mask = 0;
   u32 per_eye_texture_mask = 0;
+  // Its VR override handling puts it on a screen or head-locked (2D content, whatever its
+  // projection).
+  bool overlay = false;
   const std::array<SamplerState, 8>* samplers = nullptr;
   DrawIdentity identity;
   // Dolphin cuts a batch without a state change when the FIFO runs dry or an async request (a

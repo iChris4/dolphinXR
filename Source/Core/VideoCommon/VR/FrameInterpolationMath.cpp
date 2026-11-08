@@ -335,10 +335,14 @@ std::optional<Affine> InvertAffine(const Affine& m)
 }
 
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
-                                                 float translation_tolerance)
+                                                 float translation_tolerance,
+                                                 CameraEstimateReport* report,
+                                                 std::span<const float> distances)
 {
   constexpr size_t MIN_INLIERS = 8;
   constexpr size_t MAX_CANDIDATES = 24;
+  if (report)
+    *report = {.pairs = pairs.size()};
   if (pairs.size() < MIN_INLIERS)
     return std::nullopt;
 
@@ -381,14 +385,34 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     if (!best || inliers > best->inliers)
       best = CameraMotion{motion, inliers};
   }
+  if (report && best)
+    report->inliers = best->inliers;
   if (!best || best->inliers < MIN_INLIERS)
     return std::nullopt;
+  // The mean distance of the pairs that agree with a motion (0: unknown).
+  const auto mean_distance = [&](const Affine& motion, std::span<const size_t> among) {
+    if (distances.size() != pairs.size())
+      return 0.0f;
+    double sum = 0.0;
+    u32 n = 0;
+    for (const size_t i : among)
+    {
+      if (agrees(motion, pairs[i]))
+      {
+        sum += distances[i];
+        ++n;
+      }
+    }
+    return n ? static_cast<float>(sum / n) : 0.0f;
+  };
   if (best->inliers * 10 < pairs.size() * 3)
   {
     // Under 30% of the pairs: still the camera when no other motion comes near it. The parts of
     // characters that run with the camera (Sonic Heroes' team: 100 draws, each part turned by its
     // own animation) outnumber the level's pairs, but agree on nothing much among themselves.
     // The runner-up: the most pairs another motion explains among those the best one does not.
+    // When it comes near (the team's 46 parts that moved alike against 61 level pieces), what
+    // tells the level is its distance: the world is far, a character close.
     std::vector<size_t> rest;
     for (size_t i = 0; i < pairs.size(); ++i)
     {
@@ -396,6 +420,7 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
         rest.push_back(i);
     }
     u32 runner_up = 0;
+    Affine runner_up_motion{};
     for (const size_t i : rest)
     {
       const std::optional<Affine> inverse = InvertAffine(pairs[i].first);
@@ -407,9 +432,26 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
       u32 inliers = 0;
       for (const size_t j : rest)
         inliers += agrees(motion, pairs[j]) ? 1 : 0;
-      runner_up = std::max(runner_up, inliers);
+      if (inliers > runner_up)
+      {
+        runner_up = inliers;
+        runner_up_motion = motion;
+      }
     }
-    if (best->inliers < 2 * runner_up)
+    std::vector<size_t> all(pairs.size());
+    std::iota(all.begin(), all.end(), size_t{0});
+    const float distance = mean_distance(best->motion, all);
+    const float runner_up_distance = runner_up ? mean_distance(runner_up_motion, rest) : 0.0f;
+    if (report)
+    {
+      report->runner_up = runner_up;
+      report->distance = distance;
+      report->runner_up_distance = runner_up_distance;
+    }
+    const bool twice = best->inliers >= 2 * runner_up;
+    const bool further = best->inliers >= runner_up && distance >= 3.0f * runner_up_distance &&
+                         runner_up_distance > 0.0f;
+    if (!twice && !further)
       return std::nullopt;
   }
   return best;

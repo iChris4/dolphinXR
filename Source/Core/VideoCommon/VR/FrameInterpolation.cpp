@@ -253,6 +253,15 @@ struct Frame
   // the viewports that had draws to find it from.
   std::vector<CameraBlend> cameras;
   u32 camera_groups = 0;
+  // The viewports without a camera estimate: too few pairs, or no motion dominant enough (with
+  // what the estimate saw summed, for the log).
+  u32 camera_few = 0;
+  u32 camera_split = 0;
+  u64 camera_split_pairs = 0;
+  u64 camera_split_inliers = 0;
+  u64 camera_split_runner_up = 0;
+  double camera_split_distance = 0.0;
+  double camera_split_runner_up_distance = 0.0;
   std::vector<PreviousVertices> previous_vertices;
   // Vertices copied for vertex blends (a budget: they are read back from GPU upload memory).
   u32 copied_vertices = 0;
@@ -286,6 +295,13 @@ struct Frame
     wrap_cuts = 0;
     cameras.clear();
     camera_groups = 0;
+    camera_few = 0;
+    camera_split = 0;
+    camera_split_pairs = 0;
+    camera_split_inliers = 0;
+    camera_split_runner_up = 0;
+    camera_split_distance = 0.0;
+    camera_split_runner_up_distance = 0.0;
     previous_vertices.clear();
     copied_vertices = 0;
     vertex_blended = 0;
@@ -502,6 +518,13 @@ struct Stats
   // Viewports with a camera motion found, of those with draws to find it from.
   u64 cameras = 0;
   u64 camera_groups = 0;
+  u64 camera_few = 0;
+  u64 camera_split = 0;
+  u64 camera_split_pairs = 0;
+  u64 camera_split_inliers = 0;
+  u64 camera_split_runner_up = 0;
+  double camera_split_distance = 0.0;
+  double camera_split_runner_up_distance = 0.0;
   u64 vertex_blended = 0;
   u64 pieces = 0;
   u64 mapped = 0;
@@ -777,7 +800,8 @@ void LogStats()
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
-        "cameras={}/{} "
+        "cameras={}/{} (none: {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
+        "{:.0f} at {:.0f}) "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
         "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
@@ -789,12 +813,17 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
-        st.camera_cuts, st.cameras, st.camera_groups, st.match_us / frames / 1000.0,
-        st.replays ? st.encode_us / st.replays / 1000.0 : 0.0, st.encode_us_max / 1000.0,
-        retained[0] / 1024, retained[1] / 1024, retained[2] / 1024, st.drops,
-        st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0, st.seal_offset_min / 1000.0,
-        st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0, st.held_at_one,
-        st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
+        st.camera_cuts, st.cameras, st.camera_groups, st.camera_few, st.camera_split,
+        st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
+        st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
+        st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
+        st.camera_split ? static_cast<double>(st.camera_split_runner_up) / st.camera_split : 0.0,
+        st.camera_split ? st.camera_split_runner_up_distance / st.camera_split : 0.0,
+        st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
+        st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
+        st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
+        st.seal_offset_min / 1000.0, st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0,
+        st.held_at_one, st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.xfb_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.submit_us / st.replays / 1000.0 : 0.0, st.draws_us_max / 1000.0,
         st.submit_us_max / 1000.0,
@@ -1766,11 +1795,25 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
   frame.camera_groups = static_cast<u32>(keys.size());
   for (size_t g = 0; g < keys.size() && frame.cameras.size() < 127; ++g)
   {
+    CameraEstimateReport report;
     const std::optional<CameraMotion> estimate =
-        EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f));
+        EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f), &report, distances[g]);
     CameraBlend blend;
     if (!estimate || !blend.Prepare(estimate->motion))
     {
+      if (report.pairs < 8)
+      {
+        ++frame.camera_few;
+      }
+      else
+      {
+        ++frame.camera_split;
+        frame.camera_split_pairs += report.pairs;
+        frame.camera_split_inliers += report.inliers;
+        frame.camera_split_runner_up += report.runner_up;
+        frame.camera_split_distance += report.distance;
+        frame.camera_split_runner_up_distance += report.runner_up_distance;
+      }
       s_state.camera_travel.erase(keys[g]);
       continue;
     }
@@ -2835,8 +2878,9 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   if (s.desktop)
   {
     // On a monitor there are no VR routes: the scene is what the game draws in perspective
-    // (Aurora's rule), and no skybox verdict.
-    draw.interpolable = xfmem.projection.type == ProjectionType::Perspective;
+    // (Aurora's rule) and the overrides do not put on a screen (Sonic Heroes' HUD is in
+    // perspective), and no skybox verdict.
+    draw.interpolable = xfmem.projection.type == ProjectionType::Perspective && !input.overlay;
     draw.skybox = false;
   }
   draw.combined_id = input.identity.combined;
@@ -2981,6 +3025,13 @@ void CompleteMatch()
   st.vertex_blended += frame.vertex_blended;
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
+  st.camera_few += frame.camera_few;
+  st.camera_split += frame.camera_split;
+  st.camera_split_pairs += frame.camera_split_pairs;
+  st.camera_split_inliers += frame.camera_split_inliers;
+  st.camera_split_runner_up += frame.camera_split_runner_up;
+  st.camera_split_distance += frame.camera_split_distance;
+  st.camera_split_runner_up_distance += frame.camera_split_runner_up_distance;
 }
 
 void WaitForMatch()

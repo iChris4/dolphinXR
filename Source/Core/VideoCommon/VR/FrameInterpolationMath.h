@@ -86,10 +86,27 @@ struct CameraMotion
 };
 
 // The motion most of these (previous, current) transform pairs agree on: at least 8 of them, and
-// 30% or twice as many as any other motion explains among the rest. translation_tolerance: how far
-// a pair may be from it (game units), plus a thousandth of its distance.
+// 30%, or dominant among the rest (below). translation_tolerance: how far a pair may be from it
+// (game units), plus a thousandth of its distance.
+// What the estimate saw, for a log: the pairs, the best motion's inliers, the most pairs another
+// motion explains among the rest (0 when not looked for), and the mean distance of each one's
+// inliers.
+struct CameraEstimateReport
+{
+  size_t pairs = 0;
+  u32 inliers = 0;
+  u32 runner_up = 0;
+  float distance = 0.0f;
+  float runner_up_distance = 0.0f;
+};
+// distances: each pair's draw's distance from the camera (empty: unknown). A motion under 30% of
+// the pairs is the camera's when it explains twice as many pairs as any other motion among the
+// rest, or as many and pairs three times further away (the level against the characters running
+// with the camera: Sonic Heroes' team is 46 parts 70 units away, its level 61 pieces 4000 away).
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
-                                                 float translation_tolerance);
+                                                 float translation_tolerance,
+                                                 CameraEstimateReport* report = nullptr,
+                                                 std::span<const float> distances = {});
 
 // Whether the camera's motion between two frames is a cut (the game put the camera elsewhere)
 // rather than its travel, against its motion in the frame before (nullptr: unknown): a turn that

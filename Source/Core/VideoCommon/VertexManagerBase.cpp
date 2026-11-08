@@ -1484,6 +1484,7 @@ void VertexManagerBase::Flush()
       m_interpolation_texture_mask = used_textures.m_val;
       m_interpolation_per_eye_mask = 0;
       m_interpolation_samplers = samplers;
+      m_interpolation_overlay = false;
     }
 #endif
 
@@ -1999,6 +2000,12 @@ void VertexManagerBase::Flush()
             }
 #endif
 
+            // Frame interpolation on a monitor: what the overrides put on a screen or head-locked
+            // is 2D content whatever its projection (Sonic Heroes draws its HUD in perspective).
+            m_interpolation_overlay = handling == ShaderHunter::HandlingType::Screen ||
+                                      handling == ShaderHunter::HandlingType::ScreenPane ||
+                                      handling == ShaderHunter::HandlingType::Fullscreen ||
+                                      handling == ShaderHunter::HandlingType::HeadLocked;
             if (handling == ShaderHunter::HandlingType::Fullscreen && preserve_stereo_efb)
             {
               for (const u32 i : used_textures)
@@ -3203,6 +3210,7 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
           .vertex_stride = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexStride(),
           .texture_mask = m_interpolation_texture_mask,
           .per_eye_texture_mask = m_interpolation_per_eye_mask,
+          .overlay = m_interpolation_overlay,
           .samplers = &m_interpolation_samplers,
           .identity = identity(source.geometry, source.topology, source.rows_mask, num_indices,
                                source.vertices),
