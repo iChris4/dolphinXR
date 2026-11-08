@@ -288,6 +288,89 @@ TEST(FrameInterpolationMath, CameraMotionFromAMinorityThatDominates)
   EXPECT_FALSE(EstimateCameraMotion(pairs, 0.05f, &report, distances));
 }
 
+// The team running with the camera moves alike and outnumbers the level, even past 30% of the pairs
+// (Sonic Heroes: 65 parts 70 units away against 37 level pieces 11000 away): the far motion is the
+// camera's.
+TEST(FrameInterpolationMath, CameraMotionIsTheFarWorld)
+{
+  const Affine view0 = View(10, {0, 2, 0});
+  const Affine view1 = View(13, {0.5f, 2, -3});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  std::vector<float> distances;
+  const auto add = [&](const Affine& from, const Affine& to) {
+    pairs.emplace_back(from, to);
+    distances.push_back(std::sqrt(to[3] * to[3] + to[7] * to[7] + to[11] * to[11]));
+  };
+  // The level's pieces, far away.
+  for (const Affine& w : Scenery(14))
+  {
+    const Affine far = MultiplyAffine(MakeRotY(0, {0, 0, -3000}), w);
+    add(MultiplyAffine(view0, far), MultiplyAffine(view1, far));
+  }
+  // The team's parts, in front of the camera, all moving alike in view (with the camera).
+  const Affine team = MakeRotY(0.5f, {0.02f, 0, 0.01f});
+  for (int i = 0; i < 24; ++i)
+  {
+    const Affine part = Make(static_cast<float>(i) * 9.0f, 1, {i * 0.2f - 2, -1, -7});
+    add(part, MultiplyAffine(team, part));
+  }
+  ASSERT_GE(24 * 10, static_cast<int>(pairs.size()) * 3);
+  // Without distances the team's motion wins (the larger group, past 30%).
+  const std::optional<CameraMotion> by_count = EstimateCameraMotion(pairs, 0.05f);
+  ASSERT_TRUE(by_count);
+  EXPECT_EQ(by_count->inliers, 24u);
+  // With them, the world's.
+  CameraEstimateReport report;
+  const std::optional<CameraMotion> estimate =
+      EstimateCameraMotion(pairs, 0.05f, &report, distances);
+  ASSERT_TRUE(estimate);
+  EXPECT_TRUE(report.far_world);
+  EXPECT_EQ(estimate->inliers, 14u);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-2f);
+  // A far group under 8 pairs (7 against 24) is not taken over it.
+  pairs.erase(pairs.begin(), pairs.begin() + 7);
+  distances.erase(distances.begin(), distances.begin() + 7);
+  EstimateCameraMotion(pairs, 0.05f, &report, distances);
+  EXPECT_FALSE(report.far_world);
+}
+
+// Two characters running with the camera, each of its parts moving with its own animation, come
+// before the level (Sonic Heroes: 20 pairs 72 units away, 20 at 67, then the level's 20 at 9441):
+// the third group, the far one, is the camera's.
+TEST(FrameInterpolationMath, CameraMotionIsTheFarWorldBehindTwoCharacters)
+{
+  const Affine view0 = View(-20, {4, 2, 0});
+  const Affine view1 = View(-17, {4.5f, 2, -2});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  std::vector<float> distances;
+  const auto add = [&](const Affine& from, const Affine& to) {
+    pairs.emplace_back(from, to);
+    distances.push_back(std::sqrt(to[3] * to[3] + to[7] * to[7] + to[11] * to[11]));
+  };
+  for (int character = 0; character < 2; ++character)
+  {
+    const Affine motion = MakeRotY(4.0f + character * 3.0f, {0.2f * character, 0, 0.1f});
+    for (int i = 0; i < 20; ++i)
+    {
+      const Affine part =
+          Make(static_cast<float>(i) * 11.0f, 1, {character * 3.0f - 1.5f, -1, -6.5f - i * 0.05f});
+      add(part, MultiplyAffine(motion, part));
+    }
+  }
+  for (const Affine& w : Scenery(18))
+  {
+    const Affine far = MultiplyAffine(MakeRotY(0, {0, 0, -5000}), w);
+    add(MultiplyAffine(view0, far), MultiplyAffine(view1, far));
+  }
+  CameraEstimateReport report;
+  const std::optional<CameraMotion> estimate =
+      EstimateCameraMotion(pairs, 0.05f, &report, distances);
+  ASSERT_TRUE(estimate);
+  EXPECT_TRUE(report.far_world);
+  EXPECT_EQ(estimate->inliers, 18u);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-2f);
+}
+
 // Between the frames every static object is seen from one camera turning by slerp and moving on a
 // straight line: pieces of a building stay together, whatever their distance.
 // A mesh the game moved itself: the rigid motion of its vertices, or nothing when they do not fix

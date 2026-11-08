@@ -389,9 +389,11 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     report->inliers = best->inliers;
   if (!best || best->inliers < MIN_INLIERS)
     return std::nullopt;
-  // The mean distance of the pairs that agree with a motion (0: unknown).
+
+  // The mean distance of the pairs among `among` that agree with a motion (0: unknown).
+  const bool with_distances = distances.size() == pairs.size();
   const auto mean_distance = [&](const Affine& motion, std::span<const size_t> among) {
-    if (distances.size() != pairs.size())
+    if (!with_distances)
       return 0.0f;
     double sum = 0.0;
     u32 n = 0;
@@ -405,55 +407,107 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     }
     return n ? static_cast<float>(sum / n) : 0.0f;
   };
-  if (best->inliers * 10 < pairs.size() * 3)
+  const bool majority = best->inliers * 10 >= pairs.size() * 3;
+  if (majority && !with_distances)
+    return best;
+
+  // The motion groups, largest first: the best motion, then the most pairs another motion explains
+  // among those left, and so on.
+  struct Group
   {
-    // Under 30% of the pairs: still the camera when no other motion comes near it. The parts of
-    // characters that run with the camera (Sonic Heroes' team: 100 draws, each part turned by its
-    // own animation) outnumber the level's pairs, but agree on nothing much among themselves.
-    // The runner-up: the most pairs another motion explains among those the best one does not.
-    // When it comes near (the team's 46 parts that moved alike against 61 level pieces), what
-    // tells the level is its distance: the world is far, a character close.
-    std::vector<size_t> rest;
-    for (size_t i = 0; i < pairs.size(); ++i)
+    Affine motion;
+    u32 inliers;
+    float distance;
+  };
+  std::vector<size_t> all(pairs.size());
+  std::iota(all.begin(), all.end(), size_t{0});
+  std::vector<Group> groups;
+  groups.push_back({best->motion, best->inliers, mean_distance(best->motion, all)});
+  std::vector<size_t> rest;
+  for (const size_t i : all)
+  {
+    if (!agrees(best->motion, pairs[i]))
+      rest.push_back(i);
+  }
+  constexpr size_t MAX_GROUPS = 6;
+  constexpr size_t MAX_GROUP_CANDIDATES = 48;
+  // Fewer pairs left than a world group needs (below): the search stops. A runner-up it did not
+  // look for is smaller than a third of the best, which the rules below need no more about.
+  const size_t enough = std::max<size_t>(MIN_INLIERS, (best->inliers + 2) / 3);
+  while (groups.size() < MAX_GROUPS && rest.size() >= enough)
+  {
+    const size_t rest_step = std::max<size_t>(1, rest.size() / MAX_GROUP_CANDIDATES);
+    u32 top = 0;
+    Affine top_motion{};
+    for (size_t k = 0; k < rest.size(); k += rest_step)
     {
-      if (!agrees(best->motion, pairs[i]))
-        rest.push_back(i);
-    }
-    u32 runner_up = 0;
-    Affine runner_up_motion{};
-    for (const size_t i : rest)
-    {
-      const std::optional<Affine> inverse = InvertAffine(pairs[i].first);
+      const std::optional<Affine> inverse = InvertAffine(pairs[rest[k]].first);
       if (!inverse)
         continue;
-      const Affine motion = MultiplyAffine(pairs[i].second, *inverse);
+      const Affine motion = MultiplyAffine(pairs[rest[k]].second, *inverse);
       if (!IsFinite(motion))
         continue;
       u32 inliers = 0;
       for (const size_t j : rest)
         inliers += agrees(motion, pairs[j]) ? 1 : 0;
-      if (inliers > runner_up)
+      if (inliers > top)
       {
-        runner_up = inliers;
-        runner_up_motion = motion;
+        top = inliers;
+        top_motion = motion;
       }
     }
-    std::vector<size_t> all(pairs.size());
-    std::iota(all.begin(), all.end(), size_t{0});
-    const float distance = mean_distance(best->motion, all);
-    const float runner_up_distance = runner_up ? mean_distance(runner_up_motion, rest) : 0.0f;
-    if (report)
-    {
-      report->runner_up = runner_up;
-      report->distance = distance;
-      report->runner_up_distance = runner_up_distance;
-    }
-    const bool twice = best->inliers >= 2 * runner_up;
-    const bool further = best->inliers >= runner_up && distance >= 3.0f * runner_up_distance &&
-                         runner_up_distance > 0.0f;
-    if (!twice && !further)
-      return std::nullopt;
+    if (top == 0)
+      break;
+    groups.push_back({top_motion, top, mean_distance(top_motion, rest)});
+    std::erase_if(rest, [&](size_t j) { return agrees(top_motion, pairs[j]); });
+    // Smaller groups do not count.
+    if (top < MIN_INLIERS)
+      break;
   }
+  const u32 runner_up = groups.size() > 1 ? groups[1].inliers : 0;
+  const float distance = groups[0].distance;
+  const float runner_up_distance = groups.size() > 1 ? groups[1].distance : 0.0f;
+  if (report)
+  {
+    report->runner_up = runner_up;
+    report->distance = distance;
+    report->runner_up_distance = runner_up_distance;
+  }
+
+  // The world is the far motion. Characters that run with the camera move alike, each with its
+  // parts, and can outnumber the level's pairs (Sonic Heroes: two characters of 20 parts each 70
+  // units away, then the level's 20 pieces thousands of units away; up to four characters' groups
+  // before it): the farthest of the groups with at least 8 pairs and a third of the largest's,
+  // three times further than the largest, is the camera, whatever share the largest has.
+  if (distance > 0.0f)
+  {
+    const Group* world = nullptr;
+    for (size_t g = 1; g < groups.size(); ++g)
+    {
+      const Group& group = groups[g];
+      if (group.inliers >= MIN_INLIERS && 3 * group.inliers >= groups[0].inliers &&
+          group.distance >= 3.0f * distance && (!world || group.distance > world->distance))
+      {
+        world = &group;
+      }
+    }
+    if (world)
+    {
+      if (report)
+        report->far_world = true;
+      return CameraMotion{world->motion, world->inliers};
+    }
+  }
+  if (majority)
+    return best;
+  // Under 30% of the pairs: still the camera when no other motion comes near it (the team's parts
+  // turned by their animations agree on nothing much among themselves), or when it explains as
+  // many and is twice as far away.
+  const bool twice = best->inliers >= 2 * runner_up;
+  const bool further = best->inliers >= runner_up && runner_up_distance > 0.0f &&
+                       distance >= 2.0f * runner_up_distance;
+  if (!twice && !further)
+    return std::nullopt;
   return best;
 }
 

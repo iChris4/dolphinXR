@@ -257,6 +257,8 @@ struct Frame
   // what the estimate saw summed, for the log).
   u32 camera_few = 0;
   u32 camera_split = 0;
+  // Viewports whose camera was the far motion over a larger near group (the world over the team).
+  u32 camera_far = 0;
   u64 camera_split_pairs = 0;
   u64 camera_split_inliers = 0;
   u64 camera_split_runner_up = 0;
@@ -297,6 +299,7 @@ struct Frame
     camera_groups = 0;
     camera_few = 0;
     camera_split = 0;
+    camera_far = 0;
     camera_split_pairs = 0;
     camera_split_inliers = 0;
     camera_split_runner_up = 0;
@@ -520,6 +523,7 @@ struct Stats
   u64 camera_groups = 0;
   u64 camera_few = 0;
   u64 camera_split = 0;
+  u64 camera_far = 0;
   u64 camera_split_pairs = 0;
   u64 camera_split_inliers = 0;
   u64 camera_split_runner_up = 0;
@@ -800,7 +804,8 @@ void LogStats()
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
-        "cameras={}/{} (none: {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
+        "cameras={}/{} (far {}; none: {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} "
+        "next "
         "{:.0f} at {:.0f}) "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
@@ -813,7 +818,7 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
-        st.camera_cuts, st.cameras, st.camera_groups, st.camera_few, st.camera_split,
+        st.camera_cuts, st.cameras, st.camera_groups, st.camera_far, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -1799,6 +1804,8 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     const std::optional<CameraMotion> estimate =
         EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f), &report, distances[g]);
     CameraBlend blend;
+    if (estimate && report.far_world)
+      ++frame.camera_far;
     if (!estimate || !blend.Prepare(estimate->motion))
     {
       if (report.pairs < 8)
@@ -3029,6 +3036,7 @@ void CompleteMatch()
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;
+  st.camera_far += frame.camera_far;
   st.camera_split += frame.camera_split;
   st.camera_split_pairs += frame.camera_split_pairs;
   st.camera_split_inliers += frame.camera_split_inliers;

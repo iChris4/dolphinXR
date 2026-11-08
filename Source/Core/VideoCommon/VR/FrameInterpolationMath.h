@@ -85,9 +85,10 @@ struct CameraMotion
   u32 inliers = 0;
 };
 
-// The motion most of these (previous, current) transform pairs agree on: at least 8 of them, and
-// 30%, or dominant among the rest (below). translation_tolerance: how far a pair may be from it
-// (game units), plus a thousandth of its distance.
+// The camera's motion from these (previous, current) transform pairs: the motion most of them agree
+// on (at least 8, and 30%, or dominant among the rest), or the world's (below).
+// translation_tolerance: how far a pair may be from it (game units), plus a thousandth of its
+// distance.
 // What the estimate saw, for a log: the pairs, the best motion's inliers, the most pairs another
 // motion explains among the rest (0 when not looked for), and the mean distance of each one's
 // inliers.
@@ -98,11 +99,15 @@ struct CameraEstimateReport
   u32 runner_up = 0;
   float distance = 0.0f;
   float runner_up_distance = 0.0f;
+  // A far group was taken: the world over larger near groups (FrameInterpolation's "far").
+  bool far_world = false;
 };
-// distances: each pair's draw's distance from the camera (empty: unknown). A motion under 30% of
-// the pairs is the camera's when it explains twice as many pairs as any other motion among the
-// rest, or as many and pairs three times further away (the level against the characters running
-// with the camera: Sonic Heroes' team is 46 parts 70 units away, its level 61 pieces 4000 away).
+// distances: each pair's draw's distance from the camera (empty: unknown). The world is the far
+// motion: among the six largest motion groups, the farthest with at least 8 pairs and a third of
+// the largest's, three times further than the largest, is the camera (characters running with the
+// camera outnumber the level: Sonic Heroes' two characters of 20 parts 70 units away, then its
+// level's 20 pieces thousands of units away). Else a best motion under 30% of the pairs is the
+// camera's when it explains twice as many pairs as the runner-up, or as many and twice as far.
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance,
                                                  CameraEstimateReport* report = nullptr,
