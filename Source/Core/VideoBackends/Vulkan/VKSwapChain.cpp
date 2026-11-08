@@ -294,6 +294,15 @@ bool SwapChain::CreateSwapChain()
   if (surface_capabilities.maxImageCount > 0)
     image_count = std::min(image_count, surface_capabilities.maxImageCount);
 
+  const char* const present_mode_name =
+      m_present_mode == VK_PRESENT_MODE_FIFO_KHR      ? "FIFO" :
+      m_present_mode == VK_PRESENT_MODE_MAILBOX_KHR   ? "mailbox" :
+      m_present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" :
+                                                        "other";
+  INFO_LOG_FMT(VIDEO, "Vulkan swap chain: present mode {} ({}), V-Sync {}, {} images",
+               present_mode_name, static_cast<int>(m_present_mode), m_vsync_enabled ? "on" : "off",
+               image_count);
+
   // Determine the dimensions of the swap chain. Values of -1 indicate the size we specify here
   // determines window size?
   VkExtent2D size = surface_capabilities.currentExtent;
