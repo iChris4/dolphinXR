@@ -1771,6 +1771,16 @@ std::optional<ViewDraws> MostViewDraws(const std::vector<ViewDraws>& found)
   return *best;
 }
 
+// A draw that may have the game camera's view as its matrix: one matrix, not a skybox, not a mesh
+// the game transformed itself. Near-camera proxies too (RetainedDraw::proxy_scale): a level piece
+// drawn with the view alone lies near the camera with the world's origin far away (Sonic Heroes'
+// caves: walls 50 units away, the origin 31000).
+bool CanShowView(const RetainedDraw& d)
+{
+  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+         d.cpu_vertices.empty();
+}
+
 // The frame's draws drawn with one of these views (a patch's reads of the game camera) as their
 // matrix: RenderWare draws its level with the camera's view alone. Their own matrix (exactly what
 // was drawn), their viewports, and how many.
@@ -1781,7 +1791,7 @@ std::optional<ViewDraws> FindViewDraws(const Frame& f, std::span<const Affine> v
   std::vector<ViewDraws> found;
   for (const RetainedDraw& d : f.draws)
   {
-    if (!ShowsCamera(d) || !d.cpu_vertices.empty())
+    if (!CanShowView(d))
       continue;
     const std::optional<Affine> matrix = SingleTransform(f, d);
     if (!matrix ||
@@ -1792,6 +1802,22 @@ std::optional<ViewDraws> FindViewDraws(const Frame& f, std::span<const Affine> v
     AddViewDraw(&found, *matrix, ViewportKey(d));
   }
   return MostViewDraws(found);
+}
+
+// The draws drawn with the frame's view are the world's own geometry, not near-camera proxies:
+// the camera's motion places them (Sonic Heroes' cave floor jittered as proxies).
+void ClearViewProxies(Frame& f)
+{
+  if (!f.engine_view)
+    return;
+  for (RetainedDraw& d : f.draws)
+  {
+    if (d.proxy_scale == 0.0f || !CanShowView(d))
+      continue;
+    const std::optional<Affine> matrix = SingleTransform(f, d);
+    if (matrix && SameView(*matrix, f.engine_view->view))
+      d.proxy_scale = 0.0f;
+  }
 }
 
 // Whether two camera motions are the same, within the estimate's tolerance.
@@ -1837,12 +1863,12 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   const auto id_of = [](const RetainedDraw& d, size_t kind) {
     return kind == 0 ? d.combined_id : kind == 1 ? d.geometry_id : d.stable_id;
   };
-  const auto census = [&id_of](const Frame& f) {
+  const auto census = [&id_of](const Frame& f, bool (*counted)(const RetainedDraw&)) {
     Census ids;
     for (u32 i = 0; i < f.draws.size(); ++i)
     {
       const RetainedDraw& d = f.draws[i];
-      if (!ShowsCamera(d))
+      if (!counted(d))
         continue;
       for (size_t kind = 0; kind < ids.size(); ++kind)
       {
@@ -1856,8 +1882,71 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     }
     return ids;
   };
-  const Census previous_ids = census(previous);
-  const Census current_ids = census(frame);
+  // A draw's partner by the most specific identity unique in both frames (some games change a
+  // draw's full identity every frame: Mario Kart Wii); a wrong pair disagrees with the camera.
+  const auto partner_of = [&id_of, &previous](const RetainedDraw& d, const Census& current_ids,
+                                              const Census& previous_ids) {
+    const RetainedDraw* p = nullptr;
+    for (size_t kind = 0; kind < current_ids.size() && !p; ++kind)
+    {
+      const u64 id = id_of(d, kind);
+      if (id == 0 || current_ids[kind].at(id).first != 1)
+        continue;
+      const auto past = previous_ids[kind].find(id);
+      if (past != previous_ids[kind].end() && past->second.first == 1)
+        p = &previous.draws[past->second.second];
+    }
+    return p;
+  };
+
+  // The game's camera (vr.set_interpolation_camera) first: each frame's view, from the draws drawn
+  // with it alone. The previous frame's from the views read until this seal (its own field has
+  // passed: in single core a frame is sealed before the field that reads its camera); this
+  // frame's from them too, or else from the draws whose partner had the previous view. Those
+  // draws are then level geometry for the estimate and the blends too (ClearViewProxies).
+  std::optional<Affine> engine_motion;
+  if (!frame.engine_views.empty())
+  {
+    if (!previous.engine_view)
+      previous.engine_view = FindViewDraws(previous, frame.engine_views);
+    if (!frame.engine_view)
+      frame.engine_view = FindViewDraws(frame, frame.engine_views);
+    if (!frame.engine_view && previous.engine_view)
+    {
+      const Census previous_all = census(previous, CanShowView);
+      const Census current_all = census(frame, CanShowView);
+      std::vector<ViewDraws> found;
+      for (const RetainedDraw& d : frame.draws)
+      {
+        if (!CanShowView(d))
+          continue;
+        const RetainedDraw* p = partner_of(d, current_all, previous_all);
+        if (!p)
+          continue;
+        const std::optional<Affine> before = SingleTransform(previous, *p);
+        if (!before || !SameView(*before, previous.engine_view->view))
+          continue;
+        if (const std::optional<Affine> now = SingleTransform(frame, d))
+          AddViewDraw(&found, *now, ViewportKey(d));
+      }
+      frame.engine_view = MostViewDraws(found);
+    }
+    ClearViewProxies(previous);
+    ClearViewProxies(frame);
+    if (frame.engine_view && previous.engine_view)
+    {
+      if (const std::optional<Affine> inverse = InvertAffine(previous.engine_view->view))
+      {
+        // The camera's motion in view space, whatever viewport the frame is drawn in.
+        engine_motion = MultiplyAffine(frame.engine_view->view, *inverse);
+        for (const u64 viewport : frame.engine_view->viewports)
+          group(viewport);
+      }
+    }
+  }
+
+  const Census previous_ids = census(previous, ShowsCamera);
+  const Census current_ids = census(frame, ShowsCamera);
   std::vector<std::vector<std::pair<Affine, Affine>>> pairs;
   // The distance of each pair's draw from the camera (its matrix, or its vertices' centre).
   std::vector<std::vector<float>> distances;
@@ -1870,18 +1959,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   {
     if (!ShowsCamera(d))
       continue;
-    // The partner by the most specific identity unique in both frames (some games change a draw's
-    // full identity every frame: Mario Kart Wii); a wrong pair disagrees with the camera.
-    const RetainedDraw* p = nullptr;
-    for (size_t kind = 0; kind < current_ids.size() && !p; ++kind)
-    {
-      const u64 id = id_of(d, kind);
-      if (id == 0 || current_ids[kind].at(id).first != 1)
-        continue;
-      const auto past = previous_ids[kind].find(id);
-      if (past != previous_ids[kind].end() && past->second.first == 1)
-        p = &previous.draws[past->second.second];
-    }
+    const RetainedDraw* p = partner_of(d, current_ids, previous_ids);
     if (!p)
       continue;
     if (ViewportKey(*p) != ViewportKey(d))
@@ -1897,44 +1975,6 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       ++fit_candidates;
     }
     partners.emplace_back(&d, p);
-  }
-
-  // The game's camera (vr.set_interpolation_camera): each frame's view, from the draws drawn with
-  // it alone. The previous frame's from the views read until this seal (its own field has passed:
-  // in single core a frame is sealed before the field that reads its camera); this frame's from
-  // them too, or else from the draws whose partner had the previous view.
-  std::optional<Affine> engine_motion;
-  if (!frame.engine_views.empty())
-  {
-    if (!previous.engine_view)
-      previous.engine_view = FindViewDraws(previous, frame.engine_views);
-    if (!frame.engine_view)
-      frame.engine_view = FindViewDraws(frame, frame.engine_views);
-    if (!frame.engine_view && previous.engine_view)
-    {
-      std::vector<ViewDraws> found;
-      for (const auto& [current_draw, p] : partners)
-      {
-        if (!current_draw->cpu_vertices.empty())
-          continue;
-        const std::optional<Affine> before = SingleTransform(previous, *p);
-        if (!before || !SameView(*before, previous.engine_view->view))
-          continue;
-        if (const std::optional<Affine> now = SingleTransform(frame, *current_draw))
-          AddViewDraw(&found, *now, ViewportKey(*current_draw));
-      }
-      frame.engine_view = MostViewDraws(found);
-    }
-    if (frame.engine_view && previous.engine_view)
-    {
-      if (const std::optional<Affine> inverse = InvertAffine(previous.engine_view->view))
-      {
-        // The camera's motion in view space, whatever viewport the frame is drawn in.
-        engine_motion = MultiplyAffine(frame.engine_view->view, *inverse);
-        for (const u64 viewport : frame.engine_view->viewports)
-          group(viewport);
-      }
-    }
   }
 
   const u32 fit_stride = std::max<u32>(1, (fit_candidates + MAX_FITS - 1) / MAX_FITS);
