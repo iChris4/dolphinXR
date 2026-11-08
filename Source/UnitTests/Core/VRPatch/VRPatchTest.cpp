@@ -1273,3 +1273,51 @@ TEST(VRPatch, ReadOnlyMemoryRefusesWrites)
   EXPECT_EQ(h.memory.Get32(0x80101000), 7u);
   EXPECT_EQ(h.memory.writes, 1u);
 }
+
+TEST(VRPatch, GivesTheInterpolationCamera)
+{
+  Harness h;
+  // The camera's own transform: 10 units along +Z.
+  WriteMtx(h.memory, 0x80010200, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10});
+  PatchScript script("camera");
+  ASSERT_TRUE(h.Load(script, R"(
+    function on_frame()
+      local mode = mem.u32(0x80020000)
+      local ok
+      if mode == 0 then
+        ok = vr.set_interpolation_camera({0, 0, 1, 5, 0, 1, 0, 0, -1, 0, 0, 2})
+      elseif mode == 1 then
+        ok = vr.set_interpolation_camera(0x80010200, "world")
+      else
+        ok = vr.set_interpolation_camera({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+      end
+      mem.write_u32(0x80020004, ok and 1 or 0)
+    end
+  )")) << script.Error();
+
+  // A view given as numbers: as it is.
+  ASSERT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  EXPECT_EQ(h.memory.Get32(0x80020004), 1u);
+  const auto view = script.TakeInterpolationCamera();
+  ASSERT_TRUE(view);
+  ExpectNearArray(*view, {0, 0, 1, 5, 0, 1, 0, 0, -1, 0, 0, 2});
+  EXPECT_FALSE(script.TakeInterpolationCamera());
+
+  // The camera's transform: inverted.
+  h.memory.Set32(0x80020000, 1);
+  ASSERT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  const auto inverted = script.TakeInterpolationCamera();
+  ASSERT_TRUE(inverted);
+  ExpectNearArray(*inverted, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -10});
+
+  // Not a transform: false, nothing, one warning.
+  h.memory.Set32(0x80020000, 2);
+  ASSERT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  ASSERT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  EXPECT_EQ(h.memory.Get32(0x80020004), 0u);
+  EXPECT_FALSE(script.TakeInterpolationCamera());
+  int warnings = 0;
+  for (const LogLine& line : script.TakeLog())
+    warnings += line.level == 1 && line.text.find("set_interpolation_camera") != std::string::npos;
+  EXPECT_EQ(warnings, 1);
+}

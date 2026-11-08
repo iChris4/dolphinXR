@@ -6,6 +6,7 @@
 // One VR game patch: a sandboxed Lua state running a patch file, with the engine's bindings (mem,
 // vr, pad, asm, game, log). See docs/VR/VR-Patches.md for the file format and the API.
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -163,6 +164,9 @@ public:
   // the frame pairs it was composed from (vr.set_camera_anchor_frames), if any.
   std::optional<VR::CameraAnchorMath::Anchor>
   TakeCameraAnchor(std::optional<VR::CameraAnchorMath::FramePairs>* pairs = nullptr);
+  // The game camera's view the patch gave since the last call (vr.set_interpolation_camera), then
+  // none.
+  std::optional<std::array<float, 12>> TakeInterpolationCamera();
 
   size_t GetMemoryUsed() const;
   // Microseconds the last call took.

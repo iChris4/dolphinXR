@@ -47,6 +47,7 @@
 #include "VideoCommon/CommandProcessor.h"
 #include "VideoCommon/VR/CameraAnchorSource.h"
 #include "VideoCommon/VR/CameraPitch.h"
+#include "VideoCommon/VR/InterpolationCameraSource.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/OverrideSuppression.h"
 #include "VideoCommon/VR/PatchFlags.h"
@@ -758,6 +759,23 @@ void UpdateCameraAnchorSource(const VRInputFrame* input = nullptr)
   m.anchor_flags = std::move(flags);
 }
 
+// Publishes the game camera of the first running patch that gave one in this field's hooks
+// (vr.set_interpolation_camera) for frame interpolation, or none.
+void UpdateInterpolationCameraSource()
+{
+  std::optional<VR::InterpolationCameraSource::View> published;
+  for (const auto& patch : GetManager().patches)
+  {
+    if (!patch->script || patch->state != PatchState::Running)
+      continue;
+    const std::optional<VR::InterpolationCameraSource::View> view =
+        patch->script->TakeInterpolationCamera();
+    if (view && !published)
+      published = view;
+  }
+  VR::InterpolationCameraSource::Publish(published);
+}
+
 // Publishes the flags the running patches raise (vr.set_flag) for the override managers, and the
 // flags of their hides.
 void UpdatePatchFlags()
@@ -1241,7 +1259,10 @@ void RunHooks(const ScriptEnvironment& env, bool frame_hooks)
   DropStopped();
   UpdatePadHolds();
   if (frame_hooks)
+  {
     UpdateCameraAnchorSource(env.input);
+    UpdateInterpolationCameraSource();
+  }
   UpdatePatchFlags();
 }
 
@@ -1265,6 +1286,7 @@ void HandleBlockReason(Core::System& system, const ScriptEnvironment& env)
     UpdateSharedState();
     UpdatePadHolds();
     UpdateCameraAnchorSource();
+    UpdateInterpolationCameraSource();
     UpdatePatchFlags();
     return;
   }
@@ -1325,6 +1347,7 @@ void RunFrame(const Core::CPUThreadGuard& guard)
     // The last patch stopped: its controller holds and its Camera Anchor go.
     UpdatePadHolds();
     UpdateCameraAnchorSource();
+    UpdateInterpolationCameraSource();
     UpdatePatchFlags();
   }
   std::lock_guard lock(m.mutex);
@@ -1353,6 +1376,7 @@ void OnGameUnloaded(const Core::CPUThreadGuard* guard)
   VR::PatchFlags::Set({});
   VR::PatchHides::Set({});
   VR::CameraAnchorSource::Set(std::nullopt);
+  VR::InterpolationCameraSource::Publish(std::nullopt);
   StickTurn::Set(std::nullopt);
   m.anchor_flags.clear();
   VR::CameraPitch::SetSource(std::nullopt);

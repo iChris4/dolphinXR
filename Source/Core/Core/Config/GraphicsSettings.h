@@ -293,6 +293,12 @@ extern const Info<bool> GFX_VR_FRAME_INTERPOLATION;
 extern const Info<float> GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT;
 extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_LOG;
 extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_DUMP;
+// What the interpolation's matcher does, per game (for VR and the monitor alike): the game camera's
+// motion estimated from the draws where a VR patch does not give it (off: every draw blends its own
+// matrices), and the meshes the game transforms itself blended vertex by vertex (off: drawn as in
+// the frame).
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE;
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS;
 extern const Info<bool> GFX_VR_AUTO_VBI_FROM_HMD;
 extern const Info<bool> GFX_VR_EXACT_SCREEN_DEPTH;
 // Auto-detect ortho draws sampling EFB copies (bloom, motion blur, post-processing) and render

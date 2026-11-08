@@ -326,6 +326,26 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "D3D12 and Vulkan (PC), without passthrough. Can be toggled while a game is running."));
   framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
 
+  auto* camera_estimate = new ConfigBool(tr("Interpolation: Estimate Camera"),
+                                         Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE);
+  camera_estimate->setToolTip(
+      tr("Frame Interpolation finds the game camera's motion between two frames from the scenery "
+         "that did not move, and moves every draw with it.<br><br>"
+         "Off: each draw blends its own matrices (for a scene that is mostly one vehicle, or a "
+         "game where the estimate picks the wrong motion). A VR patch that reads the game's "
+         "camera (Sonic Heroes) gives it exactly, whatever this setting.<br><br>"
+         "Also applies to Frame Interpolation on a monitor."));
+  framerate_layout->addWidget(camera_estimate, 5, 1, 1, 2);
+  auto* vertex_blends = new ConfigBool(tr("Interpolation: Blend Vertices"),
+                                       Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS);
+  vertex_blends->setToolTip(
+      tr("Meshes the game moves with the CPU (the characters' bodies in Sonic games) are blended "
+         "vertex by vertex.<br><br>"
+         "Off: they are drawn as in the game's frame, with the camera's motion only (for meshes "
+         "whose pieces come apart).<br><br>"
+         "Also applies to Frame Interpolation on a monitor."));
+  framerate_layout->addWidget(vertex_blends, 6, 1, 1, 2);
+
   m_clear_efb_slider = new ConfigSlider(Config::GFX_VR_CLEAR_EFB_MIN,
                                         Config::GFX_VR_CLEAR_EFB_MAX,
                                         Config::GFX_VR_CLEAR_EFB_COPIES,
@@ -1144,6 +1164,10 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_EAGER_HEARTBEAT.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION,
                            Config::GFX_VR_FRAME_INTERPOLATION.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE,
+                           Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS,
+                           Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_LOAD_CUSTOM_SHADERS,
                            Config::GFX_VR_LOAD_CUSTOM_SHADERS.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH,

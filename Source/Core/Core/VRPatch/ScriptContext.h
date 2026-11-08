@@ -103,6 +103,10 @@ struct ScriptContext
   u32 camera_anchor_ring = 0;
   u32 camera_anchor_ring_entries = 0;
   std::optional<VR::CameraAnchorMath::FramePairs> camera_anchor_pairs;
+  // This field's game camera for frame interpolation (vr.set_interpolation_camera): its view
+  // matrix, taken by the engine after the hooks (VR::InterpolationCameraSource).
+  std::optional<std::array<float, 12>> interpolation_camera;
+  bool warned_interpolation_camera = false;
 };
 
 ScriptContext* GetContext(lua_State* L);

@@ -274,6 +274,10 @@ void VideoConfig::Refresh()
       Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT);
   vr_frame_interpolation_log = Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_LOG);
   vr_frame_interpolation_dump = Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_DUMP);
+  vr_frame_interpolation_camera_estimate =
+      Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE);
+  vr_frame_interpolation_vertex_blends =
+      Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS);
   if (!Config::GetAsString(Config::GFX_VR_REFERENCE_SPACE_MODE.GetLocation()) &&
       vr_use_openxr_play_space_center)
   {

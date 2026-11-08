@@ -734,6 +734,71 @@ int VRSetCameraAnchorMatrices(lua_State* L)
   return 1;
 }
 
+// vr.set_interpolation_camera(matrix [, kind]) -> bool: this field's game camera for frame
+// interpolation (VR::InterpolationCameraSource), a GameCube Mtx at an address or a table of its 12
+// numbers (rows first): kind "view" (default: world -> view, what the game multiplies its models
+// by) or "world" (the camera's transform). False (one warning per load) when it is not readable or
+// not a transform.
+int VRSetInterpolationCamera(lua_State* L)
+{
+  ScriptContext* context = GetContext(L);
+  const std::optional<CAM::CameraKind> kind = CAM::ParseCameraKind(luaL_optstring(L, 2, "view"));
+  if (!kind)
+    return luaL_argerror(L, 2, "\"view\" (world -> view) or \"world\" (the camera's transform)");
+  CAM::Mtx34 camera;
+  std::string reason;
+  bool ok = true;
+  if (lua_istable(L, 1))
+  {
+    for (int i = 0; i < 12; ++i)
+    {
+      lua_rawgeti(L, 1, i + 1);
+      if (!lua_isnumber(L, -1))
+        return luaL_argerror(L, 1, "a matrix address or a table of 12 numbers");
+      camera[i] = static_cast<float>(lua_tonumber(L, -1));
+      lua_pop(L, 1);
+    }
+    if (!CAM::IsPlausibleTransform(camera))
+    {
+      ok = false;
+      reason = "the matrix given is not a transform";
+    }
+  }
+  else
+  {
+    const lua_Integer address = luaL_checkinteger(L, 1);
+    const ScriptEnvironment* env = context->env;
+    if (!env || !env->memory)
+    {
+      lua_pushboolean(L, false);
+      return 1;
+    }
+    ok = ReadMtx34(*env->memory,
+                   address >= 0 && address <= 0xFFFFFFFF ? static_cast<u32>(address) : 0u, &camera,
+                   "camera", &reason);
+  }
+  std::optional<CAM::Mtx34> view;
+  if (ok)
+  {
+    view = CAM::ViewFromCamera(camera, *kind);
+    if (!view)
+      reason = "the camera matrix cannot be inverted";
+  }
+  if (!view)
+  {
+    if (!context->warned_interpolation_camera)
+    {
+      context->warned_interpolation_camera = true;
+      AppendLog(context, 1, "vr.set_interpolation_camera: " + reason + " (warned once)");
+    }
+    lua_pushboolean(L, false);
+    return 1;
+  }
+  context->interpolation_camera = *view;
+  lua_pushboolean(L, true);
+  return 1;
+}
+
 // vr.set_camera_anchor_stick(enabled): whether the options' stick mode turns the main stick (kept
 // until the next call); false while the game reads the stick for something else than moving its
 // character: a menu, a dialog, a cutscene.
@@ -819,6 +884,7 @@ void RegisterVRBindings(lua_State* L)
       {"camera_anchor_active", VRCameraAnchorActive},
       {"camera_anchor", VRCameraAnchor},
       {"set_camera_anchor_frames", VRSetCameraAnchorFrames},
+      {"set_interpolation_camera", VRSetInterpolationCamera},
       {nullptr, nullptr},
   };
   luaL_newlib(L, FUNCTIONS);

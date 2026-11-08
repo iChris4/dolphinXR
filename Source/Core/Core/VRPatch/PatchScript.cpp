@@ -940,6 +940,11 @@ PatchScript::TakeCameraAnchor(std::optional<VR::CameraAnchorMath::FramePairs>* p
   return std::exchange(m_context->camera_anchor, std::nullopt);
 }
 
+std::optional<std::array<float, 12>> PatchScript::TakeInterpolationCamera()
+{
+  return std::exchange(m_context->interpolation_camera, std::nullopt);
+}
+
 size_t PatchScript::GetMemoryUsed() const
 {
   return m_context->memory_used;

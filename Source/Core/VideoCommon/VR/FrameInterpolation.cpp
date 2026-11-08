@@ -45,6 +45,7 @@
 #include "VideoCommon/RenderState.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/VR/FrameInterpolationMath.h"
+#include "VideoCommon/VR/InterpolationCameraSource.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
@@ -222,6 +223,16 @@ struct XFBCopyPass
   RcTcacheEntry entry;
 };
 
+// The draws of a frame drawn with the game camera's view alone (RenderWare's level): their matrix,
+// the viewports they are in (ViewportKey: a game may move its viewport, a screen shake) and how
+// many.
+struct ViewDraws
+{
+  Affine view{};
+  std::vector<u64> viewports;
+  u32 draws = 0;
+};
+
 struct Frame
 {
   std::vector<Command> commands;
@@ -264,6 +275,16 @@ struct Frame
   u64 camera_split_runner_up = 0;
   double camera_split_distance = 0.0;
   double camera_split_runner_up_distance = 0.0;
+  // The game camera's views a VR patch read in the last fields when the frame was sealed
+  // (VR::InterpolationCameraSource), and the frame's own (FindViewDraws).
+  std::vector<Affine> engine_views;
+  std::optional<ViewDraws> engine_view;
+  // Viewports whose camera came from the game, and what the estimate from the draws found there
+  // (the same motion or another); viewports left without a camera because the estimate is off.
+  u32 camera_engine = 0;
+  u32 camera_engine_agreed = 0;
+  u32 camera_engine_differed = 0;
+  u32 camera_estimate_off = 0;
   std::vector<PreviousVertices> previous_vertices;
   // Vertices copied for vertex blends (a budget: they are read back from GPU upload memory).
   u32 copied_vertices = 0;
@@ -305,6 +326,12 @@ struct Frame
     camera_split_runner_up = 0;
     camera_split_distance = 0.0;
     camera_split_runner_up_distance = 0.0;
+    engine_views.clear();
+    engine_view.reset();
+    camera_engine = 0;
+    camera_engine_agreed = 0;
+    camera_engine_differed = 0;
+    camera_estimate_off = 0;
     previous_vertices.clear();
     copied_vertices = 0;
     vertex_blended = 0;
@@ -524,6 +551,10 @@ struct Stats
   u64 camera_few = 0;
   u64 camera_split = 0;
   u64 camera_far = 0;
+  u64 camera_engine = 0;
+  u64 camera_engine_agreed = 0;
+  u64 camera_engine_differed = 0;
+  u64 camera_estimate_off = 0;
   u64 camera_split_pairs = 0;
   u64 camera_split_inliers = 0;
   u64 camera_split_runner_up = 0;
@@ -804,7 +835,8 @@ void LogStats()
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
-        "cameras={}/{} (far {}; none: {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} "
+        "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
+        "{} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} "
         "next "
         "{:.0f} at {:.0f}) "
         "match={:.3f}ms | "
@@ -818,7 +850,9 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
-        st.camera_cuts, st.cameras, st.camera_groups, st.camera_far, st.camera_few, st.camera_split,
+        st.camera_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -1673,13 +1707,122 @@ bool ShowsCamera(const RetainedDraw& d)
          (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
 }
 
+// What the match takes from the configuration (read on the video thread at the seal).
+struct MatchOptions
+{
+  // The world's units per meter.
+  float upm = 1.0f;
+  // [VR] FrameInterpolationCameraEstimate: the camera's motion estimated from the draws where the
+  // game's own (a patch's) is not known; off: those draws blend their own matrices.
+  bool camera_estimate = true;
+  // [VR] FrameInterpolationVertexBlends: meshes the game transforms itself are blended vertex by
+  // vertex; off: they are drawn as in the frame.
+  bool vertex_blends = true;
+};
+
+// Whether a draw's matrix is a view a patch read (the same rotation; the translation within a
+// ten-thousandth: the game inverts its camera in single precision, a patch in double).
+bool SameView(const Affine& a, const Affine& b)
+{
+  float d2 = 0.0f, t2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      if (!(std::abs(a[r * 4 + c] - b[r * 4 + c]) <= 1.0e-4f))
+        return false;
+    }
+    const float d = a[r * 4 + 3] - b[r * 4 + 3];
+    d2 += d * d;
+    t2 += b[r * 4 + 3] * b[r * 4 + 3];
+  }
+  const float limit = 1.0e-4f * std::sqrt(t2) + 1.0e-2f;
+  // NaN fails.
+  return d2 <= limit * limit;
+}
+
+// Adds a draw's matrix to the views found, grouped by matrix.
+void AddViewDraw(std::vector<ViewDraws>* found, const Affine& matrix, u64 viewport)
+{
+  for (ViewDraws& v : *found)
+  {
+    if (SameView(matrix, v.view))
+    {
+      ++v.draws;
+      if (std::ranges::find(v.viewports, viewport) == v.viewports.end())
+        v.viewports.push_back(viewport);
+      return;
+    }
+  }
+  found->push_back({matrix, {viewport}, 1});
+}
+
+// The view most draws were drawn with, when at least two were.
+std::optional<ViewDraws> MostViewDraws(const std::vector<ViewDraws>& found)
+{
+  const ViewDraws* best = nullptr;
+  for (const ViewDraws& v : found)
+  {
+    if (!best || v.draws > best->draws)
+      best = &v;
+  }
+  if (!best || best->draws < 2)
+    return std::nullopt;
+  return *best;
+}
+
+// The frame's draws drawn with one of these views (a patch's reads of the game camera) as their
+// matrix: RenderWare draws its level with the camera's view alone. Their own matrix (exactly what
+// was drawn), their viewports, and how many.
+std::optional<ViewDraws> FindViewDraws(const Frame& f, std::span<const Affine> views)
+{
+  if (views.empty())
+    return std::nullopt;
+  std::vector<ViewDraws> found;
+  for (const RetainedDraw& d : f.draws)
+  {
+    if (!ShowsCamera(d) || !d.cpu_vertices.empty())
+      continue;
+    const std::optional<Affine> matrix = SingleTransform(f, d);
+    if (!matrix ||
+        std::ranges::none_of(views, [&](const Affine& view) { return SameView(*matrix, view); }))
+    {
+      continue;
+    }
+    AddViewDraw(&found, *matrix, ViewportKey(d));
+  }
+  return MostViewDraws(found);
+}
+
+// Whether two camera motions are the same, within the estimate's tolerance.
+bool SameMotion(const Affine& a, const Affine& b, float translation_tolerance)
+{
+  float d2 = 0.0f, t2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      if (!(std::abs(a[r * 4 + c] - b[r * 4 + c]) <= 2.0e-3f))
+        return false;
+    }
+    const float d = a[r * 4 + 3] - b[r * 4 + 3];
+    d2 += d * d;
+    t2 += b[r * 4 + 3] * b[r * 4 + 3];
+  }
+  const float limit = translation_tolerance + 1.0e-3f * std::sqrt(t2);
+  return d2 <= limit * limit;
+}
+
 // rotations: the motions without their translation, for skyboxes (IsSkybox): they move with the
 // camera, and the eye rows' translation that would take the camera's away is not applied to them.
-// cut: set when a viewport's camera cut (IsCameraCut).
-std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous, float upm,
+// cut: set when a viewport's camera cut (IsCameraCut). The game's camera, when a patch reads it
+// (Frame::engine_views), wins over the estimate from the draws in its viewport.
+std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
+                                            const MatchOptions& options,
                                             std::vector<Affine>* motions,
                                             std::vector<Affine>* rotations, bool* cut)
 {
+  const float upm = options.upm;
   std::vector<u64> keys;
   const auto group = [&keys](u64 key) {
     const auto it = std::ranges::find(keys, key);
@@ -1755,6 +1898,45 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     }
     partners.emplace_back(&d, p);
   }
+
+  // The game's camera (vr.set_interpolation_camera): each frame's view, from the draws drawn with
+  // it alone. The previous frame's from the views read until this seal (its own field has passed:
+  // in single core a frame is sealed before the field that reads its camera); this frame's from
+  // them too, or else from the draws whose partner had the previous view.
+  std::optional<Affine> engine_motion;
+  if (!frame.engine_views.empty())
+  {
+    if (!previous.engine_view)
+      previous.engine_view = FindViewDraws(previous, frame.engine_views);
+    if (!frame.engine_view)
+      frame.engine_view = FindViewDraws(frame, frame.engine_views);
+    if (!frame.engine_view && previous.engine_view)
+    {
+      std::vector<ViewDraws> found;
+      for (const auto& [current_draw, p] : partners)
+      {
+        if (!current_draw->cpu_vertices.empty())
+          continue;
+        const std::optional<Affine> before = SingleTransform(previous, *p);
+        if (!before || !SameView(*before, previous.engine_view->view))
+          continue;
+        if (const std::optional<Affine> now = SingleTransform(frame, *current_draw))
+          AddViewDraw(&found, *now, ViewportKey(*current_draw));
+      }
+      frame.engine_view = MostViewDraws(found);
+    }
+    if (frame.engine_view && previous.engine_view)
+    {
+      if (const std::optional<Affine> inverse = InvertAffine(previous.engine_view->view))
+      {
+        // The camera's motion in view space, whatever viewport the frame is drawn in.
+        engine_motion = MultiplyAffine(frame.engine_view->view, *inverse);
+        for (const u64 viewport : frame.engine_view->viewports)
+          group(viewport);
+      }
+    }
+  }
+
   const u32 fit_stride = std::max<u32>(1, (fit_candidates + MAX_FITS - 1) / MAX_FITS);
   u32 fit_index = 0;
   for (const auto& [current_draw, p] : partners)
@@ -1792,6 +1974,8 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
     const float* t = &d.match_transform[0];
     distances[g].push_back(std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]));
   }
+  pairs.resize(keys.size());
+  distances.resize(keys.size());
 
   // Each viewport's motion, and its blend for the replays.
   std::vector<s8> camera_of_group(keys.size(), -1);
@@ -1801,11 +1985,37 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
   for (size_t g = 0; g < keys.size() && frame.cameras.size() < 127; ++g)
   {
     CameraEstimateReport report;
-    const std::optional<CameraMotion> estimate =
-        EstimateCameraMotion(pairs[g], 0.02f * std::max(upm, 0.0001f), &report, distances[g]);
+    std::optional<CameraMotion> estimate;
+    const float tolerance = 0.02f * std::max(upm, 0.0001f);
+    if (engine_motion && std::ranges::find(frame.engine_view->viewports, keys[g]) !=
+                             frame.engine_view->viewports.end())
+    {
+      // The game's camera. What the estimate finds from the draws, for the log.
+      estimate = CameraMotion{*engine_motion, 0};
+      ++frame.camera_engine;
+      if (options.camera_estimate)
+      {
+        const std::optional<CameraMotion> guess =
+            EstimateCameraMotion(pairs[g], tolerance, nullptr, distances[g]);
+        if (guess && SameMotion(guess->motion, *engine_motion, tolerance))
+          ++frame.camera_engine_agreed;
+        else
+          ++frame.camera_engine_differed;
+      }
+    }
+    else if (options.camera_estimate)
+    {
+      estimate = EstimateCameraMotion(pairs[g], tolerance, &report, distances[g]);
+      if (estimate && report.far_world)
+        ++frame.camera_far;
+    }
+    else
+    {
+      ++frame.camera_estimate_off;
+      s_state.camera_travel.erase(keys[g]);
+      continue;
+    }
     CameraBlend blend;
-    if (estimate && report.far_world)
-      ++frame.camera_far;
     if (!estimate || !blend.Prepare(estimate->motion))
     {
       if (report.pairs < 8)
@@ -1825,8 +2035,12 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, const Frame& previous,
       continue;
     }
     std::vector<float>& d = distances[g];
-    std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
-    const float scene_distance = d[d.size() / 2];
+    float scene_distance = 0.0f;
+    if (!d.empty())
+    {
+      std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+      scene_distance = d[d.size() / 2];
+    }
     State::CameraTravel& travel = s_state.camera_travel[keys[g]];
     const bool known = travel.sequence != 0 && travel.sequence + 1 == frame.sequence;
     const bool camera_cut =
@@ -2166,8 +2380,9 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
 }
 
 // Returns false when the frame does not continue the previous one (a camera cut).
-bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
+bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& options)
 {
+  const float upm = options.upm;
   // A draw moving more than 3 m in one frame near the camera is a cut.
   const TranslationGate gate{3.0f * std::max(upm, 0.0001f), 0.25f};
 
@@ -2175,7 +2390,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
   std::vector<Affine> motions, rotations;
   bool cut = false;
   const std::vector<const Affine*> previous_motion =
-      FindCameraMotion(frame, previous, upm, &motions, &rotations, &cut);
+      FindCameraMotion(frame, previous, options, &motions, &rotations, &cut);
   if (cut)
   {
     // Shown as it is: blending across a cut draws the scene between two shots.
@@ -2286,7 +2501,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, float upm)
     // camera puts it (its matrix is the same identity in both frames).
     if (IsViewSpaceMesh(draw))
     {
-      if (!draw.cpu_vertices.empty() && !s_state.unstable_families.contains(draw.family_id) &&
+      if (options.vertex_blends && !draw.cpu_vertices.empty() &&
+          !s_state.unstable_families.contains(draw.family_id) &&
           PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
       {
         ++blended;
@@ -3037,6 +3253,10 @@ void CompleteMatch()
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;
   st.camera_far += frame.camera_far;
+  st.camera_engine += frame.camera_engine;
+  st.camera_engine_agreed += frame.camera_engine_agreed;
+  st.camera_engine_differed += frame.camera_engine_differed;
+  st.camera_estimate_off += frame.camera_estimate_off;
   st.camera_split += frame.camera_split;
   st.camera_split_pairs += frame.camera_split_pairs;
   st.camera_split_inliers += frame.camera_split_inliers;
@@ -3097,6 +3317,7 @@ void Seal()
   s.last_seal_us = now;
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
   frame.sequence = ++s.sequence;
+  frame.engine_views = InterpolationCameraSource::GetRecent();
   // The frame sealed before: its match done (long ago, normally) before it is read again.
   WaitForMatch();
 
@@ -3131,14 +3352,16 @@ void Seal()
   {
     // On the worker; the replays wait for it (ServiceReplayRequest). The world scale is read
     // here: the video thread owns it.
-    const float upm =
-        g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter;
+    const MatchOptions options{
+        .upm = g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter,
+        .camera_estimate = g_ActiveConfig.vr_frame_interpolation_camera_estimate,
+        .vertex_blends = g_ActiveConfig.vr_frame_interpolation_vertex_blends};
     s.match_pending = true;
     s.match_seal_us = now;
     Frame* const sealed = &frame;
-    s.matcher.Run([sealed, previous, upm] {
+    s.matcher.Run([sealed, previous, options] {
       const u64 start = Common::Timer::NowUs();
-      sealed->continuous = MatchWithPrevious(*sealed, *previous, upm);
+      sealed->continuous = MatchWithPrevious(*sealed, *previous, options);
       s_state.match_duration_us = Common::Timer::NowUs() - start;
       // A request that came during the match waits in the mailbox: the GPU loop may be asleep
       // until the game's next commands (a 30 fps game's video thread idles most of the time;

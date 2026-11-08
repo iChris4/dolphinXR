@@ -273,6 +273,10 @@ const Info<bool> GFX_VR_FRAME_INTERPOLATION_LOG{{System::GFX, "VR", "FrameInterp
                                                 false};
 const Info<bool> GFX_VR_FRAME_INTERPOLATION_DUMP{{System::GFX, "VR", "FrameInterpolationDump"},
                                                  false};
+const Info<bool> GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE{
+    {System::GFX, "VR", "FrameInterpolationCameraEstimate"}, true};
+const Info<bool> GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS{
+    {System::GFX, "VR", "FrameInterpolationVertexBlends"}, true};
 #if defined(__ANDROID__) && defined(ENABLE_VR)
 constexpr bool DEFAULT_VR_ANDROID_DIRECT_TO_HMD = true;
 constexpr bool DEFAULT_IMMEDIATE_XFB = true;

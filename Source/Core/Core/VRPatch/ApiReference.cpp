@@ -238,6 +238,18 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
       every frame is drawn from its own camera whatever the CPU and GPU threads' lag. The Shadow
       first-person patch (GUP) is the model: 3 entries, with the pair's root for the weapon's
       hand too.
+  vr.set_interpolation_camera(matrix [, kind]) -> bool   -- this field's game camera for frame
+      interpolation: a GameCube Mtx address, or a table of its 12 numbers (rows first), kind
+      "view" (default: world -> view, what the game multiplies its models by) or "world" (the
+      camera's transform). Call it every field with the view of the frame drawn last. The
+      matcher keeps the last 16 fields' views and finds each frame's among the frame's draws:
+      the view some of them use as their matrix exactly (RenderWare draws its level with the view
+      alone), or the matrix of the draws whose matrix was the frame before's view. The camera's
+      motion between two frames found so replaces the estimate from the draws (no need to know
+      which field a frame is: the video thread lags the CPU). Build the view as the game does:
+      the rotation must match the draws' to 1e-4. A frame without such draws gets the estimate.
+      False (one warning per load) when it is not readable or not a transform. Sonic Heroes'
+      patch (G9S/interpolation-camera.lua) is the model.
   vr.camera_anchor_active() -> bool   -- the Camera Anchor setting is on and a VR session runs in
       stereo: only then does an anchor move the view (and hide the manifest's `hide` draws).
   vr.camera_anchor() -> r00, r01, r02, tx, r10, ..., tz or nil   -- the anchor this patch composed
@@ -250,7 +262,11 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
   Do not combine "level"/"fixed"/"full" with vr.set_camera_pitch_source: they already remove the
   game camera's pitch.
 
-pad / wiimote / nunchuk (emulated controllers, port 1-4; held until changed or released, under the
+)";
+
+// The VR section is two literals: MSVC limits one to 16 KB.
+constexpr std::string_view INPUT =
+    R"(pad / wiimote / nunchuk (emulated controllers, port 1-4; held until changed or released, under the
 agent's press_input; names as in Dolphin's controller settings, "Group/Control" when ambiguous)
   pad.set_button(port, name [, pressed])  -- pressed=false stops holding (the user's input returns)
   pad.set_value(port, name, value 0-1)    -- forces a value (0 = released even if the user presses)
@@ -307,8 +323,8 @@ Typical patch (an object follows a controller):
 
 const std::string& Joined()
 {
-  static const std::string text =
-      std::string(FORMAT) + std::string(MEMORY) + std::string(VR) + std::string(MATH);
+  static const std::string text = std::string(FORMAT) + std::string(MEMORY) + std::string(VR) +
+                                  std::string(INPUT) + std::string(MATH);
   return text;
 }
 }  // namespace

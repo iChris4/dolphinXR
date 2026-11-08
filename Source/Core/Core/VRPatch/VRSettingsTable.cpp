@@ -71,6 +71,12 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_FRAME_INTERPOLATION,
             "every headset frame draws the last game frame again from its own head pose, with "
             "moving objects blended between the game's last two frames"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE,
+            "interpolation: the camera's motion estimated from the draws where a VR patch does not "
+            "give it (off: every draw blends its own matrices)"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS,
+            "interpolation: meshes the game transforms itself blended vertex by vertex (off: drawn "
+            "as in the frame)"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT,
             "debug: fixed interpolation weight from 0 (previous frame) to 1, < 0 = live"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_LOG, "debug: XRInterp log line every second"),

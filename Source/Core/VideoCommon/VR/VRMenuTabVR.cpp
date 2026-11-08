@@ -318,6 +318,20 @@ private:
         "Costs one more drawing of the scene per refresh. D3D12 and Vulkan (PC), without "
         "passthrough.",
         Config::GFX_VR_FRAME_INTERPOLATION, touched);
+    MenuWidgets::Checkbox(
+        "Interpolation: Estimate Camera",
+        "Frame Interpolation finds the game camera's motion between two frames from the scenery "
+        "that did not move, and moves every draw with it. Off: each draw blends its own matrices "
+        "(for a scene that is mostly one vehicle, or a game where the estimate picks the wrong "
+        "motion). A VR patch that reads the game's camera (Sonic Heroes) gives it exactly, "
+        "whatever this setting.",
+        Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE, touched);
+    MenuWidgets::Checkbox(
+        "Interpolation: Blend Vertices",
+        "Meshes the game moves with the CPU (the characters' bodies in Sonic games) are blended "
+        "vertex by vertex. Off: they are drawn as in the game's frame, with the camera's motion "
+        "only (for meshes whose pieces come apart).",
+        Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS, touched);
   }
 
   static void DrawRendering(MenuWidgets::TouchedKeys* touched)
