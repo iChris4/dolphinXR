@@ -2879,8 +2879,11 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   {
     // On a monitor there are no VR routes: the scene is what the game draws in perspective
     // (Aurora's rule) and the overrides do not put on a screen (Sonic Heroes' HUD is in
-    // perspective), and no skybox verdict.
-    draw.interpolable = xfmem.projection.type == ProjectionType::Perspective && !input.overlay;
+    // perspective), and no skybox verdict. Perspective by the projection the draw's vertex block
+    // holds: its last row is (0, 0, -1, 0), an orthographic one (0, 0, 0, 1).
+    const VSBlock& block = frame.vs_blocks[draw.vs_block];
+    draw.interpolable =
+        block.projection[3][2] != 0.0f && block.projection[3][3] == 0.0f && !input.overlay;
     draw.skybox = false;
   }
   draw.combined_id = input.identity.combined;
