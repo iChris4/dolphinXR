@@ -90,6 +90,10 @@ struct Manifest
   // Textures of the draws hidden while the patch's Camera Anchor holds the VR camera: the head the
   // view is in.
   std::vector<u64> hide_textures;
+  // The patch only reads the game (read_only = true): its memory writes fail, and its controller
+  // holds, setting changes, pointer and Camera Anchor are ignored, so it cannot change the
+  // emulation. It keeps running while a movie (TAS input) records or plays.
+  bool read_only = false;
 
   const SettingDef* FindSetting(std::string_view name) const;
 };

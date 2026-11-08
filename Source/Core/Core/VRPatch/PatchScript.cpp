@@ -479,6 +479,16 @@ bool ReadManifestTable(lua_State* L, ScriptContext* context)
   manifest.scratch_bytes =
       (static_cast<u32>(scratch) + SCRATCH_ALIGNMENT - 1) & ~(SCRATCH_ALIGNMENT - 1);
 
+  double read_only = 0;
+  if (!ReadNumber(L, table, "read_only", &read_only, context))
+    return false;
+  manifest.read_only = read_only != 0;
+  if (manifest.read_only &&
+      (manifest.scratch_bytes != 0 || !manifest.reserve.empty() || !manifest.gecko_lines.empty()))
+  {
+    return Fail(context, "a read_only patch has no scratch, reserve or gecko lines");
+  }
+
   if (lua_getfield(L, table, "settings") != LUA_TNIL)
   {
     if (!lua_istable(L, -1))

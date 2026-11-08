@@ -39,6 +39,9 @@ patch = {
   hide = {texture = {"d7f168afaf5c673a"}},  -- texture hashes of the draws hidden while the patch's
                                           -- Camera Anchor holds the VR camera (the head the view
                                           -- is in); they reappear when it lets go
+  read_only = true,            -- it only reads the game: mem writes fail, its controller holds,
+                               -- vr.set_setting, pointer and Camera Anchor are ignored, and it
+                               -- keeps running during a movie (TAS); no scratch, reserve or gecko
 }
 
 function on_load() end          -- first field with memory after the patch starts (and after a

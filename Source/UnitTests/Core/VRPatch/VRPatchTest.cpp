@@ -15,6 +15,8 @@
 #include <variant>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include "Core/VRPatch/GeckoRegion.h"
 #include "Core/VRPatch/MemoryAccess.h"
 #include "Core/VRPatch/PatchIni.h"
@@ -1233,4 +1235,41 @@ TEST(VRPatch, StickLeftAndRightTurnTheView)
   EXPECT_EQ(status.stickY, 228);
   StickTurn::Set(std::nullopt);
   EXPECT_EQ(StickTurn::TakeTurnDegrees(), 0.0f);
+}
+
+TEST(VRPatch, ReadsTheReadOnlyFlag)
+{
+  const auto read = ReadManifest("patch = {title = 'x', read_only = true}", "camera");
+  ASSERT_TRUE(std::holds_alternative<Manifest>(read)) << std::get<std::string>(read);
+  EXPECT_TRUE(std::get<Manifest>(read).read_only);
+  const auto plain = ReadManifest("patch = {title = 'x'}", "plain");
+  ASSERT_TRUE(std::holds_alternative<Manifest>(plain));
+  EXPECT_FALSE(std::get<Manifest>(plain).read_only);
+  // A read-only patch writes nothing of its own.
+  for (const char* field :
+       {"scratch = 0x10", "reserve = {{0x80002300, 0x80002400}}", "gecko = {'04001234 00000001'}"})
+  {
+    SCOPED_TRACE(field);
+    EXPECT_TRUE(std::holds_alternative<std::string>(
+        ReadManifest(fmt::format("patch = {{title = 'x', read_only = true, {}}}", field), "bad")));
+  }
+}
+
+TEST(VRPatch, ReadOnlyMemoryRefusesWrites)
+{
+  Harness h;
+  h.memory.Set32(0x80101000, 7);
+  ReadOnlyMemoryAccess read_only(h.memory);
+  h.env.memory = &read_only;
+  PatchScript script("camera");
+  ASSERT_TRUE(h.Load(script, R"(
+    function on_frame()
+      assert(mem.u32(0x80101000) == 7)
+      assert(mem.write_u32(0x80101000, 9) == false)
+      assert(mem.write_f32(0x80101000, 1.5) == false)
+    end
+  )")) << script.Error();
+  EXPECT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  EXPECT_EQ(h.memory.Get32(0x80101000), 7u);
+  EXPECT_EQ(h.memory.writes, 1u);
 }

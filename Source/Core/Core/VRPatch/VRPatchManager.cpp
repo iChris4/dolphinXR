@@ -330,6 +330,8 @@ public:
   // Under `run_mutex`.
   std::vector<std::unique_ptr<RunningPatch>> patches;
   std::string block_reason;
+  // The read_only patches run despite the block (a movie).
+  bool block_allows_read_only = false;
   std::map<std::pair<PadDevice, u8>, std::vector<AgentServer::AgentInput::HeldControl>> pad_holds;
   u64 pad_signature = 0;
   std::set<std::pair<PadDevice, u8>> attach_failures;
@@ -447,8 +449,11 @@ void PublishStopped(const std::string& id, PatchState state, std::string status)
 }
 
 // Why no patch may run now ("" = they may).
-std::string BlockReason(Core::System& system)
+// Why patches cannot run now (empty: they can). *read_only_run: the read_only patches still run
+// (they cannot change the emulation a movie records or replays).
+std::string BlockReason(Core::System& system, bool* read_only_run)
 {
+  *read_only_run = false;
   if (NetPlay::IsNetPlayRunning())
     return "netplay is running";
 #ifdef USE_RETRO_ACHIEVEMENTS
@@ -456,7 +461,10 @@ std::string BlockReason(Core::System& system)
     return "RetroAchievements hardcore mode is on";
 #endif
   if (system.GetMovie().IsMovieActive())
+  {
+    *read_only_run = true;
     return "a movie (TAS input) is recording or playing";
+  }
   return {};
 }
 
@@ -626,7 +634,7 @@ void UpdatePadHolds()
   std::map<std::pair<PadDevice, u8>, std::vector<AI::HeldControl>> holds;
   for (const auto& patch : m.patches)
   {
-    if (!patch->script || patch->state != PatchState::Running)
+    if (!patch->script || patch->state != PatchState::Running || patch->manifest.read_only)
       continue;
     for (const auto& [key, value] : patch->script->GetPadHolds())
     {
@@ -680,7 +688,7 @@ void UpdatePointerKeptOnScreen()
   bool keep = false;
   for (const auto& patch : GetManager().patches)
   {
-    if (patch->script && patch->state == PatchState::Running)
+    if (patch->script && patch->state == PatchState::Running && !patch->manifest.read_only)
       keep = keep || patch->script->KeepsPointerOnScreen();
   }
   Wiimote::SetOpenXRPointerKeptOnScreen(keep);
@@ -706,7 +714,7 @@ void UpdateCameraAnchorSource(const VRInputFrame* input = nullptr)
     std::optional<VR::CameraAnchorMath::FramePairs> anchor_pairs;
     const std::optional<VR::CameraAnchorMath::Anchor> anchor =
         patch->script->TakeCameraAnchor(&anchor_pairs);
-    if (anchor && !published)
+    if (anchor && !published && !patch->manifest.read_only)
     {
       published = anchor;
       pairs = anchor_pairs;
@@ -782,7 +790,10 @@ void UpdatePatchFlags()
 
 void ApplySettingRequests(RunningPatch& patch)
 {
-  for (SettingRequest& request : patch.script->TakeSettingRequests())
+  std::vector<SettingRequest> requests = patch.script->TakeSettingRequests();
+  if (patch.manifest.read_only)
+    return;
+  for (SettingRequest& request : requests)
   {
     Core::QueueHostJob([key = std::move(request.key),
                         value = std::move(request.value)](Core::System&) {
@@ -910,7 +921,7 @@ void StartPatch(const std::string& id, SourceChoice choice, const PatchValues& v
     fail(PatchState::Error, "not for this game: " + mismatch);
     return;
   }
-  if (!m.block_reason.empty())
+  if (!m.block_reason.empty() && !(manifest.read_only && m.block_allows_read_only))
   {
     fail(PatchState::Blocked, "paused while " + m.block_reason);
     return;
@@ -1081,7 +1092,18 @@ void RecordCallTime(RunningPatch& patch, u64 microseconds, u64 field)
 // call failed.
 bool RunHook(RunningPatch& patch, Hook hook, const ScriptEnvironment& env, u64* total_us)
 {
-  const bool ok = patch.script->Call(hook, env);
+  bool ok;
+  if (patch.manifest.read_only && env.memory)
+  {
+    ReadOnlyMemoryAccess memory(*env.memory);
+    ScriptEnvironment read_only_env = env;
+    read_only_env.memory = &memory;
+    ok = patch.script->Call(hook, read_only_env);
+  }
+  else
+  {
+    ok = patch.script->Call(hook, env);
+  }
   *total_us += patch.script->GetLastCallMicroseconds();
   PublishLog(patch.id, patch.script->TakeLog());
   ApplySettingRequests(patch);
@@ -1226,15 +1248,20 @@ void RunHooks(const ScriptEnvironment& env, bool frame_hooks)
 void HandleBlockReason(Core::System& system, const ScriptEnvironment& env)
 {
   Manager& m = GetManager();
-  std::string reason = BlockReason(system);
+  bool read_only_run = false;
+  std::string reason = BlockReason(system, &read_only_run);
   if (reason == m.block_reason)
     return;
   m.block_reason = std::move(reason);
+  m.block_allows_read_only = read_only_run;
   if (!m.block_reason.empty())
   {
     for (const auto& patch : m.patches)
-      StopPatch(*patch, env, PatchState::Blocked, "paused while " + m.block_reason);
-    m.patches.clear();
+    {
+      if (!(patch->manifest.read_only && read_only_run))
+        StopPatch(*patch, env, PatchState::Blocked, "paused while " + m.block_reason);
+    }
+    std::erase_if(m.patches, [](const auto& p) { return p->state != PatchState::Running; });
     UpdateSharedState();
     UpdatePadHolds();
     UpdateCameraAnchorSource();
@@ -1265,6 +1292,7 @@ void OnGameLoaded(const std::string& game_id, u16 revision, bool is_wii)
   }
   m.field.store(0);
   m.block_reason.clear();
+  m.block_allows_read_only = false;
   m.state_loaded.store(false);
   m.pad_signature = 0;
   m.attach_failures.clear();
