@@ -630,6 +630,63 @@ TEST(FrameInterpolationMatch, DeformedMeshPairsByMaterial)
   EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{0}));
 }
 
+// Strips whose length changes every frame (Sonic Heroes' jet flames: 28 or 29 indices) have a new
+// mesh and material identity each time; their family (pipeline state and textures) pairs them, by
+// their transforms.
+TEST(FrameInterpolationMatch, ResizedStripsPairByFamily)
+{
+  const auto entry = [](u64 id, float x) {
+    MatchEntry e = Entry(id, id + 10, id + 20, Make(0, 1, {x, 40, -200}));
+    e.family = 5;
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {entry(1, 0.0f), entry(2, 60.0f), entry(1, 120.0f)};
+  const std::vector<MatchEntry> current = {entry(2, 2.0f), entry(1, 118.0f), entry(2, 62.0f)};
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{0, 2, 1}));
+
+  // One going and another coming far away (past the gate): not one draw.
+  const std::vector<MatchEntry> gone = {entry(1, 0.0f)};
+  const std::vector<MatchEntry> came = {entry(2, 3000.0f)};
+  EXPECT_EQ(MatchFrames(gone, came, {}), (std::vector<s32>{-1}));
+
+  // A palette draw does not pair by family.
+  MatchEntry palette = entry(2, 1.0f);
+  palette.indexed = true;
+  palette.rows_mask = 1;
+  EXPECT_EQ(MatchFrames(gone, std::vector<MatchEntry>{palette}, {}), (std::vector<s32>{-1}));
+}
+
+// Two enemies' bolts whose lengths swap between the frames (Sonic Heroes' Power Plant: 31 and 37
+// indices): each identity has one bolt in each frame, of different enemies 180 units apart. Past
+// the gate they are not paired; the family pairs each bolt with its own enemy's.
+TEST(FrameInterpolationMatch, LoneLookAlikesPastTheGateWaitForTheirOwn)
+{
+  const TranslationGate gate{150.0f, 0.25f};
+  const auto bolt = [](u64 id, const std::array<float, 3>& t) {
+    MatchEntry e = Entry(id, id + 10, id + 20, Make(0, 1, t));
+    e.family = 9;
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {bolt(31, {13, 96, -389}), bolt(37, {36, 64, -214})};
+  const std::vector<MatchEntry> current = {bolt(37, {13, 97, -388}), bolt(31, {36, 63, -215})};
+  EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1}));
+}
+
+// Two enemies 113 units apart, within the gate, whose bolts swap lengths: each identity has one
+// bolt in each frame, of different enemies. Close partners pair first, by family.
+TEST(FrameInterpolationMatch, CloseResizedPartnersBeforeFarLookAlikes)
+{
+  const TranslationGate gate{150.0f, 0.25f};
+  const auto bolt = [](u64 id, const std::array<float, 3>& t) {
+    MatchEntry e = Entry(id, id + 10, id + 20, Make(0, 1, t));
+    e.family = 9;
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {bolt(31, {36, 19, -223}), bolt(37, {-40, 3, -140})};
+  const std::vector<MatchEntry> current = {bolt(37, {36, 20, -223}), bolt(31, {-40, 4, -140})};
+  EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1}));
+}
+
 TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};

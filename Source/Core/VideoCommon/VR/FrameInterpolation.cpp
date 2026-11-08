@@ -2464,6 +2464,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       e.combined = d.combined_id;
       e.geometry = d.geometry_id;
       e.stable = d.stable_id;
+      e.family = d.family_id;
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();

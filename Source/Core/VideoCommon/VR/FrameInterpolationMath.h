@@ -159,6 +159,9 @@ struct MatchEntry
   u64 combined = 0;
   u64 geometry = 0;
   u64 stable = 0;
+  // The pipeline state and textures alone, whatever the mesh and its size (0 = unknown): a strip
+  // whose length changes every frame (Sonic Heroes' jet flames, 28 or 29 indices).
+  u64 family = 0;
   // A matrix palette draw: the transform rows (64 rows of the XF matrix memory) and the first rows
   // of the matrices its vertices use (bit i: rows i, i + 1, i + 2).
   bool indexed = false;
@@ -176,11 +179,13 @@ struct MatchStats
   u32 matched = 0;
 };
 
-// For each current entry, the previous entry it continues, or -1. Three passes: the same draw
+// For each current entry, the previous entry it continues, or -1. Four passes: the same draw
 // (combined), the same mesh (geometry), the same material (stable, where draws are also paired in
-// submission order when there are too many to compare). Within a group of look-alike draws the
-// closest transforms pair first, or the submission order when there are as many in both frames and
-// it pairs them closer in total.
+// submission order when there are too many to compare), then for one-matrix draws the same family
+// whatever the mesh's size, by their transforms only (within the gate). The four passes run first
+// within a sixth of the gate (close partners, whatever their identity), then within the gate.
+// Within a group of look-alike draws the closest transforms pair first, or the submission order
+// when there are as many in both frames and it pairs them closer in total.
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                              std::span<const MatchEntry> current, const TranslationGate& gate,
                              MatchStats* stats = nullptr);

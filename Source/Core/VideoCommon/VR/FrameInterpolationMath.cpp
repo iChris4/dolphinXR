@@ -936,110 +936,147 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
   {
     Combined,
     Geometry,
-    Stable
+    Stable,
+    Family
   };
   const auto key_of = [](const MatchEntry& e, Pass pass) {
-    return pass == Pass::Combined ? e.combined : pass == Pass::Geometry ? e.geometry : e.stable;
+    switch (pass)
+    {
+    case Pass::Combined:
+      return e.combined;
+    case Pass::Geometry:
+      return e.geometry;
+    case Pass::Stable:
+      return e.stable;
+    case Pass::Family:
+    default:
+      // One-matrix draws only: a palette's rows belong to its mesh.
+      return e.indexed ? 0 : e.family;
+    }
   };
 
-  for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable})
+  // Close partners first, whatever the pass: a draw whose identity changed (a strip whose length
+  // changes every frame) finds its own successor by family before a look-alike of another object
+  // within the full gate takes its place (Sonic Heroes' Power Plant: the bolts of two enemies 113
+  // units apart crossed, and the wrong pair's prediction crossed the next frame's too). Then
+  // within the full gate, the draws that had no close candidate at all (a fast object without a
+  // prediction); not those whose close candidates went to closer draws (a new row of grass, a new
+  // bolt), which would take whatever is left within the gate.
+  const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
+  std::vector<bool> had_close(current.size(), false);
+  for (const bool close_phase : {true, false})
   {
-    groups.clear();
-    for (u32 i = 0; i < current.size(); ++i)
+    const TranslationGate& phase_gate = close_phase ? tight : gate;
+    for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family})
     {
-      const u64 key = key_of(current[i], pass);
-      if (match[i] < 0 && key != 0)
-        groups[key].current.push_back(i);
-    }
-    if (groups.empty())
-      continue;
-    for (u32 i = 0; i < previous.size(); ++i)
-    {
-      if (previous_taken[i])
-        continue;
-      const auto it = groups.find(key_of(previous[i], pass));
-      if (it != groups.end())
-        it->second.previous.push_back(i);
-    }
-
-    for (auto& [key, group] : groups)
-    {
-      if (group.previous.empty())
-        continue;
-      // One of each: the same draw (the blend itself rejects teleports and cuts).
-      if (group.previous.size() == 1 && group.current.size() == 1)
+      groups.clear();
+      for (u32 i = 0; i < current.size(); ++i)
       {
-        const u32 p = group.previous[0], c = group.current[0];
-        if (previous[p].indexed == current[c].indexed &&
-            (!current[c].indexed || previous[p].rows_mask == current[c].rows_mask))
-        {
-          match[c] = static_cast<s32>(p);
-          previous_taken[p] = true;
-        }
+        const u64 key = key_of(current[i], pass);
+        if (match[i] < 0 && key != 0 && (close_phase || !had_close[i]))
+          groups[key].current.push_back(i);
+      }
+      if (groups.empty())
         continue;
+      for (u32 i = 0; i < previous.size(); ++i)
+      {
+        if (previous_taken[i])
+          continue;
+        const auto it = groups.find(key_of(previous[i], pass));
+        if (it != groups.end())
+          it->second.previous.push_back(i);
       }
 
+      for (auto& [key, group] : groups)
       {
-        // Look-alike draws (crowds, item boxes, speed lines, grass): the closest transforms pair
-        // first; in a large group, each with those around it.
-        edges.clear();
-        if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+        if (group.previous.empty())
+          continue;
+        // One of each: the same draw, when it is within the gate. Past it, both stay for the later
+        // passes: strips whose length changes every frame (Sonic Heroes' electric bolts, 31 or 37
+        // indices) put one bolt of each of two enemies in a group, and pairing them across left
+        // both bolts unblended. Not by family: one draw going and another of the same material
+        // coming are not one.
+        if (group.previous.size() == 1 && group.current.size() == 1 && pass != Pass::Family)
         {
-          for (const u32 c : group.current)
+          const u32 p = group.previous[0], c = group.current[0];
+          if (previous[p].indexed == current[c].indexed &&
+              (!current[c].indexed || previous[p].rows_mask == current[c].rows_mask) &&
+              std::isfinite(EntryDistance(previous[p], current[c], phase_gate)))
           {
-            for (const u32 p : group.previous)
+            match[c] = static_cast<s32>(p);
+            previous_taken[p] = true;
+            had_close[c] = true;
+          }
+          continue;
+        }
+
+        {
+          // Look-alike draws (crowds, item boxes, speed lines, grass): the closest transforms pair
+          // first; in a large group, each with those around it.
+          edges.clear();
+          if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+          {
+            for (const u32 c : group.current)
             {
-              const double d = EntryDistance(previous[p], current[c], gate);
-              if (std::isfinite(d))
-                edges.push_back({d, p, c});
+              for (const u32 p : group.previous)
+              {
+                const double d = EntryDistance(previous[p], current[c], phase_gate);
+                if (std::isfinite(d))
+                  edges.push_back({d, p, c});
+              }
             }
           }
-        }
-        else
-        {
-          NearbyEdges(previous, current, group.previous, group.current, gate, &edges);
-        }
-        std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
-          return a.distance < b.distance ||
-                 (a.distance == b.distance &&
-                  (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
-        });
-        std::vector<std::pair<u32, u32>> closest;
-        double closest_cost = 0.0;
-        for (const Edge& e : edges)
-        {
-          if (match[e.current] >= 0 || previous_taken[e.previous])
-            continue;
-          match[e.current] = static_cast<s32>(e.previous);
-          previous_taken[e.previous] = true;
-          closest.emplace_back(e.previous, e.current);
-          closest_cost += e.distance;
-        }
-        // As many in both frames: the game may draw them in the same order (a character's two
-        // shoes, whose closest pairs cross as the feet pass each other). That order, when it
-        // pairs them all closer in total. Not in a large group: draws leaving and entering the
-        // view shift the order (grass).
-        if (group.previous.size() == group.current.size() &&
-            group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
-        {
-          double ordered_cost = 0.0;
-          for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
+          else
           {
-            ordered_cost +=
-                EntryDistance(previous[group.previous[i]], current[group.current[i]], gate);
+            NearbyEdges(previous, current, group.previous, group.current, phase_gate, &edges);
           }
-          if (std::isfinite(ordered_cost) &&
-              (closest.size() < group.current.size() || ordered_cost <= closest_cost))
+          if (close_phase)
           {
-            for (const auto& [p, c] : closest)
+            for (const Edge& e : edges)
+              had_close[e.current] = true;
+          }
+          std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
+            return a.distance < b.distance ||
+                   (a.distance == b.distance &&
+                    (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
+          });
+          std::vector<std::pair<u32, u32>> closest;
+          double closest_cost = 0.0;
+          for (const Edge& e : edges)
+          {
+            if (match[e.current] >= 0 || previous_taken[e.previous])
+              continue;
+            match[e.current] = static_cast<s32>(e.previous);
+            previous_taken[e.previous] = true;
+            closest.emplace_back(e.previous, e.current);
+            closest_cost += e.distance;
+          }
+          // As many in both frames: the game may draw them in the same order (a character's two
+          // shoes, whose closest pairs cross as the feet pass each other). That order, when it
+          // pairs them all closer in total. Not in a large group: draws leaving and entering the
+          // view shift the order (grass).
+          if (group.previous.size() == group.current.size() &&
+              group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+          {
+            double ordered_cost = 0.0;
+            for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
             {
-              match[c] = -1;
-              previous_taken[p] = false;
+              ordered_cost +=
+                  EntryDistance(previous[group.previous[i]], current[group.current[i]], phase_gate);
             }
-            for (size_t i = 0; i < group.current.size(); ++i)
+            if (std::isfinite(ordered_cost) &&
+                (closest.size() < group.current.size() || ordered_cost <= closest_cost))
             {
-              match[group.current[i]] = static_cast<s32>(group.previous[i]);
-              previous_taken[group.previous[i]] = true;
+              for (const auto& [p, c] : closest)
+              {
+                match[c] = -1;
+                previous_taken[p] = false;
+              }
+              for (size_t i = 0; i < group.current.size(); ++i)
+              {
+                match[group.current[i]] = static_cast<s32>(group.previous[i]);
+                previous_taken[group.previous[i]] = true;
+              }
             }
           }
         }
