@@ -1625,3 +1625,302 @@ TEST(SonicAdventureWideCullingPatch, WarnsAboutAFormerCodeStillOn)
   }
   EXPECT_TRUE(cull.Warned("turn them off"));
 }
+
+// ---- Sonic Heroes: wide culling (Data/Sys/VRPatches/G9S/wide-culling.lua) ----
+
+namespace
+{
+constexpr u32 HC_HOOK = 0x8019CA04;
+constexpr u32 HC_HOOK_ORIGINAL = 0x4BFFEFF9;  // bl 8019B9FC, the frustum builder
+constexpr u32 HC_SCRATCH = 0x80002D30;
+constexpr u32 HC_SCRATCH_SIZE = 0x2C0;
+constexpr u32 HC_ARMED = HC_SCRATCH;
+constexpr u32 HC_PLANES = HC_SCRATCH + 0x10;
+constexpr u32 HC_CORNERS = HC_SCRATCH + 0x70;
+constexpr u32 HC_GAME_CAMERA = 0x803ECD24;
+constexpr u32 HC_CAMERA = 0x80E311C0;
+
+using Vec3 = std::array<float, 3>;
+
+// A frustum in the world: the planes (normal, distance) and corners the routine writes into the
+// camera.
+struct WorldFrustum
+{
+  std::array<std::array<float, 4>, 6> planes;
+  std::array<Vec3, 8> corners;
+};
+
+// RenderWare's frame of a camera whose GX view is `view`: its rows right, up, at and position
+// (right points to the screen's left, the camera looks along at).
+struct CameraFrame
+{
+  Vec3 right, up, at, position;
+};
+
+CameraFrame FrameOf(const Mtx34& view)
+{
+  const Mtx34 w = *VR::CameraAnchorMath::Invert(view);
+  return {{-w[0], -w[4], -w[8]}, {w[1], w[5], w[9]}, {-w[2], -w[6], -w[10]}, {w[3], w[7], w[11]}};
+}
+
+// Sonic Heroes' code around the hook, its game camera (far plane 10000) and the PSVR2's eyes.
+struct HeroesCulling
+{
+  HeroesCulling()
+  {
+    constexpr std::array<std::array<u32, 2>, 8> code = {{{0x8019C9F4, 0x2C000001},
+                                                         {0x8019C9FC, 0x4BFFF7E5},
+                                                         {0x8019CA00, 0x7FE3FB78},
+                                                         {0x8019CA08, 0x48000010},
+                                                         {0x8019CA24, 0x4BFFD475},
+                                                         {0x8019B9FC, 0x9421FF70},
+                                                         {0x8019BA50, 0x80A30004},
+                                                         {0x8019BCAC, 0x907E0094}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    memory.Write32(HC_HOOK, HC_HOOK_ORIGINAL);
+    memory.Write32(HC_GAME_CAMERA, HC_CAMERA);
+    memory.Write32(HC_CAMERA + 0x84, std::bit_cast<u32>(10000.0f));
+    constexpr float RAD = 0.01745329252f;
+    input.eyes[0] = {true, {-61.5f * RAD, 43.4f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, 0, 0, 1}};
+    input.eyes[1] = {true, {-43.4f * RAD, 61.5f * RAD, 53.0f * RAD, -53.0f * RAD}, {0, 0, 0, 1}};
+    input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    input.view_units_per_meter = 10.0f;
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "G9SE8P";
+    env.field = 1;
+    env.units_per_meter = 50;
+    env.scratch_base = HC_SCRATCH;
+    env.scratch_size = HC_SCRATCH_SIZE;
+  }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/G9S/wide-culling.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  void Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+  }
+
+  void SetSetting(const std::string& name, double value)
+  {
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting(name), value));
+  }
+
+  float F32(u32 address) const { return std::bit_cast<float>(memory.Read32(address).value_or(0)); }
+
+  u32 Armed() const { return memory.Read32(HC_ARMED).value_or(99); }
+
+  // What the routine writes into the camera when the game builds its frustum from `frame`: the
+  // patch's planes and corners turned by the frame.
+  WorldFrustum Turned(const CameraFrame& frame) const
+  {
+    const auto turn = [&](u32 address, bool point) {
+      const float x = F32(address), y = F32(address + 4), z = F32(address + 8);
+      Vec3 v;
+      for (u32 i = 0; i < 3; ++i)
+      {
+        v[i] = x * frame.right[i] + y * frame.up[i] + z * frame.at[i] +
+               (point ? frame.position[i] : 0.0f);
+      }
+      return v;
+    };
+    WorldFrustum world;
+    for (u32 i = 0; i < 6; ++i)
+    {
+      const Vec3 n = turn(HC_PLANES + i * 16, false);
+      const float distance = F32(HC_PLANES + i * 16 + 12) + n[0] * frame.position[0] +
+                             n[1] * frame.position[1] + n[2] * frame.position[2];
+      world.planes[i] = {n[0], n[1], n[2], distance};
+    }
+    for (u32 i = 0; i < 8; ++i)
+      world.corners[i] = turn(HC_CORNERS + i * 12, true);
+    return world;
+  }
+
+  bool Warned(const std::string& text)
+  {
+    bool warned = false;
+    for (const LogLine& line : script.TakeLog())
+      warned |= line.level == 1 && line.text.find(text) != std::string::npos;
+    return warned;
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"wide-culling"};
+};
+
+Vec3 Normal(const std::array<float, 4>& plane)
+{
+  return {plane[0], plane[1], plane[2]};
+}
+
+Vec3 Mix(float a, const Vec3& u, float b, const Vec3& v)
+{
+  return {a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2]};
+}
+
+Vec3 Column(const Mtx34& m, u32 c)
+{
+  return {m[c], m[4 + c], m[8 + c]};
+}
+}  // namespace
+
+// The builder's call goes to the patch's routine in the scratch memory, and comes back when the
+// patch stops.
+TEST(HeroesWideCullingPatch, HooksTheFrustumAndRestores)
+{
+  HeroesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"G9SE8P"}));
+  const u32 word = cull.memory.Read32(HC_HOOK).value_or(0);
+  EXPECT_EQ(word & 0xFC000003, 0x48000001u);
+  const u32 routine = HC_HOOK + ((word & 0x03FFFFFC) | 0xFC000000);
+  EXPECT_GE(routine, HC_SCRATCH);
+  EXPECT_LT(routine, HC_SCRATCH + HC_SCRATCH_SIZE);
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 1u);
+  ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
+  EXPECT_EQ(cull.memory.Read32(HC_HOOK).value_or(0), HC_HOOK_ORIGINAL);
+  EXPECT_EQ(cull.Armed(), 0u);
+}
+
+// Turned by whatever frame the game builds the frustum from, the patch's frustum is at the
+// headset's eyes relative to that view: the far plane looks where the eyes look, the sides open to
+// what both eyes show plus 10 degrees, the apex half a meter behind the eyes.
+TEST(HeroesWideCullingPatch, FrustumAtTheEyesOfWhicheverView)
+{
+  HeroesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // The head turned 90 degrees to the right, 0.2 m right and 0.5 m ahead of the camera, at 10
+  // units per meter.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.2f, 0.0f, -0.5f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 1u);
+  // The same frustum turned by two views: the level camera's and another (a cutscene's).
+  const Mtx34 cutscene = Make(RotY(150), {4000, -20, 7000});
+  for (const Mtx34& view : {VIEW, cutscene})
+  {
+    const Mtx34 to_world = *VR::CameraAnchorMath::Invert(view);
+    const WorldFrustum world = cull.Turned(FrameOf(view));
+    // Turned right: the eyes look along the view's right (+X), their right is its back (+Z).
+    const Vec3 forward = Column(to_world, 0);
+    const Vec3 back = Mix(-1, forward, 0, forward);
+    const Vec3 right = Column(to_world, 2);
+    const Vec3 up = Column(to_world, 1);
+    const Vec3 apex =
+        Along(VR::CameraAnchorMath::TransformPoint(to_world, {2.0f, 0.0f, -5.0f}), back, 5);
+    ExpectNear(Normal(world.planes[0]), forward);
+    EXPECT_NEAR(world.planes[0][3], Dot3(forward, apex) + 10000, 0.5f);
+    ExpectNear(Normal(world.planes[1]), back);
+    EXPECT_NEAR(world.planes[1][3], Dot3(back, apex), 0.05f);
+    // 61.5 degrees out on each eye and 53 up and down, plus 10.
+    const Vec3 right_normal = Mix(std::cos(71.5f * DEG), right, std::sin(71.5f * DEG), back);
+    ExpectNear(Normal(world.planes[2]), right_normal);
+    EXPECT_NEAR(world.planes[2][3], Dot3(right_normal, apex), 0.05f);
+    ExpectNear(Normal(world.planes[3]), Mix(std::cos(63 * DEG), up, std::sin(63 * DEG), back));
+    ExpectNear(Normal(world.planes[4]),
+               Mix(-std::cos(71.5f * DEG), right, std::sin(71.5f * DEG), back));
+    ExpectNear(Normal(world.planes[5]), Mix(-std::cos(63 * DEG), up, std::sin(63 * DEG), back));
+    // The corners: four at the apex, four where the far plane meets the sides.
+    ExpectNear(world.corners[0], apex);
+    for (u32 i = 4; i < 8; ++i)
+    {
+      SCOPED_TRACE(i);
+      EXPECT_NEAR(Dot3(forward, world.corners[i]), world.planes[0][3], 0.5f);
+      const u32 side = Dot3(right, world.corners[i]) > Dot3(right, apex) ? 2 : 4;
+      EXPECT_NEAR(Dot3(Normal(world.planes[side]), world.corners[i]), world.planes[side][3], 1.0f);
+    }
+  }
+
+  // Not following the head: around the game camera, its widest side on every side.
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  const Mtx34 to_world = *VR::CameraAnchorMath::Invert(VIEW);
+  const Vec3 camera_back = Column(to_world, 2);
+  const WorldFrustum world = cull.Turned(FrameOf(VIEW));
+  ExpectNear(Normal(world.planes[1]), camera_back);
+  EXPECT_NEAR(world.planes[1][3], Dot3(camera_back, Along(Column(to_world, 3), camera_back, 5)),
+              0.05f);
+  ExpectNear(Normal(world.planes[3]),
+             Mix(std::cos(71.5f * DEG), Column(to_world, 1), std::sin(71.5f * DEG), camera_back));
+
+  // The game's far plane, from its camera: the far plane is that far ahead of the near one.
+  cull.memory.Write32(HC_CAMERA + 0x84, std::bit_cast<u32>(30000.0f));
+  cull.Frame();
+  const WorldFrustum farther = cull.Turned(FrameOf(VIEW));
+  EXPECT_NEAR(farther.planes[0][3] + farther.planes[1][3], 30000.0f, 0.5f);
+}
+
+TEST(HeroesWideCullingPatch, Fallbacks)
+{
+  HeroesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  const CameraFrame frame = FrameOf(VIEW);
+  const auto keeps_everything = [&] {
+    const WorldFrustum world = cull.Turned(frame);
+    for (u32 i = 0; i < 6; ++i)
+      EXPECT_GT(world.planes[i][3], 1e29f) << i;
+    // The corners' bounding box holds the whole level.
+    for (u32 axis = 0; axis < 3; ++axis)
+    {
+      float low = 1e30f, high = -1e30f;
+      for (const Vec3& corner : world.corners)
+      {
+        low = std::min(low, corner[axis]);
+        high = std::max(high, corner[axis]);
+      }
+      EXPECT_LT(low, -9e6f) << axis;
+      EXPECT_GT(high, 9e6f) << axis;
+    }
+  };
+  // No culling: nothing is ever outside a plane.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 1u);
+  keeps_everything();
+  cull.SetSetting("mode", 0);
+
+  // Before the headset reports its views: 65 degrees on each side.
+  cull.input.eyes = {};
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 1u);
+  const Mtx34 to_world = *VR::CameraAnchorMath::Invert(VIEW);
+  ExpectNear(Normal(cull.Turned(frame).planes[2]),
+             Mix(std::cos(65 * DEG), Column(to_world, 0), std::sin(65 * DEG), Column(to_world, 2)));
+
+  // A headset that shows more than the frustum can keep on a side: no culling.
+  cull.input.eyes[0] = {true, {-88 * DEG, 40 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.input.eyes[1] = {true, {-40 * DEG, 88 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 1u);
+  keeps_everything();
+
+  // No head pose: the game's own frustum.
+  cull.input.eyes[0].fov = {-60 * DEG, 40 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.eyes[1].fov = {-40 * DEG, 60 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.Armed(), 0u);
+}
+
+TEST(HeroesWideCullingPatch, RefusesOtherCode)
+{
+  HeroesCulling cull;
+  cull.memory.Write32(0x8019BA50, 0x60000000);
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(HC_HOOK).value_or(0), HC_HOOK_ORIGINAL);
+  EXPECT_TRUE(cull.Warned("not installed"));
+}
