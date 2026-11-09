@@ -1924,3 +1924,250 @@ TEST(HeroesWideCullingPatch, RefusesOtherCode)
   EXPECT_EQ(cull.memory.Read32(HC_HOOK).value_or(0), HC_HOOK_ORIGINAL);
   EXPECT_TRUE(cull.Warned("not installed"));
 }
+
+// ---- Sonic Adventure 2: Battle: wide culling (Data/Sys/VRPatches/GSN/wide-culling.lua) ----
+
+namespace
+{
+constexpr u32 S2_SCRATCH = 0x80002E70;
+constexpr u32 S2_SCRATCH_SIZE = 0x180;
+constexpr u32 S2_MODE = S2_SCRATCH;
+constexpr u32 S2_MATRIX = S2_SCRATCH + 0x04;
+constexpr u32 S2_EYE = S2_SCRATCH + 0x28;
+constexpr u32 S2_MAP = S2_SCRATCH + 0x34;
+// The two tests' hooks and the game's words there.
+constexpr std::array<std::array<u32, 2>, 2> S2_HOOKS = {
+    {{0x80032998, 0xC0010024}, {0x80032868, 0xC0010020}}};
+// Far, near, right, left, bottom and top edges, the projection scales.
+constexpr float S2_FAR = 100000.0f, S2_NEAR = 1.0f, S2_RIGHT = 319.0f, S2_LEFT = -320.0f,
+                S2_BOTTOM = 239.0f, S2_TOP = -240.0f, S2_KX = 457.0593f, S2_KY = -457.0593f;
+
+// Sonic Adventure 2: Battle's code around the culling tests, and the PSVR2's eyes.
+struct SonicAdventure2Culling
+{
+  SonicAdventure2Culling()
+  {
+    constexpr std::array<std::array<u32, 2>, 11> code = {{{0x80032984, 0x480E2589},
+                                                          {0x8003299C, 0x3C608035},
+                                                          {0x800329A0, 0x388378C0},
+                                                          {0x80032990, 0xC0010024},
+                                                          {0x80032994, 0xD01F0000},
+                                                          {0x80032854, 0x480E2751},
+                                                          {0x8003286C, 0x3C608035},
+                                                          {0x80032870, 0x388378C0},
+                                                          {0x80032860, 0xC0010020},
+                                                          {0x80032864, 0xD01F0000},
+                                                          {0x80030938, 0x48002025}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    for (const auto& hook : S2_HOOKS)
+      memory.Write32(hook[0], hook[1]);
+    WriteF32s(0x803578C0, {S2_FAR, S2_NEAR, S2_RIGHT, S2_LEFT, S2_BOTTOM, S2_TOP});
+    WriteF32s(0x803578E8, {S2_KX, S2_KY});
+    input.eyes[0] = {true, {-61.5f * DEG, 43.4f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.eyes[1] = {true, {-43.4f * DEG, 61.5f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    input.view_units_per_meter = 40.0f;
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "GSNE8P";
+    env.field = 1;
+    env.units_per_meter = 40;
+    env.scratch_base = S2_SCRATCH;
+    env.scratch_size = S2_SCRATCH_SIZE;
+  }
+
+  void WriteF32s(u32 address, std::initializer_list<float> values)
+  {
+    for (const float value : values)
+    {
+      memory.Write32(address, std::bit_cast<u32>(value));
+      address += 4;
+    }
+  }
+
+  float F32(u32 address) const { return std::bit_cast<float>(memory.Read32(address).value_or(0)); }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/GSN/wide-culling.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  void Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+  }
+
+  void SetSetting(const std::string& name, double value)
+  {
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting(name), value));
+  }
+
+  u32 Mode() const { return memory.Read32(S2_MODE).value_or(99); }
+
+  // Whether the game's test culls a sphere (view space, game units) after the patch's routine:
+  // a copy of the routine's arithmetic, then the test's compares (8003295C).
+  bool Culls(std::array<float, 3> p, float r) const
+  {
+    const u32 mode = Mode();
+    if (mode == 2)
+    {
+      p = {0.0f, 0.0f, -2.0f};
+    }
+    else if (mode == 1)
+    {
+      const float d[3] = {p[0] - F32(S2_EYE), p[1] - F32(S2_EYE + 4), p[2] - F32(S2_EYE + 8)};
+      float q[3];
+      for (u32 row = 0; row < 3; ++row)
+      {
+        q[row] = F32(S2_MATRIX + row * 12) * d[0] + F32(S2_MATRIX + row * 12 + 4) * d[1] +
+                 F32(S2_MATRIX + row * 12 + 8) * d[2];
+      }
+      p = {F32(S2_MAP) * q[0] + F32(S2_MAP + 4) * -q[2],
+           F32(S2_MAP + 8) * q[1] + F32(S2_MAP + 12) * -q[2], q[2]};
+    }
+    const float ahead = -p[2] + r;
+    if (ahead <= S2_NEAR || -p[2] - r > S2_FAR)
+      return true;
+    if (S2_KX * (p[0] - r) > S2_RIGHT * ahead || S2_KX * (p[0] + r) < S2_LEFT * ahead)
+      return true;
+    return S2_KY * (p[1] + r) > S2_BOTTOM * ahead || S2_KY * (p[1] - r) < S2_TOP * ahead;
+  }
+
+  bool Warned(const std::string& text)
+  {
+    bool warned = false;
+    for (const LogLine& line : script.TakeLog())
+      warned |= line.level == 1 && line.text.find(text) != std::string::npos;
+    return warned;
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"wide-culling"};
+};
+
+// A bl from a hook into the scratch block.
+u32 BranchTarget(u32 from, u32 word)
+{
+  return from + ((word & 0x03FFFFFC) | ((word & 0x02000000) ? 0xFC000000 : 0));
+}
+}  // namespace
+
+// Both tests branch to the routine after handing back the depth; stopping restores the game's code.
+TEST(SonicAdventure2WideCullingPatch, HooksBothTestsAndRestores)
+{
+  SonicAdventure2Culling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"GSNE8P"}));
+  for (const auto& hook : S2_HOOKS)
+  {
+    const u32 word = cull.memory.Read32(hook[0]).value_or(0);
+    EXPECT_EQ(word & 0xFC000003, 0x48000001u) << std::hex << hook[0];
+    const u32 target = BranchTarget(hook[0], word);
+    EXPECT_GE(target, S2_SCRATCH);
+    EXPECT_LT(target, S2_SCRATCH + S2_SCRATCH_SIZE);
+  }
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
+  for (const auto& hook : S2_HOOKS)
+    EXPECT_EQ(cull.memory.Read32(hook[0]).value_or(0), hook[1]) << std::hex << hook[0];
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+// The game's test culls for the head: turned right, a chunk on the camera's right is kept and one
+// straight ahead of the camera is not; looking ahead, what both eyes show plus the extra angle.
+TEST(SonicAdventure2WideCullingPatch, CullsForTheHead)
+{
+  SonicAdventure2Culling cull;
+  ASSERT_TRUE(cull.Load());
+  // The game's own culling (before the first field): 35 degrees on each side.
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, 0}, 1));
+
+  // Looking ahead: the eyes' 61.5 degrees out plus 10, 53 up and down plus 10, from the apex
+  // half a meter (20 units) behind the eyes.
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_FALSE(cull.Culls({TanDeg(70) * 100, 0, -80}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(73) * 100, 0, -80}, 0));
+  EXPECT_FALSE(cull.Culls({-TanDeg(70) * 100, 0, -80}, 0));
+  EXPECT_TRUE(cull.Culls({-TanDeg(73) * 100, 0, -80}, 0));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(62) * 100, -80}, 0));
+  EXPECT_TRUE(cull.Culls({0, TanDeg(64) * 100, -80}, 0));
+  EXPECT_FALSE(cull.Culls({0, -TanDeg(62) * 100, -80}, 0));
+  EXPECT_TRUE(cull.Culls({0, -TanDeg(64) * 100, -80}, 0));
+  // Behind the camera: culled (the apex is half a meter behind the eyes).
+  EXPECT_TRUE(cull.Culls({0, 0, 100}, 1));
+
+  // The head turned 90 degrees to the right.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_TRUE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({-100, 0, 0}, 1));
+  // Its apex half a meter behind the eyes: -X of the camera.
+  ExpectNear(std::array<float, 3>{cull.F32(S2_EYE), cull.F32(S2_EYE + 4), cull.F32(S2_EYE + 8)},
+             {-0.5f * 40, 0.0f, 0.0f});
+
+  // Not following the head: around the game camera, the widest side on every side.
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(70) * 100, -80}, 0));
+}
+
+TEST(SonicAdventure2WideCullingPatch, Fallbacks)
+{
+  SonicAdventure2Culling cull;
+  ASSERT_TRUE(cull.Load());
+  // No culling: every test keeps its draw.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+  EXPECT_FALSE(cull.Culls({0, 0, 100}, 1));
+  cull.SetSetting("mode", 0);
+
+  // Before the headset reports its views: 65 degrees on each side.
+  cull.input.eyes = {};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({TanDeg(64) * 100, 0, -80}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(66) * 100, 0, -80}, 0));
+
+  // A headset that shows more than the test can keep on a side: no culling.
+  cull.input.eyes[0] = {true, {-88 * DEG, 40 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.input.eyes[1] = {true, {-40 * DEG, 88 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+
+  // No head pose: the game's own culling.
+  cull.input.eyes[0].fov = {-60 * DEG, 40 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.eyes[1].fov = {-40 * DEG, 60 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+TEST(SonicAdventure2WideCullingPatch, RefusesOtherCode)
+{
+  SonicAdventure2Culling cull;
+  cull.memory.Write32(0x80032984, 0x60000000);
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  for (const auto& hook : S2_HOOKS)
+    EXPECT_EQ(cull.memory.Read32(hook[0]).value_or(0), hook[1]) << std::hex << hook[0];
+  EXPECT_TRUE(cull.Warned("not installed"));
+}
