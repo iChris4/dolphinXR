@@ -338,8 +338,8 @@ if(ENABLE_VR)
     VR/AgentCapture.h
     VR/AgentVideoJobs.cpp
     VR/AgentVideoJobs.h
-    VR/DisplayVBlank.cpp
-    VR/DisplayVBlank.h
+    VR/DisplayRefresh.cpp
+    VR/DisplayRefresh.h
     VR/DrawPick.cpp
     VR/DrawPick.h
     VR/FrameInterpolation.cpp

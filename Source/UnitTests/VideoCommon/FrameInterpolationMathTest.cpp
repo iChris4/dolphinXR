@@ -791,61 +791,19 @@ TEST(FrameInterpolationClock, ThirtyFpsGames)
   EXPECT_NEAR(clock.GetWeight(clock.GetBoundaryUs() + 16667), 0.5f, 0.02f);
 }
 
-// A 119.88 Hz monitor's vertical blanks, a missed one among them: the estimate is the display's
-// rate, not the 120 a timer assumed.
-TEST(FrameInterpolationPacing, RefreshRateFromTheVerticalBlanks)
+// Auto is the display's exact rate; a cap at or above it too (120 on a 119.88 Hz monitor, so no
+// replay waits for an extra refresh); a cap below it, the cap. Without the display's rate, the
+// host's, else 60 for Auto.
+TEST(FrameInterpolationPacing, RateFromTheDisplay)
 {
-  RefreshRateEstimate refresh;
-  const double period = 1.0 / 119.88;
-  // A busy start: the first interval spans two refreshes.
-  refresh.AddInterval(2 * period);
-  for (int i = 0; i < 4; ++i)
-    refresh.AddInterval(period);
-  EXPECT_EQ(refresh.GetHz(), 0.0);
-  for (int i = 0; i < 4; ++i)
-    refresh.AddInterval(period);
-  EXPECT_NEAR(refresh.GetHz(), 119.88, 0.01);
-  for (int i = 0; i < 200; ++i)
-    refresh.AddInterval(i == 50 ? 2 * period : period);
-  EXPECT_NEAR(refresh.GetHz(), 119.88, 0.01);
-  // A stall is not a refresh.
-  refresh.AddInterval(0.5);
-  EXPECT_NEAR(refresh.GetHz(), 119.88, 0.01);
-  // Waits that return at once are counted, not measured.
-  for (int i = 0; i < 8; ++i)
-    refresh.AddInterval(0.00001);
-  EXPECT_EQ(refresh.GetShortRun(), 8u);
-  EXPECT_NEAR(refresh.GetHz(), 119.88, 0.01);
-  refresh.AddInterval(period);
-  EXPECT_EQ(refresh.GetShortRun(), 0u);
-  // The monitor switched to 60 Hz: the estimate follows after a run of long intervals.
-  for (int i = 0; i < 200; ++i)
-    refresh.AddInterval(1.0 / 60.0);
-  EXPECT_NEAR(refresh.GetHz(), 60.0, 0.01);
-}
-
-// Auto, or a cap at or above the display's rate: every refresh. A cap below it: refreshes skipped
-// evenly, the cap's count a second.
-TEST(FrameInterpolationPacing, CappedRatesSkipRefreshesEvenly)
-{
-  double phase = 0.0;
-  for (int i = 0; i < 10; ++i)
-  {
-    EXPECT_TRUE(ReplayThisRefresh(phase, 0.0, 119.88));
-    EXPECT_TRUE(ReplayThisRefresh(phase, 120.0, 119.88));
-    EXPECT_TRUE(ReplayThisRefresh(phase, 144.0, 119.88));
-    // Before the display's rate is known: every refresh.
-    EXPECT_TRUE(ReplayThisRefresh(phase, 90.0, 0.0));
-  }
-  phase = 0.0;
-  std::vector<bool> ticks;
-  for (int i = 0; i < 8; ++i)
-    ticks.push_back(ReplayThisRefresh(phase, 90.0, 120.0));
-  EXPECT_EQ(ticks, (std::vector<bool>{false, true, true, true, false, true, true, true}));
-  phase = 0.0;
-  int replays = 0;
-  for (int i = 0; i < 144; ++i)
-    replays += ReplayThisRefresh(phase, 120.0, 144.0) ? 1 : 0;
-  // 120 a second, give or take the rounding of the last fraction.
-  EXPECT_NEAR(replays, 120, 1);
+  EXPECT_DOUBLE_EQ(PacerRate(-1, 119.88, 120.0), 119.88);
+  EXPECT_DOUBLE_EQ(PacerRate(-1, 0.0, 144.0), 144.0);
+  EXPECT_DOUBLE_EQ(PacerRate(-1, 0.0, 0.0), 60.0);
+  EXPECT_DOUBLE_EQ(PacerRate(144, 119.88, 0.0), 119.88);
+  EXPECT_DOUBLE_EQ(PacerRate(120, 119.88, 0.0), 119.88);
+  EXPECT_DOUBLE_EQ(PacerRate(90, 120.0, 0.0), 90.0);
+  EXPECT_DOUBLE_EQ(PacerRate(120, 0.0, 0.0), 120.0);
+  EXPECT_DOUBLE_EQ(PacerRate(120, 0.0, 144.0), 120.0);
+  // Implausible reports are not rates.
+  EXPECT_DOUBLE_EQ(PacerRate(-1, 1.0, 0.0), 60.0);
 }

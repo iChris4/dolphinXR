@@ -75,7 +75,7 @@
 #include "VideoCommon/Widescreen.h"
 #include "VideoCommon/XFStateManager.h"
 #ifdef ENABLE_VR
-#include "VideoCommon/VR/DisplayVBlank.h"
+#include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #endif
 
@@ -283,7 +283,7 @@ void VideoBackendBase::PopulateBackendInfo(const WindowSystemInfo& wsi)
 
 #ifdef ENABLE_VR
   // The window the game is about to be drawn into (frame interpolation on a monitor waits for
-  // its monitor's vertical blank).
+  // its monitor's refresh rate).
   VR::SetRenderSurface(wsi.render_surface);
 #endif
 

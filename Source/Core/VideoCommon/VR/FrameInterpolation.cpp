@@ -45,7 +45,7 @@
 #include "VideoCommon/Present.h"
 #include "VideoCommon/RenderState.h"
 #include "VideoCommon/TextureCacheBase.h"
-#include "VideoCommon/VR/DisplayVBlank.h"
+#include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolationMath.h"
 #include "VideoCommon/VR/InterpolationCameraSource.h"
 #include "VideoCommon/VR/OpenXRManager.h"
@@ -455,15 +455,16 @@ private:
   bool m_quit = false;
 };
 
-// On a monitor (no headset): asks for a replay at each refresh of the display the game is on, as
-// the XR pacing thread does for every headset frame. On Windows it waits for the monitor's
-// vertical blank, so the replays follow the display's own rate (119.88 Hz, not 120: a timer at
-// 120 made one replay in a thousand wait for an extra refresh with V-Sync, and drew a tear line
-// that crawled down the screen without it). [Enhancements] FrameInterpolationRate: Auto replays
-// every refresh; 90, 120 or 144 Hz caps the rate (every refresh when the display is not faster).
-// Without a vertical blank to wait on (another system, no monitor found), a timer at the cap, or
-// for Auto at the rate the host reports for the screen. The video thread takes the request at its
-// next poll (between FIFO chunks) and presents the replay in the window.
+// On a monitor (no headset): asks for a replay at the display's refresh rate, as the XR pacing
+// thread does for every headset frame. The rate is the monitor's exact one, read from the system
+// (119.88 Hz: a timer at 120 made one replay in a thousand wait for an extra refresh with V-Sync,
+// and drew a tear line that crawled down the screen without it). It is a timer, not a wait for the
+// vertical blank: with a variable refresh rate (G-SYNC) the display starts a refresh when a frame
+// arrives, so waiting for its blank before drawing put the drawing and the scan-out in a row (69
+// replays a second in Sonic Adventure DX at 4x); at a steady rate the display follows the replays.
+// [Enhancements] FrameInterpolationRate: Auto, or 90, 120 or 144 Hz as a cap (PacerRate). The video
+// thread takes the request at its next poll (between FIFO chunks) and presents the replay in the
+// window.
 class DesktopPacer
 {
 public:
@@ -476,147 +477,66 @@ public:
       return;
     Stop();
     m_setting = setting;
-    m_shared = std::make_shared<Shared>();
-    m_thread = std::thread(&DesktopPacer::Loop, m_shared, setting);
+    m_quit.store(false, std::memory_order_release);
+    m_thread = std::thread(&DesktopPacer::Loop, this);
   }
   void Stop()
   {
     if (!m_thread.joinable())
       return;
-    m_shared->quit.store(true, std::memory_order_release);
-    // A vertical blank wait cannot be cut short; one that never returns (a display switched off)
-    // must not hold the emulation's stop. The thread owns what it uses and leaves at its next
-    // wake.
-    for (int i = 0; i < 50 && !m_shared->exited.load(std::memory_order_acquire); ++i)
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    if (m_shared->exited.load(std::memory_order_acquire))
-      m_thread.join();
-    else
-      m_thread.detach();
-    m_shared.reset();
+    m_quit.store(true, std::memory_order_release);
+    m_thread.join();
+    m_pending.store(false, std::memory_order_release);
   }
   bool IsRunning() const { return m_thread.joinable(); }
   int GetSetting() const { return m_setting; }
-  bool HasRequest() const { return m_shared && m_shared->pending.load(std::memory_order_acquire); }
-  bool TakeRequest()
-  {
-    return m_shared && m_shared->pending.exchange(false, std::memory_order_acq_rel);
-  }
+  bool HasRequest() const { return m_pending.load(std::memory_order_acquire); }
+  bool TakeRequest() { return m_pending.exchange(false, std::memory_order_acq_rel); }
   // The ticks that found the previous request still waiting (the video thread was busy).
-  u32 TakeLateCount()
-  {
-    return m_shared ? m_shared->late.exchange(0, std::memory_order_relaxed) : 0;
-  }
-  // The replays asked for per second now, and what paces them.
-  double GetRate() const
-  {
-    return m_shared ? m_shared->rate_hz.load(std::memory_order_relaxed) : 0.0;
-  }
-  bool FollowsDisplay() const
-  {
-    return m_shared && m_shared->follows_display.load(std::memory_order_relaxed);
-  }
+  u32 TakeLateCount() { return m_late.exchange(0, std::memory_order_relaxed); }
+  // The replays asked for per second, and whether the display's own rate gave it.
+  double GetRate() const { return m_rate_hz.load(std::memory_order_relaxed); }
+  bool KnowsDisplay() const { return m_knows_display.load(std::memory_order_relaxed); }
 
 private:
-  struct Shared
-  {
-    std::atomic<bool> quit{false};
-    std::atomic<bool> exited{false};
-    std::atomic<bool> pending{false};
-    std::atomic<u32> late{0};
-    std::atomic<double> rate_hz{0.0};
-    std::atomic<bool> follows_display{false};
-  };
-
-  static void Loop(std::shared_ptr<Shared> shared, int setting)
+  void Loop()
   {
     Common::SetCurrentThreadName("Frame interpolation pacer");
-    const double cap_hz = setting > 0 ? static_cast<double>(setting) : 0.0;
-    DisplayVBlank vblank;
-    RefreshRateEstimate refresh;
+    DisplayRefresh display;
     Common::PrecisionTimer timer;
-    double phase = 0.0;
-    bool following = false;
-    u64 last_track_us = 0;
-    u64 last_blank_us = 0;
-    // After waits that did not wait: the timer for a while.
-    u64 timer_until_us = 0;
+    u64 checked_us = 0;
+    double rate = 60.0;
     auto next = Clock::now();
-    while (!shared->quit.load(std::memory_order_acquire))
+    while (!m_quit.load(std::memory_order_acquire))
     {
-      u64 now_us = Common::Timer::NowUs();
-      // The window can move to another monitor (and is not on its own yet when the game starts).
-      if (last_track_us == 0 || now_us - last_track_us >= 250'000)
+      // The window can move to another monitor; the user can change the display's mode.
+      const u64 now_us = Common::Timer::NowUs();
+      if (checked_us == 0 || now_us - checked_us >= 250'000)
       {
-        last_track_us = now_us;
-        const bool was_following = following;
-        following = now_us >= timer_until_us && vblank.Track(GetRenderSurface());
-        if (following != was_following)
-        {
-          refresh.Reset();
-          last_blank_us = 0;
-        }
+        checked_us = now_us;
+        const double display_hz = display.Get(GetRenderSurface());
+        rate = PacerRate(m_setting, display_hz, GetHostRefreshRate());
+        m_rate_hz.store(rate, std::memory_order_relaxed);
+        m_knows_display.store(display_hz > 0.0, std::memory_order_relaxed);
       }
-      bool tick = true;
-      if (following && vblank.Wait())
-      {
-        now_us = Common::Timer::NowUs();
-        if (last_blank_us != 0)
-          refresh.AddInterval(static_cast<double>(now_us - last_blank_us) / 1e6);
-        last_blank_us = now_us;
-        if (refresh.GetShortRun() >= 8)
-        {
-          WARN_LOG_FMT(OPENXR, "Frame interpolation: the monitor's vertical blank does not wait; "
-                               "a timer paces the replays for a while.");
-          following = false;
-          timer_until_us = now_us + 5'000'000;
-          refresh.Reset();
-          last_blank_us = 0;
-          continue;
-        }
-        const double display_hz = refresh.GetHz();
-        tick = ReplayThisRefresh(phase, cap_hz, display_hz);
-        if (display_hz > 0.0)
-        {
-          shared->rate_hz.store(cap_hz > 0.0 ? std::min(cap_hz, display_hz) : display_hz,
-                                std::memory_order_relaxed);
-        }
-        shared->follows_display.store(true, std::memory_order_relaxed);
-        next = Clock::now();
-      }
-      else
-      {
-        following = false;
-        last_blank_us = 0;
-        double hz = cap_hz;
-        if (hz <= 0.0)
-        {
-          hz = refresh.GetHz() > 0.0 ? refresh.GetHz() : GetHostRefreshRate();
-          if (!(hz >= 20.0 && hz <= 500.0))
-            hz = 60.0;
-        }
-        shared->rate_hz.store(hz, std::memory_order_relaxed);
-        shared->follows_display.store(false, std::memory_order_relaxed);
-        next += std::chrono::nanoseconds(static_cast<s64>(1e9 / hz));
-        // After a stall (a breakpoint, the system), no burst of ticks to catch up.
-        const auto now = Clock::now();
-        if (next < now)
-          next = now;
-        timer.SleepUntil(next);
-      }
-      if (shared->quit.load(std::memory_order_acquire))
-        break;
-      if (!tick)
-        continue;
-      if (shared->pending.exchange(true, std::memory_order_acq_rel))
-        shared->late.fetch_add(1, std::memory_order_relaxed);
+      next += std::chrono::nanoseconds(static_cast<s64>(1e9 / rate));
+      // After a stall (a breakpoint, the system), no burst of ticks to catch up.
+      const auto now = Clock::now();
+      if (next < now)
+        next = now;
+      timer.SleepUntil(next);
+      if (m_pending.exchange(true, std::memory_order_acq_rel))
+        m_late.fetch_add(1, std::memory_order_relaxed);
       Core::System::GetInstance().GetFifo().WakeGpuThread();
     }
-    shared->exited.store(true, std::memory_order_release);
   }
 
   std::thread m_thread;
-  std::shared_ptr<Shared> m_shared;
+  std::atomic<bool> m_quit{false};
+  std::atomic<bool> m_pending{false};
+  std::atomic<u32> m_late{0};
+  std::atomic<double> m_rate_hz{0.0};
+  std::atomic<bool> m_knows_display{false};
   int m_setting = 0;
 };
 
@@ -980,8 +900,8 @@ void LogStats()
         st.replays ? static_cast<double>(st.gs_uploads) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0,
         s.desktop ?
-            fmt::format(" | monitor {:.2f} Hz ({}{}), V-Sync {}, late ticks={}", s.pacer.GetRate(),
-                        s.pacer.FollowsDisplay() ? "its vertical blank" : "a timer",
+            fmt::format(" | monitor {:.3f} Hz ({}{}), V-Sync {}, late ticks={}", s.pacer.GetRate(),
+                        s.pacer.KnowsDisplay() ? "the display's rate" : "no display rate",
                         s.pacer.GetSetting() == FRAME_INTERPOLATION_AUTO ?
                             ", auto" :
                             fmt::format(", up to {} Hz", s.pacer.GetSetting()),

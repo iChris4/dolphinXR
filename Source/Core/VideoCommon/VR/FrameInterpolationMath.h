@@ -210,32 +210,10 @@ private:
   bool m_continuous = false;
 };
 
-// On a monitor: the display's refresh rate, from the times between its vertical blanks. A missed
-// blank (an interval near twice the period) or a wait that returned early does not move it.
-class RefreshRateEstimate
-{
-public:
-  void Reset();
-  // The time between two vertical blanks (seconds).
-  void AddInterval(double seconds);
-  // Hz, 0 before enough intervals.
-  double GetHz() const { return m_samples >= MIN_SAMPLES ? 1.0 / m_period : 0.0; }
-  // The waits that returned at once in a row (no vertical blank behind them: a display that is
-  // off, a driver that does not wait).
-  u32 GetShortRun() const { return m_short_run; }
-
-  static constexpr u32 MIN_SAMPLES = 8;
-
-private:
-  double m_period = 0.0;
-  u32 m_samples = 0;
-  u32 m_short_run = 0;
-  u32 m_outliers = 0;
-};
-
-// On a monitor: whether the refresh that just began gets a replay when the replays are capped at
-// cap_hz (0: no cap) on a display refreshing at display_hz. A cap at or above the display's rate
-// (120 on a 119.88 Hz monitor) replays every refresh; below it, refreshes are skipped evenly.
-// phase carries the fraction between calls.
-bool ReplayThisRefresh(double& phase, double cap_hz, double display_hz);
+// On a monitor: the replays a second for [Enhancements] FrameInterpolationRate (setting: < 0 Auto,
+// else a cap in Hz) on a display refreshing at display_hz (0: unknown) whose host reports
+// host_hz (0: unknown). Auto is the display's rate (60 when nothing is known); a cap at or above
+// the display's rate is the display's (120 on a 119.88 Hz monitor: a replay every refresh, none
+// left waiting for an extra one).
+double PacerRate(int setting, double display_hz, double host_hz);
 }  // namespace VR::FrameInterpolation

@@ -32,7 +32,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 #include "VideoCommon/VR/AgentVideoJobs.h"
-#include "VideoCommon/VR/DisplayVBlank.h"
+#include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRMenu.h"

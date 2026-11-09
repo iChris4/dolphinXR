@@ -1137,67 +1137,13 @@ float PlaybackClock::GetWeight(u64 now_us) const
   return static_cast<float>(std::min(w, 1.0));
 }
 
-void RefreshRateEstimate::Reset()
+double PacerRate(int setting, double display_hz, double host_hz)
 {
-  *this = {};
-}
-
-void RefreshRateEstimate::AddInterval(double seconds)
-{
-  // A wait that returned at once: no vertical blank behind it.
-  if (!(seconds >= 0.001))
-  {
-    ++m_short_run;
-    return;
-  }
-  m_short_run = 0;
-  // A stall (the system, a breakpoint), not a refresh.
-  if (seconds > 0.1)
-    return;
-  if (m_samples == 0)
-  {
-    m_period = seconds;
-    m_samples = 1;
-    return;
-  }
-  // A missed blank only makes an interval longer: before the estimate settles, a much shorter
-  // one replaces it (the first intervals of a busy start can be two refreshes).
-  const double ratio = seconds / m_period;
-  if (ratio < 0.67 && m_samples < MIN_SAMPLES)
-  {
-    m_period = seconds;
-    m_samples = 1;
-    m_outliers = 0;
-    return;
-  }
-  // A missed blank (twice the period) or an early return. Many in a row: the display's rate
-  // changed, start again from it.
-  if (ratio > 1.5 || ratio < 0.67)
-  {
-    if (++m_outliers < 30)
-      return;
-    m_period = seconds;
-    m_samples = 1;
-    m_outliers = 0;
-    return;
-  }
-  m_outliers = 0;
-  const double alpha = m_samples < 32 ? 1.0 / (m_samples + 1) : 1.0 / 32.0;
-  m_period += alpha * (seconds - m_period);
-  ++m_samples;
-}
-
-bool ReplayThisRefresh(double& phase, double cap_hz, double display_hz)
-{
-  if (!(cap_hz > 0.0) || !(display_hz > 0.0) || cap_hz >= display_hz - 0.5)
-  {
-    phase = 0.0;
-    return true;
-  }
-  phase += cap_hz / display_hz;
-  if (phase < 1.0)
-    return false;
-  phase -= 1.0;
-  return true;
+  const auto plausible = [](double hz) { return hz >= 20.0 && hz <= 500.0; };
+  const double display = plausible(display_hz) ? display_hz : plausible(host_hz) ? host_hz : 0.0;
+  if (setting <= 0)
+    return display > 0.0 ? display : 60.0;
+  const double cap = static_cast<double>(setting);
+  return display > 0.0 && cap >= display - 0.5 ? display : cap;
 }
 }  // namespace VR::FrameInterpolation

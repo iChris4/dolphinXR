@@ -32,7 +32,7 @@
 #include "VideoCommon/Present.h"
 #ifdef ENABLE_VR
 #include "VideoCommon/OnScreenDisplay.h"
-#include "VideoCommon/VR/DisplayVBlank.h"
+#include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VideoConfig.h"
 #endif
@@ -374,7 +374,7 @@ bool RenderWidget::event(QEvent* event)
     return true;
   }
   // Frame interpolation on a monitor follows the refresh rate of the screen the game is on (where
-  // it cannot wait for the display's vertical blank itself).
+  // it cannot read the display's own).
   if (event->type() == QEvent::Show || event->type() == QEvent::Move ||
       event->type() == QEvent::ScreenChangeInternal)
   {
