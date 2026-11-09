@@ -960,19 +960,26 @@ TEST(FrameInterpolationFollowers, TakeTheStepOfTheNearestBlendedVertex)
   }
 }
 
-// Each vertex follows the mesh nearest to it (a flame between two shoes moving apart).
-TEST(FrameInterpolationFollowers, EachVertexItsNearestMesh)
+// A sprite moves in one piece: one of its corners nearest a vertex that jumped (a particle whose
+// slot went to a new particle) does not tear it (Sonic Adventure 2's explosions).
+TEST(FrameInterpolationFollowers, MovesInOnePiece)
 {
-  const std::vector<float> left = Patch(-2, 0, -70, 4);
-  const std::vector<float> right = Patch(2, 0, -70, 4);
-  const std::vector<float> left_before = Moved(left, 0.5f, 0, 0);
-  const std::vector<float> right_before = Moved(right, -0.5f, 0, 0);
-  const std::array<BlendedMesh, 2> meshes{Mesh(left, left_before), Mesh(right, right_before)};
-  const std::vector<float> flame = {-1.5f, 0.2f, -70.0f, 2.5f, 0.2f, -70.0f};
-  const std::optional<std::vector<float>> before = FollowNearestBlended(flame, meshes, 1u << 20);
+  const std::vector<float> smoke = Patch(0, 0, -120, 6);
+  std::vector<float> smoke_before = Moved(smoke, -1.0f, 0, 0);
+  // The last vertex was a particle 15 units away a frame ago.
+  smoke_before[smoke_before.size() - 3] -= 15.0f;
+  const std::array<BlendedMesh, 1> meshes{Mesh(smoke, smoke_before)};
+  // A sprite over the smoke, one corner next to the jumped vertex (1.25, 1.25).
+  const std::vector<float> sprite = {0.3f, 0.3f, -119.9f, 0.8f, 0.3f, -119.9f,
+                                     0.3f, 0.8f, -119.9f, 1.3f, 1.3f, -119.9f};
+  const std::optional<std::vector<float>> before = FollowNearestBlended(sprite, meshes, 1u << 20);
   ASSERT_TRUE(before.has_value());
-  EXPECT_FLOAT_EQ((*before)[0], -1.0f);
-  EXPECT_FLOAT_EQ((*before)[3], 2.0f);
+  for (size_t v = 0; v < sprite.size(); v += 3)
+  {
+    EXPECT_FLOAT_EQ((*before)[v], sprite[v] - 1.0f) << v;
+    EXPECT_FLOAT_EQ((*before)[v + 1], sprite[v + 1]) << v;
+    EXPECT_FLOAT_EQ((*before)[v + 2], sprite[v + 2]) << v;
+  }
 }
 
 // Far from every blended mesh, or too large a search: no motion of theirs.
@@ -989,4 +996,42 @@ TEST(FrameInterpolationFollowers, NotFarMeshesNorLargeSearches)
   EXPECT_TRUE(FollowNearestBlended(near_body, meshes, 1u << 20).has_value());
   EXPECT_FALSE(FollowNearestBlended(near_body, meshes, 64 * 9 - 1).has_value());
   EXPECT_FALSE(FollowNearestBlended({}, meshes, 1u << 20).has_value());
+}
+
+// A particle whose slot went to a new particle: its previous position follows the others' step;
+// the rest of the blend is unchanged.
+TEST(FrameInterpolationJumps, AFewJumpedVerticesTakeTheOthersStep)
+{
+  const std::vector<float> now = Patch(0, 0, -120, 6);
+  std::vector<float> before = Moved(now, -1.0f, 0.5f, 0);
+  before[0] += 20.0f;
+  before[1] -= 9.0f;
+  const std::vector<float> expected = Moved(now, -1.0f, 0.5f, 0);
+  ASSERT_TRUE(SettleJumpedVertices(now, before));
+  for (size_t i = 0; i < before.size(); ++i)
+    EXPECT_FLOAT_EQ(before[i], expected[i]) << i;
+}
+
+// A shape built anew every frame (a shield): too many vertices jumped, no blend.
+TEST(FrameInterpolationJumps, AShapeBuiltAnewIsNotBlended)
+{
+  const std::vector<float> now = Patch(0, 0, -50, 5);
+  std::vector<float> before = now;
+  // A quarter of the vertices across the mesh.
+  for (size_t v = 0; v < 7; ++v)
+    before[v * 9] += 2.0f;
+  EXPECT_FALSE(SettleJumpedVertices(now, before));
+}
+
+// A limb swinging faster than the body (less than half the mesh's size): a motion, kept.
+TEST(FrameInterpolationJumps, FastPartsAreNotJumps)
+{
+  const std::vector<float> now = Patch(0, 0, -30, 8);
+  std::vector<float> before = Moved(now, 0.02f, 0, 0);
+  // The last row of vertices moved 0.6 (the mesh's diagonal is 2.5).
+  for (size_t v = 56; v < 64; ++v)
+    before[v * 3 + 1] -= 0.6f;
+  const std::vector<float> kept = before;
+  ASSERT_TRUE(SettleJumpedVertices(now, before));
+  EXPECT_EQ(before, kept);
 }

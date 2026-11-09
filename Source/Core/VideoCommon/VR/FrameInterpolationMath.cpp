@@ -1275,6 +1275,65 @@ void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
   *radius = 0.5f * std::sqrt(diagonal2);
 }
 
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
+{
+  const size_t count = now.size() / 3;
+  if (count == 0 || before.size() != now.size())
+    return true;
+  std::vector<float> steps(count);
+  for (size_t v = 0; v < count; ++v)
+  {
+    float step2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      const float d = now[v * 3 + r] - before[v * 3 + r];
+      step2 += d * d;
+    }
+    steps[v] = std::sqrt(step2);
+  }
+  std::vector<float> sorted = steps;
+  std::nth_element(sorted.begin(), sorted.begin() + count / 2, sorted.end());
+  const float median = sorted[count / 2];
+  std::array<float, 3> low, high;
+  float radius;
+  MeshBox(now, &low, &high, &radius);
+  const float limit = std::max(4.0f * median + 0.05f * radius, 0.5f * radius);
+  size_t jumped = 0;
+  for (const float step : steps)
+  {
+    // NaN jumps.
+    if (!(step <= limit))
+      ++jumped;
+  }
+  if (jumped == 0)
+    return true;
+  if (jumped * 5 >= count)
+    return false;
+  // The median step of the others, per axis.
+  std::array<float, 3> median_step;
+  std::vector<float> axis;
+  axis.reserve(count);
+  for (size_t r = 0; r < 3; ++r)
+  {
+    axis.clear();
+    for (size_t v = 0; v < count; ++v)
+    {
+      if (steps[v] <= limit)
+        axis.push_back(now[v * 3 + r] - before[v * 3 + r]);
+    }
+    std::nth_element(axis.begin(), axis.begin() + axis.size() / 2, axis.end());
+    median_step[r] = axis[axis.size() / 2];
+  }
+  for (size_t v = 0; v < count; ++v)
+  {
+    if (steps[v] <= limit)
+      continue;
+    for (size_t r = 0; r < 3; ++r)
+      before[v * 3 + r] = now[v * 3 + r] - median_step[r];
+  }
+  return true;
+}
+
 std::optional<std::vector<float>>
 FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> meshes, u64 max_tests)
 {
@@ -1304,7 +1363,10 @@ FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> me
   if (candidates.empty() || tests > max_tests)
     return std::nullopt;
 
-  std::vector<float> before(count * 3);
+  // The step of each vertex's nearest blended vertex, per axis.
+  std::array<std::vector<float>, 3> steps;
+  for (std::vector<float>& axis : steps)
+    axis.resize(count);
   double distance_sum = 0.0, radius_sum = 0.0;
   for (size_t v = 0; v < count; ++v)
   {
@@ -1333,13 +1395,26 @@ FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> me
     distance_sum += std::sqrt(best);
     radius_sum += best_mesh->radius;
     for (size_t r = 0; r < 3; ++r)
-    {
-      before[v * 3 + r] =
-          p[r] - (best_mesh->now[best_vertex + r] - best_mesh->before[best_vertex + r]);
-    }
+      steps[r][v] = best_mesh->now[best_vertex + r] - best_mesh->before[best_vertex + r];
   }
   if (!(distance_sum <= radius_sum))
     return std::nullopt;
+  // One step for the whole mesh, the median of its vertices': the corners of a sprite near a
+  // particle that jumped (its slot given to a new particle), or between two meshes, would tear it
+  // apart if each took its own (Sonic Adventure 2's explosions, Tails' shield).
+  std::array<float, 3> step;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    std::vector<float>& axis = steps[r];
+    std::nth_element(axis.begin(), axis.begin() + axis.size() / 2, axis.end());
+    step[r] = axis[axis.size() / 2];
+  }
+  std::vector<float> before(count * 3);
+  for (size_t v = 0; v < count; ++v)
+  {
+    for (size_t r = 0; r < 3; ++r)
+      before[v * 3 + r] = now[v * 3 + r] - step[r];
+  }
   return before;
 }
 

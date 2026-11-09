@@ -250,11 +250,18 @@ struct BlendedMesh
 void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
              std::array<float, 3>* high, float* radius);
 
+// A vertex blend's vertices that jumped instead of moving: further than half the mesh is wide and
+// far further than its vertices' median step (a particle whose slot went to a new particle, a
+// shape the game builds anew every frame). false when a fifth of the vertices or more jumped: not
+// the same mesh moving, no blend. Otherwise the jumped vertices' previous positions become their
+// current ones less the median step of the others, and true. now, before: 3 floats a vertex.
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
+
 // Where a mesh no pair blends was in the previous frame, when it moves as the blended meshes it
-// touches: each vertex by the step of the nearest blended vertex (a mouth whose shapes change its
-// vertex count, on a face blended vertex by vertex). nullopt when its vertices are on average
-// further from those vertices than the meshes they would follow are wide, or when the search would
-// compare more than max_tests pairs of vertices (a large particle mesh).
+// touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in
+// one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its
+// vertices are on average further from those vertices than the meshes they would follow are wide,
+// or when the search would compare more than max_tests pairs of vertices (a large particle mesh).
 std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
                                                        std::span<const BlendedMesh> meshes,
                                                        u64 max_tests);

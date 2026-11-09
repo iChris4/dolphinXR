@@ -2367,6 +2367,19 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   {
     return false;
   }
+  // Vertices that jumped: a particle's slot given to a new particle (its previous position put
+  // where the others' step takes it), or a shape built anew every frame (Sonic Adventure 2's
+  // shield: no blend, it then moves with what it touches).
+  {
+    std::vector<float> now(previous.positions.size());
+    for (u32 v = 0; v < draw.vertex_count; ++v)
+    {
+      std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
+                  3 * sizeof(float));
+    }
+    if (!SettleJumpedVertices(now, previous.positions))
+      return false;
+  }
   draw.blend = Blend::Vertices;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
   frame.previous_vertices.push_back(std::move(previous));
