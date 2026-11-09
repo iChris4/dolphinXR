@@ -1275,6 +1275,138 @@ void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
   *radius = 0.5f * std::sqrt(diagonal2);
 }
 
+namespace
+{
+// Points (3 floats each) in cubic cells, chained in a hash table of cells (cells that share a
+// bucket share its chain: their points are only tested more), for the points near a place.
+class PointGrid
+{
+public:
+  PointGrid(std::span<const float> points, float cell) : m_points(points), m_cell(cell)
+  {
+    const size_t count = points.size() / 3;
+    size_t buckets = 64;
+    while (buckets < count * 2)
+      buckets *= 2;
+    m_mask = buckets - 1;
+    m_heads.assign(buckets, -1);
+    m_next.resize(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+      const std::array<s64, 3> c = CellOf(&points[i * 3]);
+      const size_t b = Bucket(c[0], c[1], c[2]);
+      m_next[i] = m_heads[b];
+      m_heads[b] = static_cast<s32>(i);
+    }
+  }
+
+  // The nearest point to p in the 27 cells around it further than sqrt(min_d2): its index and
+  // squared distance, or (-1, inf).
+  std::pair<s32, float> Nearest(const float* p, float min_d2 = -1.0f) const
+  {
+    std::pair<s32, float> best{-1, std::numeric_limits<float>::infinity()};
+    const std::array<s64, 3> c = CellOf(p);
+    for (s64 dx = -1; dx <= 1; ++dx)
+    {
+      for (s64 dy = -1; dy <= 1; ++dy)
+      {
+        for (s64 dz = -1; dz <= 1; ++dz)
+        {
+          for (s32 i = m_heads[Bucket(c[0] + dx, c[1] + dy, c[2] + dz)]; i >= 0; i = m_next[i])
+          {
+            const float* q = &m_points[static_cast<size_t>(i) * 3];
+            const float d2 = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) +
+                             (q[2] - p[2]) * (q[2] - p[2]);
+            if (d2 > min_d2 && d2 < best.second)
+              best = {i, d2};
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+private:
+  std::array<s64, 3> CellOf(const float* p) const
+  {
+    std::array<s64, 3> c;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      const float f = p[r] / m_cell;
+      // NaN: a cell of its own.
+      c[r] = f == f ? static_cast<s64>(std::floor(std::clamp(f, -1.0e12f, 1.0e12f))) : 1LL << 50;
+    }
+    return c;
+  }
+
+  size_t Bucket(s64 x, s64 y, s64 z) const
+  {
+    const u64 h = static_cast<u64>(x) * 0x9E3779B97F4A7C15ULL ^
+                  static_cast<u64>(y) * 0xC2B2AE3D27D4EB4FULL ^
+                  static_cast<u64>(z) * 0x165667B19E3779F9ULL;
+    return static_cast<size_t>((h ^ (h >> 29)) & m_mask);
+  }
+
+  std::span<const float> m_points;
+  float m_cell;
+  size_t m_mask = 0;
+  std::vector<s32> m_heads;
+  std::vector<s32> m_next;
+};
+}  // namespace
+
+std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const float> now,
+                                                              std::span<const float> before,
+                                                              size_t max_vertices)
+{
+  const size_t count = now.size() / 3, before_count = before.size() / 3;
+  if (count < 2 || before_count == 0 || count > max_vertices || before_count > max_vertices)
+    return std::nullopt;
+  // The cells: twice the median distance between consecutive vertices (a sprite's corners, a
+  // strip's neighbours), so a vertex's neighbours and a match closer than half of them are in the
+  // cells around it.
+  std::vector<float> gaps;
+  gaps.reserve(count - 1);
+  for (size_t v = 0; v + 1 < count; ++v)
+  {
+    float d2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+      d2 += (now[(v + 1) * 3 + r] - now[v * 3 + r]) * (now[(v + 1) * 3 + r] - now[v * 3 + r]);
+    if (d2 > 0.0f)
+      gaps.push_back(d2);
+  }
+  if (gaps.empty())
+    return std::nullopt;
+  std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+  const float cell = 2.0f * std::sqrt(gaps[gaps.size() / 2]);
+  if (!(cell > 0.0f) || !std::isfinite(cell))
+    return std::nullopt;
+  const PointGrid current(now, cell);
+  const PointGrid previous(before, cell);
+  const float same_place = cell * cell * 1.0e-8f;
+  std::vector<float> result(now.begin(), now.end());
+  size_t found = 0;
+  for (size_t v = 0; v < count; ++v)
+  {
+    const float* p = &now[v * 3];
+    // Its nearest neighbour at another place (the vertex itself, and copies of it, left out).
+    const std::pair<s32, float> neighbour = current.Nearest(p, same_place);
+    // No neighbour in the cells around: at least a cell away.
+    const float spacing2 = neighbour.first >= 0 ? neighbour.second : cell * cell;
+    const std::pair<s32, float> old = previous.Nearest(p);
+    if (old.first < 0 || !(old.second * 4.0f < spacing2))
+      continue;
+    for (size_t r = 0; r < 3; ++r)
+      result[v * 3 + r] = before[static_cast<size_t>(old.first) * 3 + r];
+    ++found;
+  }
+  // Sprites that moved between half and all of their size match half of their corners, each to
+  // another corner's place: a quarter unmatched is no blend.
+  if (found * 4 < count * 3)
+    return std::nullopt;
+  return result;
+}
+
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 {
   const size_t count = now.size() / 3;

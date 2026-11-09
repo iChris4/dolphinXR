@@ -1035,3 +1035,64 @@ TEST(FrameInterpolationJumps, FastPartsAreNotJumps)
   ASSERT_TRUE(SettleJumpedVertices(now, before));
   EXPECT_EQ(before, kept);
 }
+
+namespace
+{
+// Sprites (4 corners, 1 unit wide) at these centres, facing the camera.
+std::vector<float> Sprites(const std::vector<std::array<float, 3>>& centres)
+{
+  std::vector<float> points;
+  for (const auto& c : centres)
+  {
+    for (const auto& corner : std::array<std::array<float, 2>, 4>{
+             {{-0.5f, -0.5f}, {0.5f, -0.5f}, {-0.5f, 0.5f}, {0.5f, 0.5f}}})
+    {
+      points.push_back(c[0] + corner[0]);
+      points.push_back(c[1] + corner[1]);
+      points.push_back(c[2]);
+    }
+  }
+  return points;
+}
+}  // namespace
+
+// Particles drifting while one dies and one is born: each corner finds its own corner a frame
+// ago, whatever the slots; the new particle stays where it is (Sonic Adventure 2's Green Forest).
+TEST(FrameInterpolationParticles, MatchedByPlace)
+{
+  std::vector<std::array<float, 3>> centres;
+  for (int i = 0; i < 40; ++i)
+    centres.push_back({static_cast<float>(i % 8) * 6.0f, static_cast<float>(i / 8) * 6.0f, -80.0f});
+  // A frame ago: drifted 0.2 left, the first particle alive (it dies), the last not born yet.
+  std::vector<std::array<float, 3>> old_centres;
+  old_centres.push_back({-20.0f, -20.0f, -80.0f});
+  for (size_t i = 0; i + 1 < centres.size(); ++i)
+    old_centres.push_back({centres[i][0] - 0.2f, centres[i][1], centres[i][2]});
+  const std::vector<float> now = Sprites(centres);
+  const std::vector<float> before = Sprites(old_centres);
+  const std::optional<std::vector<float>> matched = NearestVertexCorrespondence(now, before, 4096);
+  ASSERT_TRUE(matched.has_value());
+  ASSERT_EQ(matched->size(), now.size());
+  for (size_t v = 0; v < (centres.size() - 1) * 4; ++v)
+  {
+    EXPECT_NEAR((*matched)[v * 3], now[v * 3] - 0.2f, 1e-4f) << v;
+    EXPECT_FLOAT_EQ((*matched)[v * 3 + 1], now[v * 3 + 1]) << v;
+  }
+  for (size_t v = (centres.size() - 1) * 4; v < centres.size() * 4; ++v)
+    EXPECT_FLOAT_EQ((*matched)[v * 3], now[v * 3]) << v;
+}
+
+// Particles that moved further than half their size: not matched to a neighbour's corner, and
+// too few matched for a blend.
+TEST(FrameInterpolationParticles, TooFastOrUnrelatedIsNoMatch)
+{
+  std::vector<std::array<float, 3>> centres, moved;
+  for (int i = 0; i < 20; ++i)
+  {
+    centres.push_back({static_cast<float>(i) * 6.0f, 0.0f, -50.0f});
+    moved.push_back({static_cast<float>(i) * 6.0f - 0.8f, 0.0f, -50.0f});
+  }
+  EXPECT_FALSE(NearestVertexCorrespondence(Sprites(centres), Sprites(moved), 4096).has_value());
+  EXPECT_FALSE(NearestVertexCorrespondence(Sprites(centres), Sprites(centres), 40).has_value());
+  EXPECT_TRUE(NearestVertexCorrespondence(Sprites(centres), Sprites(centres), 80).has_value());
+}
