@@ -267,6 +267,11 @@ std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const fl
 // current ones less the median step of the others, and true. now, before: 3 floats a vertex.
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
 
+// Whether a draw's matrix moved by a jump (half a meter, or 2% of its distance from the camera
+// when that is more), between its previous matrix in this frame's view space and its current one.
+// A draw that stood still in the world does not: the pair is another piece that looks the same.
+bool JumpedFromStill(const Affine& previous, const Affine& current, float units_per_meter);
+
 // Where a mesh no pair blends was in the previous frame, when it moves as the blended meshes it
 // touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in
 // one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its

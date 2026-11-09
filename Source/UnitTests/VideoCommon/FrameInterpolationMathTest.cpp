@@ -1096,3 +1096,19 @@ TEST(FrameInterpolationParticles, TooFastOrUnrelatedIsNoMatch)
   EXPECT_FALSE(NearestVertexCorrespondence(Sprites(centres), Sprites(centres), 40).has_value());
   EXPECT_TRUE(NearestVertexCorrespondence(Sprites(centres), Sprites(centres), 80).has_value());
 }
+
+// A barrier that came into view paired with one that left it, 47.5 units away: a jump. A slower
+// motion, or one small for how far the draw is, is not.
+TEST(FrameInterpolationStillJumps, HalfAMeterOrTwoPercentOfTheDistance)
+{
+  const auto at = [](float x, float y, float z) {
+    return Affine{1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
+  };
+  EXPECT_TRUE(JumpedFromStill(at(5.3f, -2.8f, -226.1f), at(51.4f, -4.6f, -215.0f), 40.0f));
+  EXPECT_FALSE(JumpedFromStill(at(5.3f, -2.8f, -226.1f), at(5.3f, -2.8f, -210.1f), 40.0f));
+  // 3000 units away: 2% is 60 units.
+  EXPECT_FALSE(JumpedFromStill(at(0, 0, -3000), at(40, 0, -3000), 40.0f));
+  EXPECT_TRUE(JumpedFromStill(at(0, 0, -3000), at(272, 0, -3000), 40.0f));
+  // No scale known (1 unit a meter): the distance's 2%.
+  EXPECT_FALSE(JumpedFromStill(at(0, 0, -1000), at(15, 0, -1000), 1.0f));
+}

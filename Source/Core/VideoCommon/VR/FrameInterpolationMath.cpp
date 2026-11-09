@@ -1407,6 +1407,21 @@ std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const fl
   return result;
 }
 
+bool JumpedFromStill(const Affine& previous, const Affine& current, float units_per_meter)
+{
+  const std::array<float, 3> a = Translation(previous), b = Translation(current);
+  float step2 = 0.0f, distance2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    step2 += (a[r] - b[r]) * (a[r] - b[r]);
+    distance2 += b[r] * b[r];
+  }
+  const float limit =
+      std::max(0.5f * std::max(units_per_meter, 0.0f), 0.02f * std::sqrt(distance2));
+  // NaN jumps.
+  return !(step2 < limit * limit);
+}
+
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 {
   const size_t count = now.size() / 3;

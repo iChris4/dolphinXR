@@ -298,6 +298,9 @@ struct Frame
   u32 followers = 0;
   // Meshes whose vertices were matched by place (particle systems).
   u32 particle_blends = 0;
+  // Pairs of a draw still in the world a frame ago that jumped (another piece that looks the
+  // same): drawn as in the frame.
+  u32 still_jumps = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -347,6 +350,7 @@ struct Frame
     vertex_blended = 0;
     followers = 0;
     particle_blends = 0;
+    still_jumps = 0;
     pieces = 0;
     mapped = 0;
   }
@@ -600,6 +604,7 @@ struct Stats
   u64 vertex_blended = 0;
   u64 followers = 0;
   u64 particle_blends = 0;
+  u64 still_jumps = 0;
   u64 pieces = 0;
   u64 mapped = 0;
   double weight_sum = 0.0;
@@ -877,7 +882,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} followers={:.1f} "
-        "particles={:.1f} "
+        "particles={:.1f} still jumps={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
         "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
@@ -895,9 +900,10 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.followers / frames, st.particle_blends / frames,
-        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
-        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
-        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.still_jumps, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2794,6 +2800,15 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         motions_of_matrices.Add(draw.transform, partner_transform);
         continue;
       }
+      // A draw still in the world a frame ago does not jump half a meter: this is another piece
+      // that looks the same (a barrier that came into view paired with one that left it: Sonic
+      // Adventure 2's Radical Highway). Drawn as in the frame.
+      if (draw.camera >= 0 && partner.has_prediction && partner.predicted == partner.transform &&
+          JumpedFromStill(partner_transform, draw.transform, upm))
+      {
+        ++frame.still_jumps;
+        continue;
+      }
       if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair))
         continue;
       Affine normal{}, partner_normal{};
@@ -3517,6 +3532,7 @@ void CompleteMatch()
   st.vertex_blended += frame.vertex_blended;
   st.followers += frame.followers;
   st.particle_blends += frame.particle_blends;
+  st.still_jumps += frame.still_jumps;
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;
