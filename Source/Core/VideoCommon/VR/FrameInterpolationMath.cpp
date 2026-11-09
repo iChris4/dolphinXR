@@ -1137,6 +1137,116 @@ float PlaybackClock::GetWeight(u64 now_us) const
   return static_cast<float>(std::min(w, 1.0));
 }
 
+bool SameView(const Affine& a, const Affine& b)
+{
+  float d2 = 0.0f, t2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      if (!(std::abs(a[r * 4 + c] - b[r * 4 + c]) <= 1.0e-4f))
+        return false;
+    }
+    const float d = a[r * 4 + 3] - b[r * 4 + 3];
+    d2 += d * d;
+    t2 += b[r * 4 + 3] * b[r * 4 + 3];
+  }
+  const float limit = 1.0e-4f * std::sqrt(t2) + 1.0e-2f;
+  // NaN fails.
+  return d2 <= limit * limit;
+}
+
+std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
+                                              std::span<const ViewPair> pairs)
+{
+  constexpr u32 MIN_SUPPORT = 3;
+  std::optional<ViewsMotion> best;
+  // A view read at a field can be another matrix than the camera's (the game was drawing an object
+  // then): a motion may skip up to three views read.
+  constexpr size_t MAX_SPAN = 4;
+  for (size_t k = 0; k + 1 < views.size(); ++k)
+  {
+    const std::optional<Affine> inverse = InvertAffine(views[k]);
+    if (!inverse)
+      continue;
+    for (size_t m = k + 1; m < views.size() && m <= k + MAX_SPAN; ++m)
+    {
+      const Affine motion = MultiplyAffine(views[m], *inverse);
+      std::vector<u64> viewports;
+      std::vector<u32> draws;
+      for (const ViewPair& pair : pairs)
+      {
+        if (!SameView(pair.now, MultiplyAffine(motion, pair.before)))
+          continue;
+        draws.push_back(pair.draw);
+        if (std::ranges::find(viewports, pair.viewport) == viewports.end())
+          viewports.push_back(pair.viewport);
+      }
+      const u32 support = static_cast<u32>(draws.size());
+      if (support >= MIN_SUPPORT && (!best || support > best->support))
+        best = ViewsMotion{motion, views[m], std::move(viewports), std::move(draws), support};
+    }
+  }
+  if (!views.empty())
+  {
+    std::vector<u64> viewports;
+    std::vector<u32> draws;
+    for (const ViewPair& pair : pairs)
+    {
+      if (!SameView(pair.now, pair.before))
+        continue;
+      draws.push_back(pair.draw);
+      if (std::ranges::find(viewports, pair.viewport) == viewports.end())
+        viewports.push_back(pair.viewport);
+    }
+    const u32 support = static_cast<u32>(draws.size());
+    if (support >= MIN_SUPPORT && support * 2 > pairs.size() && (!best || support > best->support))
+    {
+      best = ViewsMotion{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0},
+                         views.back(),
+                         std::move(viewports),
+                         std::move(draws),
+                         support};
+    }
+  }
+  return best;
+}
+
+std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs)
+{
+  // A motion most pairs share is found among a few candidates spread over them.
+  constexpr size_t MAX_CANDIDATES = 32;
+  const size_t stride = std::max<size_t>(1, pairs.size() / MAX_CANDIDATES);
+  std::optional<ViewsMotion> best;
+  for (size_t c = 0; c < pairs.size(); c += stride)
+  {
+    const ViewPair* candidate = pairs[c];
+    const std::optional<Affine> inverse = InvertAffine(candidate->before);
+    if (!inverse)
+      continue;
+    const Affine motion = MultiplyAffine(candidate->now, *inverse);
+    std::vector<u64> viewports;
+    std::vector<u32> draws;
+    for (const ViewPair* pair : pairs)
+    {
+      if (!SameView(pair->now, MultiplyAffine(motion, pair->before)))
+        continue;
+      draws.push_back(pair->draw);
+      if (std::ranges::find(viewports, pair->viewport) == viewports.end())
+        viewports.push_back(pair->viewport);
+    }
+    const u32 support = static_cast<u32>(draws.size());
+    if (!best || support > best->support)
+      best = ViewsMotion{motion, {}, std::move(viewports), std::move(draws), support};
+    // Most of them: no other motion can have more.
+    if (best->support * 2 > pairs.size())
+      break;
+  }
+  if (!best || best->support < 3 || best->support * 2 < pairs.size())
+    return std::nullopt;
+  return best;
+}
+
 double PacerRate(int setting, double display_hz, double host_hz)
 {
   const auto plausible = [](double hz) { return hz >= 20.0 && hz <= 500.0; };

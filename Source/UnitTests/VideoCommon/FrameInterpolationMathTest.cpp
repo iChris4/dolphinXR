@@ -807,3 +807,96 @@ TEST(FrameInterpolationPacing, RateFromTheDisplay)
   // Implausible reports are not rates.
   EXPECT_DOUBLE_EQ(PacerRate(-1, 1.0, 0.0), 60.0);
 }
+
+namespace
+{
+// Level pieces drawn as the view times their own fixed transform, and a few moving draws.
+std::vector<ViewPair> PiecesBetween(const Affine& view_before, const Affine& view_now, u32 pieces,
+                                    u32 moving)
+{
+  std::vector<ViewPair> pairs;
+  for (u32 i = 0; i < pieces; ++i)
+  {
+    const Affine model = MakeRotY(37.0f * i, {100.0f * i, 5.0f, -300.0f - 40.0f * i});
+    pairs.push_back(
+        {MultiplyAffine(view_before, model), MultiplyAffine(view_now, model), 7, i, i + 100});
+  }
+  for (u32 j = 0; j < moving; ++j)
+  {
+    const Affine before = MakeRotY(10.0f * j, {20.0f, 30.0f * j, -50.0f});
+    // Each its own motion.
+    const Affine now =
+        MakeRotY(19.0f * j + 25.0f, {24.0f + 3.0f * j, 30.0f * j + 6.0f, -48.0f - 2.0f * j});
+    pairs.push_back({MultiplyAffine(view_before, before), MultiplyAffine(view_now, now), 7,
+                     pieces + j, pieces + j + 100});
+  }
+  return pairs;
+}
+}  // namespace
+
+// Sonic Adventure DX draws every level piece as the view times its own transform: no draw has the
+// view alone. The motion between two consecutive views read is the one the pieces moved by
+// exactly; the later view is the frame's.
+TEST(FrameInterpolationGameCamera, LevelPiecesFollowTheViews)
+{
+  const Affine v0 = MakeRotY(-30.0f, {200.0f, -700.0f, 1500.0f});
+  const Affine v1 = MakeRotY(-28.5f, {205.0f, -701.0f, 1496.0f});
+  const Affine v2 = MakeRotY(-26.0f, {211.0f, -702.0f, 1490.0f});
+  const std::vector<Affine> views = {v0, v1, v2};
+  const std::vector<ViewPair> pairs = PiecesBetween(v1, v2, 6, 4);
+  const std::optional<ViewsMotion> found = MotionBetweenViews(views, pairs);
+  ASSERT_TRUE(found.has_value());
+  ExpectNear(found->motion, MultiplyAffine(v2, *InvertAffine(v1)));
+  ExpectNear(found->view, v2);
+  EXPECT_EQ(found->support, 6u);
+  EXPECT_EQ(found->draws, (std::vector<u32>{0, 1, 2, 3, 4, 5}));
+  EXPECT_EQ(found->viewports, (std::vector<u64>{7}));
+
+  // This frame's view not read yet (single core): no motion between the views read is the pieces'.
+  EXPECT_FALSE(MotionBetweenViews(std::vector<Affine>{v0, v1}, pairs).has_value());
+
+  // A field read another matrix (the game was drawing an object): the motion skips it.
+  const Affine object = MakeRotY(70.0f, {-40.0f, 3.0f, -90.0f});
+  const std::optional<ViewsMotion> skipped =
+      MotionBetweenViews(std::vector<Affine>{v0, v1, object, v2}, pairs);
+  ASSERT_TRUE(skipped.has_value());
+  ExpectNear(skipped->view, v2);
+  EXPECT_EQ(skipped->support, 6u);
+}
+
+// A camera that stood still keeps one view: no motion, when more than half of the pairs stayed
+// exactly put.
+TEST(FrameInterpolationGameCamera, StillCamera)
+{
+  const Affine v = MakeRotY(-30.0f, {200.0f, -700.0f, 1500.0f});
+  const std::optional<ViewsMotion> still =
+      MotionBetweenViews(std::vector<Affine>{v}, PiecesBetween(v, v, 6, 4));
+  ASSERT_TRUE(still.has_value());
+  ExpectNear(still->motion, Affine{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  ExpectNear(still->view, v);
+  EXPECT_EQ(still->support, 6u);
+  EXPECT_FALSE(MotionBetweenViews(std::vector<Affine>{v}, PiecesBetween(v, v, 3, 4)).has_value());
+}
+
+// The draws that stayed put in the world in the previous step: the motion most of them share now
+// is the camera's, even without this frame's view.
+TEST(FrameInterpolationGameCamera, SharedMotionOfSettledDraws)
+{
+  const Affine v1 = MakeRotY(-28.5f, {205.0f, -701.0f, 1496.0f});
+  const Affine v2 = MakeRotY(-26.0f, {211.0f, -702.0f, 1490.0f});
+  const std::vector<ViewPair> pairs = PiecesBetween(v1, v2, 6, 2);
+  std::vector<const ViewPair*> settled;
+  for (const ViewPair& pair : pairs)
+    settled.push_back(&pair);
+  const std::optional<ViewsMotion> shared = SharedMotion(settled);
+  ASSERT_TRUE(shared.has_value());
+  ExpectNear(shared->motion, MultiplyAffine(v2, *InvertAffine(v1)));
+  EXPECT_EQ(shared->support, 6u);
+
+  // Fewer than half share a motion: none.
+  const std::vector<ViewPair> mostly_moving = PiecesBetween(v1, v2, 2, 3);
+  std::vector<const ViewPair*> few;
+  for (const ViewPair& pair : mostly_moving)
+    few.push_back(&pair);
+  EXPECT_FALSE(SharedMotion(few).has_value());
+}

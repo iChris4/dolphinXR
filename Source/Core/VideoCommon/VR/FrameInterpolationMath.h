@@ -193,6 +193,47 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
 // When the game frames are shown. From its seal, replays blend from the previous frame (weight 0)
 // to the sealed one (weight 1) over one frame period (the game's, measured): the scene is shown
 // one frame late, and never extrapolated.
+// Whether a draw's matrix is a view a patch read (the same rotation within 1e-4; the translation
+// within a ten-thousandth of its length plus 0.01: the game inverts its camera in single precision,
+// a patch in double).
+bool SameView(const Affine& a, const Affine& b);
+
+// A draw's matrix in the previous frame and in its own, with its viewport, its index in its frame
+// and its partner's in the previous one.
+struct ViewPair
+{
+  Affine before;
+  Affine now;
+  u64 viewport;
+  u32 draw;
+  u32 partner;
+};
+
+// A camera motion found from the views a patch read: the motion, the frame's view, the viewports
+// and draws (ViewPair::draw) of the pairs that moved by it, and how many.
+struct ViewsMotion
+{
+  Affine motion{};
+  Affine view{};
+  std::vector<u64> viewports;
+  std::vector<u32> draws;
+  u32 support = 0;
+};
+
+// The motion between two consecutive views a patch read (oldest first) that the most pairs moved
+// by exactly, with the later view: the camera's, when at least three pairs moved by it. Games that
+// draw each level piece as the view times the piece's own fixed transform (Sonic Adventure DX's
+// land table) have no draw with the view alone, but those pieces move by exactly the camera's
+// motion. A camera that stood still keeps one view (repeats are not kept): no motion at the newest
+// view, when more than half of the pairs stayed exactly put.
+std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
+                                              std::span<const ViewPair> pairs);
+
+// The motion most of these pairs share exactly (each pair's matrix now times its inverse before),
+// when at least three and half of them do: the camera's, when the pairs are draws that stayed put
+// in the world. Its view is left for the caller.
+std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs);
+
 class PlaybackClock
 {
 public:

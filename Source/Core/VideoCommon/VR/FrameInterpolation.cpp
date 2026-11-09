@@ -281,6 +281,9 @@ struct Frame
   // (VR::InterpolationCameraSource), and the frame's own (FindViewDraws).
   std::vector<Affine> engine_views;
   std::optional<ViewDraws> engine_view;
+  // Its draws' matrices before and now (one matrix, a partner in the previous frame): the next
+  // frame finds the draws that stayed put in the world from them (FindCameraMotion).
+  std::vector<ViewPair> view_pairs;
   // Viewports whose camera came from the game, and what the estimate from the draws found there
   // (the same motion or another); viewports left without a camera because the estimate is off.
   u32 camera_engine = 0;
@@ -330,6 +333,7 @@ struct Frame
     camera_split_runner_up_distance = 0.0;
     engine_views.clear();
     engine_view.reset();
+    view_pairs.clear();
     camera_engine = 0;
     camera_engine_agreed = 0;
     camera_engine_differed = 0;
@@ -1755,27 +1759,6 @@ struct MatchOptions
   bool vertex_blends = true;
 };
 
-// Whether a draw's matrix is a view a patch read (the same rotation; the translation within a
-// ten-thousandth: the game inverts its camera in single precision, a patch in double).
-bool SameView(const Affine& a, const Affine& b)
-{
-  float d2 = 0.0f, t2 = 0.0f;
-  for (size_t r = 0; r < 3; ++r)
-  {
-    for (size_t c = 0; c < 3; ++c)
-    {
-      if (!(std::abs(a[r * 4 + c] - b[r * 4 + c]) <= 1.0e-4f))
-        return false;
-    }
-    const float d = a[r * 4 + 3] - b[r * 4 + 3];
-    d2 += d * d;
-    t2 += b[r * 4 + 3] * b[r * 4 + 3];
-  }
-  const float limit = 1.0e-4f * std::sqrt(t2) + 1.0e-2f;
-  // NaN fails.
-  return d2 <= limit * limit;
-}
-
 // Adds a draw's matrix to the views found, grouped by matrix.
 void AddViewDraw(std::vector<ViewDraws>* found, const Affine& matrix, u64 viewport)
 {
@@ -2014,6 +1997,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
 
   const u32 fit_stride = std::max<u32>(1, (fit_candidates + MAX_FITS - 1) / MAX_FITS);
   u32 fit_index = 0;
+  frame.view_pairs.clear();
   for (const auto& [current_draw, p] : partners)
   {
     const RetainedDraw& d = *current_draw;
@@ -2038,6 +2022,9 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       if (!past_transform || !current_transform)
         continue;
       pair = {*past_transform, *current_transform};
+      frame.view_pairs.push_back({*past_transform, *current_transform, key,
+                                  static_cast<u32>(current_draw - frame.draws.data()),
+                                  static_cast<u32>(p - previous.draws.data())});
     }
     const size_t g = group(key);
     if (pairs.size() <= g)
@@ -2051,6 +2038,53 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   }
   pairs.resize(keys.size());
   distances.resize(keys.size());
+
+  // The game's camera from the draws drawn with a view alone, checked against the level pieces:
+  // at least three pairs must have moved by it exactly. The matrix a patch reads at a field can be
+  // another pass's (Sonic Adventure DX's Mystic Ruins), drawn by a few draws too, and the motion
+  // between it and the camera's view is nonsense (hundreds of units, a quarter turn).
+  if (engine_motion && frame.view_pairs.size() >= 3)
+  {
+    u32 support = 0;
+    for (const ViewPair& pair : frame.view_pairs)
+      support += SameView(pair.now, MultiplyAffine(*engine_motion, pair.before)) ? 1 : 0;
+    if (support < 3)
+    {
+      engine_motion.reset();
+      frame.engine_view.reset();
+    }
+  }
+  // No draw with the view alone (Sonic Adventure DX draws each level piece as the view times its
+  // own transform): the motion between two views read that the level pieces moved by exactly.
+  // When this frame's view is not read yet (single core: its field comes after its seal), the
+  // previous frame's is: the draws that moved by the previous step's motion stayed put in the
+  // world, and the motion they share now is the camera's.
+  if (!engine_motion && !frame.engine_views.empty())
+  {
+    std::optional<ViewsMotion> found = MotionBetweenViews(frame.engine_views, frame.view_pairs);
+    if (!found)
+    {
+      if (std::optional<ViewsMotion> before =
+              MotionBetweenViews(frame.engine_views, previous.view_pairs))
+      {
+        std::ranges::sort(before->draws);
+        std::vector<const ViewPair*> settled;
+        for (const ViewPair& pair : frame.view_pairs)
+        {
+          if (std::ranges::binary_search(before->draws, pair.partner))
+            settled.push_back(&pair);
+        }
+        found = SharedMotion(settled);
+        if (found)
+          found->view = MultiplyAffine(found->motion, before->view);
+      }
+    }
+    if (found)
+    {
+      engine_motion = found->motion;
+      frame.engine_view = ViewDraws{found->view, std::move(found->viewports), found->support};
+    }
+  }
 
   // Each viewport's motion, and its blend for the replays.
   std::vector<s8> camera_of_group(keys.size(), -1);
