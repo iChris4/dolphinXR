@@ -11,6 +11,7 @@
 #include "VideoCommon/PerformanceTracker.h"
 
 struct ImVec2;
+struct ImVec4;
 
 namespace Core
 {
@@ -32,6 +33,11 @@ public:
 
   void CountFrame();
   void CountVBlank();
+  // Frame interpolation (in VR or on a monitor) showed one of its images. From the thread that
+  // serves its replays.
+  void CountInterpolatedFrame();
+  // Whether frame interpolation runs: the on-screen display then shows its rate. Any thread.
+  void SetFrameInterpolationActive(bool active);
 
   // Call from CPU thread.
   void CountThrottleSleep(DT sleep);
@@ -43,6 +49,10 @@ public:
   double GetVPS() const;
   double GetSpeed() const;
   double GetMaxSpeed() const;
+  bool IsFrameInterpolationActive() const;
+  // The images frame interpolation showed per second; 0 when it showed none for half a second
+  // (paused, or the game's own frames shown while the GPU cannot keep up).
+  double GetInterpolatedFPS() const;
   // Call from any thread.
   void SetLatestFramePresentationOffset(DT offset);
   void SetLatestFrameBufferSize(u32 width, u32 height);
@@ -56,6 +66,10 @@ public:
 private:
   // The frame time graph. `graph_max_time` is the smoothed top of the time axis, kept per caller.
   void DrawFrameTimesPlot(const ImVec2& size, float line_weight, double* graph_max_time);
+  // Whether frame interpolation showed an image in the last half second.
+  bool ShowsInterpolatedFrames() const;
+  // The interpolated frames' rate (IFPS) and their time between images, in the current window.
+  void DrawInterpolatedFrameStats(const ImVec4& color, bool rate, bool times);
 
   struct FrameBufferSize
   {
@@ -67,6 +81,10 @@ private:
 
   PerformanceTracker m_fps_counter{"render_times.txt"};
   PerformanceTracker m_vps_counter{"vblank_times.txt"};
+  PerformanceTracker m_ifps_counter{"interpolated_times.txt"};
+
+  std::atomic<bool> m_frame_interpolation_active{false};
+  std::atomic<TimePoint> m_last_interpolated_frame{};
 
   double m_graph_max_time = 0.0;
   double m_panel_graph_max_time = 0.0;

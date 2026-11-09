@@ -265,6 +265,8 @@ ToolResult GetStatus(const ToolArgs&)
     const bool stereo = vr && g_ActiveConfig.stereo_mode == StereoMode::OpenXR;
     text += fmt::format("\nSpeed: {:.1f} FPS, {:.1f} VPS ({:.0f}%).", perf.GetFPS(), perf.GetVPS(),
                         perf.GetSpeed() * 100.0);
+    if (perf.IsFrameInterpolationActive())
+      text += fmt::format(" Frame interpolation: {:.1f} images/s.", perf.GetInterpolatedFPS());
     text += fmt::format("\nVR: {}. Backend {}, internal resolution {}x, {} core.",
                         stereo ? "stereo OpenXR session" :
                         vr     ? "OpenXR session showing a flat screen" :

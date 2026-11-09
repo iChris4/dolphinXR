@@ -226,6 +226,8 @@ void EnhancementsWidget::CreateWidgets()
          "(SteamVR) can turn V-Sync off for the monitor, and the image then tears.<br><br>"
          "Costs one more drawing of the scene per image: when the GPU or the emulation cannot keep "
          "up, the game's own frames are shown for a while.<br><br>"
+         "Show FPS also displays the images it shows per second (IFPS), next to the game's "
+         "FPS.<br><br>"
          "D3D12 and Vulkan, without stereoscopy and outside VR."
          "<br><br><dolphin_emphasis>If unsure, select Off.</dolphin_emphasis>"));
   enhancements_layout->addWidget(new QLabel(tr("Frame Interpolation:")), row, 0);

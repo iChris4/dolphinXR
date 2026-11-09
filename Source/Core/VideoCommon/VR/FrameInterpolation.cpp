@@ -826,6 +826,7 @@ void UpdateActive()
   if (active == s.active)
     return;
   s.active = active;
+  Core::System::GetInstance().GetPerfMetrics().SetFrameInterpolationActive(active);
   if (!active)
     StopRecording();
 }
@@ -3603,6 +3604,7 @@ void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, b
       s.overload_window_replay_us += replay_us;
       const double encode_us = static_cast<double>(replay_us);
       ++st.replays;
+      Core::System::GetInstance().GetPerfMetrics().CountInterpolatedFrame();
       st.encode_us += encode_us;
       st.encode_us_max = std::max(st.encode_us_max, encode_us);
     }
@@ -3641,6 +3643,7 @@ void Shutdown()
   s.desktop = false;
   s.targets.Reset();
   s.active = false;
+  Core::System::GetInstance().GetPerfMetrics().SetFrameInterpolationActive(false);
   s.inactive_reason = nullptr;
   s.self_test = false;
   s.self_test_pending = false;

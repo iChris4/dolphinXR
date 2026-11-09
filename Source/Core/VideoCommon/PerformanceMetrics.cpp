@@ -13,11 +13,16 @@
 #include "Core/Core.h"
 #include "VideoCommon/VideoConfig.h"
 
+// Frame interpolation showing no image for this long: its rate is shown as 0 (paused, or the
+// game's own frames shown while the GPU cannot keep up), and the next gap is not a frame time.
+static constexpr DT INTERPOLATED_FRAME_TIMEOUT = std::chrono::milliseconds{500};
+
 PerformanceMetrics::PerformanceMetrics()
 {
   const auto invalidate_counters_last_time = [this](Core::State) {
     m_fps_counter.InvalidateLastTime();
     m_vps_counter.InvalidateLastTime();
+    m_ifps_counter.InvalidateLastTime();
   };
   m_state_change_hook = Core::AddOnStateChangedCallback(invalidate_counters_last_time);
 }
@@ -26,6 +31,8 @@ void PerformanceMetrics::Reset()
 {
   m_fps_counter.Reset();
   m_vps_counter.Reset();
+  m_ifps_counter.Reset();
+  m_last_interpolated_frame.store(TimePoint{}, std::memory_order_relaxed);
 
   m_time_sleeping = DT::zero();
   m_samples = {};
@@ -44,6 +51,20 @@ void PerformanceMetrics::CountFrame()
 void PerformanceMetrics::CountVBlank()
 {
   m_vps_counter.Count();
+}
+
+void PerformanceMetrics::CountInterpolatedFrame()
+{
+  const TimePoint now = Clock::now();
+  if (now - m_last_interpolated_frame.load(std::memory_order_relaxed) > INTERPOLATED_FRAME_TIMEOUT)
+    m_ifps_counter.InvalidateLastTime();
+  m_last_interpolated_frame.store(now, std::memory_order_relaxed);
+  m_ifps_counter.Count();
+}
+
+void PerformanceMetrics::SetFrameInterpolationActive(bool active)
+{
+  m_frame_interpolation_active.store(active, std::memory_order_relaxed);
 }
 
 void PerformanceMetrics::CountThrottleSleep(DT sleep)
@@ -101,6 +122,23 @@ double PerformanceMetrics::GetSpeed() const
 double PerformanceMetrics::GetMaxSpeed() const
 {
   return m_max_speed.load(std::memory_order_relaxed);
+}
+
+bool PerformanceMetrics::IsFrameInterpolationActive() const
+{
+  return m_frame_interpolation_active.load(std::memory_order_relaxed);
+}
+
+bool PerformanceMetrics::ShowsInterpolatedFrames() const
+{
+  return IsFrameInterpolationActive() &&
+         Clock::now() - m_last_interpolated_frame.load(std::memory_order_relaxed) <=
+             INTERPOLATED_FRAME_TIMEOUT;
+}
+
+double PerformanceMetrics::GetInterpolatedFPS() const
+{
+  return ShowsInterpolatedFrames() ? m_ifps_counter.GetHzAvg() : 0.0;
 }
 
 void PerformanceMetrics::SetLatestFramePresentationOffset(DT offset)
@@ -169,9 +207,25 @@ void PerformanceMetrics::DrawFrameTimesPlot(const ImVec2& size, float line_weigh
     ImPlot::SetupLegend(ImPlotLocation_SouthEast, ImPlotLegendFlags_None);
     m_vps_counter.ImPlotPlotLines("V-Blank (ms)");
     m_fps_counter.ImPlotPlotLines("Frame (ms)");
+    if (ShowsInterpolatedFrames())
+      m_ifps_counter.ImPlotPlotLines("Interpolated (ms)");
     ImPlot::EndPlot();
     ImPlot::PopStyleVar(2);
     ImPlot::PopStyleColor(2);
+  }
+}
+
+void PerformanceMetrics::DrawInterpolatedFrameStats(const ImVec4& color, bool rate, bool times)
+{
+  const bool shows = ShowsInterpolatedFrames();
+  if (rate)
+    ImGui::TextColored(color, "IFPS:%6.2lf", shows ? m_ifps_counter.GetHzAvg() : 0.0);
+  if (times)
+  {
+    ImGui::TextColored(color, "dt:%6.2lfms",
+                       shows ? DT_ms(m_ifps_counter.GetDtAvg()).count() : 0.0);
+    ImGui::TextColored(color, " ±:%6.2lfms",
+                       shows ? DT_ms(m_ifps_counter.GetDtStd()).count() : 0.0);
   }
 }
 
@@ -179,6 +233,7 @@ void PerformanceMetrics::DrawImGuiStatsPanel(float graph_height, float line_weig
 {
   m_vps_counter.UpdateStats();
   m_fps_counter.UpdateStats();
+  m_ifps_counter.UpdateStats();
 
   const double speed = GetSpeed();
   float r = 0.0f, g = 1.0f, b = 1.0f;
@@ -203,8 +258,11 @@ void PerformanceMetrics::DrawImGuiStatsPanel(float graph_height, float line_weig
   ImGui::EndChild();
   ImGui::Spacing();
 
-  // VPS, FPS and speed side by side, as on the on-screen display.
-  if (ImGui::BeginTable("PerformanceStats", 3, ImGuiTableFlags_SizingStretchSame))
+  // VPS, FPS (and the interpolated frames' rate) and speed side by side, as on the on-screen
+  // display.
+  const bool interpolation = IsFrameInterpolationActive();
+  if (ImGui::BeginTable(interpolation ? "PerformanceStatsInterpolation" : "PerformanceStats",
+                        interpolation ? 4 : 3, ImGuiTableFlags_SizingStretchSame))
   {
     ImGui::TableNextColumn();
     ImGui::TextColored(color, "VPS:%7.2lf", GetVPS());
@@ -218,6 +276,12 @@ void PerformanceMetrics::DrawImGuiStatsPanel(float graph_height, float line_weig
     ImGui::TextColored(
         color, "ofs:%5.1lfms",
         DT_ms(m_frame_presentation_offset.load(std::memory_order_relaxed)).count());
+
+    if (interpolation)
+    {
+      ImGui::TableNextColumn();
+      DrawInterpolatedFrameStats(color, true, true);
+    }
 
     ImGui::TableNextColumn();
     ImGui::TextColored(color, "Speed:%4.0lf%%", 100.0 * speed);
@@ -236,6 +300,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
 {
   m_vps_counter.UpdateStats();
   m_fps_counter.UpdateStats();
+  m_ifps_counter.UpdateStats();
 
   const bool movable_overlays = Config::Get(Config::GFX_MOVABLE_PERFORMANCE_METRICS);
   const int movable_flag = movable_overlays ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoMove;
@@ -351,6 +416,26 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       clamp_window_position();
       ImGui::TextColored(ImVec4(r, g, b, 1.0f), "Speed:%4.0lf%%", 100.0 * speed);
       ImGui::TextColored(ImVec4(r, g, b, 1.0f), "Max:%6.0lf%%", 100.0 * GetMaxSpeed());
+    }
+    ImGui::End();
+  }
+
+  // The images frame interpolation shows, next to the game's frames.
+  if ((g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes) && IsFrameInterpolationActive())
+  {
+    ImGui::SetNextWindowPos(ImVec2(window_x, window_y), set_next_position_condition,
+                            ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(bg_alpha);
+
+    if (ImGui::Begin("InterpolationStats", nullptr, imgui_flags))
+    {
+      if (stack_vertically)
+        window_y += ImGui::GetWindowHeight() + window_padding;
+      else
+        window_x -= ImGui::GetWindowWidth() + window_padding;
+      clamp_window_position();
+      DrawInterpolatedFrameStats(ImVec4(r, g, b, 1.0f), g_ActiveConfig.bShowFPS,
+                                 g_ActiveConfig.bShowFTimes);
     }
     ImGui::End();
   }

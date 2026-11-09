@@ -323,6 +323,8 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "Costs one more drawing of the scene per headset refresh. When the GPU cannot keep up, "
          "or a frame cannot be drawn again (pixels the game writes with the CPU, bounding box), "
          "the headset shows the game's frames as without this option.<br><br>"
+         "Show FPS and the VR menu's Stats tab also display the images it shows per second "
+         "(IFPS).<br><br>"
          "D3D12 and Vulkan (PC), without passthrough. Can be toggled while a game is running."));
   framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
 
