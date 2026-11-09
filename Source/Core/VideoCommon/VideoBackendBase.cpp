@@ -75,6 +75,7 @@
 #include "VideoCommon/Widescreen.h"
 #include "VideoCommon/XFStateManager.h"
 #ifdef ENABLE_VR
+#include "VideoCommon/VR/DisplayVBlank.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #endif
 
@@ -279,6 +280,12 @@ void VideoBackendBase::PopulateBackendInfo(const WindowSystemInfo& wsi)
   // again would be unnecessary and could cause the UI thread to race with the GPU thread.
   if (!Core::IsUninitialized(Core::System::GetInstance()))
     return;
+
+#ifdef ENABLE_VR
+  // The window the game is about to be drawn into (frame interpolation on a monitor waits for
+  // its monitor's vertical blank).
+  VR::SetRenderSurface(wsi.render_surface);
+#endif
 
   g_Config.Refresh();
   // Reset backend_info so if the backend forgets to initialize something it doesn't end up using

@@ -32,6 +32,7 @@
 #include "VideoCommon/Present.h"
 #ifdef ENABLE_VR
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/VR/DisplayVBlank.h"
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VideoConfig.h"
 #endif
@@ -371,6 +372,14 @@ bool RenderWidget::event(QEvent* event)
   {
     PickAt(static_cast<const QMouseEvent*>(event)->position());
     return true;
+  }
+  // Frame interpolation on a monitor follows the refresh rate of the screen the game is on (where
+  // it cannot wait for the display's vertical blank itself).
+  if (event->type() == QEvent::Show || event->type() == QEvent::Move ||
+      event->type() == QEvent::ScreenChangeInternal)
+  {
+    if (const QWindow* handle = window()->windowHandle(); handle && handle->screen())
+      VR::SetHostRefreshRate(handle->screen()->refreshRate());
   }
 #endif
   PassEventToPresenter(event);

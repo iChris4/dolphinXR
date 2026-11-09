@@ -32,6 +32,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 #include "VideoCommon/VR/AgentVideoJobs.h"
+#include "VideoCommon/VR/DisplayVBlank.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRMenu.h"
@@ -648,6 +649,9 @@ void Presenter::ChangeSurface(void* new_surface_handle)
   std::lock_guard<std::mutex> lock(m_swap_mutex);
   m_new_surface_handle = new_surface_handle;
   m_surface_changed.Set();
+#ifdef ENABLE_VR
+  VR::SetRenderSurface(new_surface_handle);
+#endif
 }
 
 void Presenter::ResizeSurface()

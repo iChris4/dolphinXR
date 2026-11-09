@@ -232,6 +232,9 @@ struct BackendInfo
 
 extern BackendInfo g_backend_info;
 
+// [Enhancements] FrameInterpolationRate: a replay at every refresh of the monitor.
+constexpr int FRAME_INTERPOLATION_AUTO = -1;
+
 // NEVER inherit from this class.
 struct VideoConfig final
 {
@@ -274,7 +277,8 @@ struct VideoConfig final
   bool bArbitraryMipmapDetection = false;
   float fArbitraryMipmapDetectionThreshold = 0;
   bool bHDR = false;
-  // Frame interpolation on a monitor: 0 (off), 90, 120 or 144 Hz.
+  // Frame interpolation on a monitor: 0 (off), FRAME_INTERPOLATION_AUTO (every refresh of the
+  // monitor), or at most 90, 120 or 144 Hz.
   int iFrameInterpolationRate = 0;
 
   // Color Correction

@@ -210,16 +210,23 @@ void EnhancementsWidget::CreateWidgets()
 
 #ifdef ENABLE_VR
   // Frame interpolation on a monitor (VR builds; in a headset, Settings > VR has its own).
-  auto* frame_interpolation = new ConfigChoiceMap<int>(
-      {{tr("Off"), 0}, {tr("90 Hz"), 90}, {tr("120 Hz"), 120}, {tr("144 Hz"), 144}},
-      Config::GFX_FRAME_INTERPOLATION_RATE, m_game_layer);
+  auto* frame_interpolation =
+      new ConfigChoiceMap<int>({{tr("Off"), 0},
+                                {tr("Auto (Monitor Refresh Rate)"), FRAME_INTERPOLATION_AUTO},
+                                {tr("Up to 90 Hz"), 90},
+                                {tr("Up to 120 Hz"), 120},
+                                {tr("Up to 144 Hz"), 144}},
+                               Config::GFX_FRAME_INTERPOLATION_RATE, m_game_layer);
   frame_interpolation->SetDescription(
-      tr("Shows a new image at this rate on the monitor: the game's last frame is drawn again "
+      tr("Shows a new image at every refresh of the monitor: the game's last frame is drawn again "
          "with the camera and the moving objects blended between the game's last two frames. "
          "The game still runs at its own rate, and the scene is shown one game frame late.<br><br>"
-         "Choose your monitor's refresh rate, with V-Sync on. Costs one more drawing of the scene "
-         "per image: when the GPU or the emulation cannot keep up, the game's own frames are "
-         "shown for a while.<br><br>"
+         "Auto follows the monitor's exact refresh rate (on Windows, each image starts at the "
+         "monitor's vertical blank). The other choices cap the rate: a monitor faster than the "
+         "cap skips refreshes evenly. Use V-Sync: a VR runtime left running (SteamVR) can turn "
+         "V-Sync off for the monitor, and the image then tears.<br><br>"
+         "Costs one more drawing of the scene per image: when the GPU or the emulation cannot keep "
+         "up, the game's own frames are shown for a while.<br><br>"
          "D3D12 and Vulkan, without stereoscopy and outside VR."
          "<br><br><dolphin_emphasis>If unsure, select Off.</dolphin_emphasis>"));
   enhancements_layout->addWidget(new QLabel(tr("Frame Interpolation:")), row, 0);

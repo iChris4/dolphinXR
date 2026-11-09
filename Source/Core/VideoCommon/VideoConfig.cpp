@@ -168,7 +168,8 @@ void VideoConfig::Refresh()
   bHDR = Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT);
   {
     const int rate = Config::Get(Config::GFX_FRAME_INTERPOLATION_RATE);
-    iFrameInterpolationRate = rate == 90 || rate == 120 || rate == 144 ? rate : 0;
+    iFrameInterpolationRate =
+        rate == FRAME_INTERPOLATION_AUTO || rate == 90 || rate == 120 || rate == 144 ? rate : 0;
   }
 
   color_correction.bCorrectColorSpace = Config::Get(Config::GFX_CC_CORRECT_COLOR_SPACE);
