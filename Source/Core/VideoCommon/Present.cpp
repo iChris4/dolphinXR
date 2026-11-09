@@ -1435,6 +1435,12 @@ void Presenter::Present(PresentInfo* present_info)
       const MathUtil::Rectangle<int> rect = AdjustForCustomCrop(m_xfb_rect);
       SetSuggestedWindowSize(rect.GetWidth(), rect.GetHeight());
     }
+    // The replays show the frame from now on (the on-screen display's frame offset).
+    if (present_info != nullptr)
+    {
+      present_info->actual_present_time = Clock::now();
+      present_info->present_time_accuracy = PresentInfo::PresentTimeAccuracy::PresentInProgress;
+    }
     return;
   }
 
@@ -1585,11 +1591,15 @@ void Presenter::Present(PresentInfo* present_info)
   {
     std::lock_guard<std::mutex> guard(m_swap_mutex);
 
-    if (present_info != nullptr && !g_ActiveConfig.VRSessionActive())
+    if (present_info != nullptr)
     {
-      const auto present_time = GetUpdatedPresentationTime(present_info->intended_present_time);
+      // An OpenXR session is paced by the runtime: no wait for the presentation time.
+      if (!g_ActiveConfig.VRSessionActive())
+      {
+        const auto present_time = GetUpdatedPresentationTime(present_info->intended_present_time);
 
-      Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+        Core::System::GetInstance().GetCoreTiming().SleepUntil(present_time);
+      }
 
       // Perhaps in the future a more accurate time can be acquired from the various backends.
       present_info->actual_present_time = Clock::now();
