@@ -234,6 +234,31 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
 // in the world. Its view is left for the caller.
 std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs);
 
+// A mesh blended vertex by vertex between the frames: its vertices now and where they were (3
+// floats a vertex, in the current frame's view space), and its box.
+struct BlendedMesh
+{
+  std::span<const float> now;
+  std::span<const float> before;
+  std::array<float, 3> low{};
+  std::array<float, 3> high{};
+  // Half the box's diagonal.
+  float radius = 0.0f;
+};
+
+// The box of 3-float positions, and half its diagonal.
+void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
+             std::array<float, 3>* high, float* radius);
+
+// Where a mesh no pair blends was in the previous frame, when it moves as the blended meshes it
+// touches: each vertex by the step of the nearest blended vertex (a mouth whose shapes change its
+// vertex count, on a face blended vertex by vertex). nullopt when its vertices are on average
+// further from those vertices than the meshes they would follow are wide, or when the search would
+// compare more than max_tests pairs of vertices (a large particle mesh).
+std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
+                                                       std::span<const BlendedMesh> meshes,
+                                                       u64 max_tests);
+
 class PlaybackClock
 {
 public:

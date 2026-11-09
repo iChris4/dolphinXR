@@ -900,3 +900,93 @@ TEST(FrameInterpolationGameCamera, SharedMotionOfSettledDraws)
     few.push_back(&pair);
   EXPECT_FALSE(SharedMotion(few).has_value());
 }
+
+namespace
+{
+// A grid of n x n vertices from (x, y, z), spaced 0.25 apart in x and y.
+std::vector<float> Patch(float x, float y, float z, int n)
+{
+  std::vector<float> positions;
+  for (int i = 0; i < n; ++i)
+  {
+    for (int j = 0; j < n; ++j)
+    {
+      positions.push_back(x + 0.25f * i);
+      positions.push_back(y + 0.25f * j);
+      positions.push_back(z);
+    }
+  }
+  return positions;
+}
+
+std::vector<float> Moved(const std::vector<float>& positions, float dx, float dy, float dz)
+{
+  std::vector<float> moved = positions;
+  for (size_t v = 0; v + 2 < moved.size(); v += 3)
+  {
+    moved[v] += dx;
+    moved[v + 1] += dy;
+    moved[v + 2] += dz;
+  }
+  return moved;
+}
+
+BlendedMesh Mesh(const std::vector<float>& now, const std::vector<float>& before)
+{
+  BlendedMesh mesh;
+  mesh.now = now;
+  mesh.before = before;
+  MeshBox(mesh.now, &mesh.low, &mesh.high, &mesh.radius);
+  return mesh;
+}
+}  // namespace
+
+// A muzzle in front of a face blended vertex by vertex (Sonic Adventure 2: the face came through it
+// when it stayed where the camera put it).
+TEST(FrameInterpolationFollowers, TakeTheStepOfTheNearestBlendedVertex)
+{
+  const std::vector<float> face = Patch(0, 0, -24, 8);
+  const std::vector<float> face_before = Moved(face, 0, 0, 0.4f);
+  const std::array<BlendedMesh, 1> meshes{Mesh(face, face_before)};
+  const std::vector<float> muzzle = Patch(0.5f, 0.5f, -23.7f, 3);
+  const std::optional<std::vector<float>> before = FollowNearestBlended(muzzle, meshes, 1u << 20);
+  ASSERT_TRUE(before.has_value());
+  ASSERT_EQ(before->size(), muzzle.size());
+  for (size_t v = 0; v < muzzle.size(); v += 3)
+  {
+    EXPECT_FLOAT_EQ((*before)[v], muzzle[v]);
+    EXPECT_FLOAT_EQ((*before)[v + 1], muzzle[v + 1]);
+    EXPECT_FLOAT_EQ((*before)[v + 2], muzzle[v + 2] + 0.4f);
+  }
+}
+
+// Each vertex follows the mesh nearest to it (a flame between two shoes moving apart).
+TEST(FrameInterpolationFollowers, EachVertexItsNearestMesh)
+{
+  const std::vector<float> left = Patch(-2, 0, -70, 4);
+  const std::vector<float> right = Patch(2, 0, -70, 4);
+  const std::vector<float> left_before = Moved(left, 0.5f, 0, 0);
+  const std::vector<float> right_before = Moved(right, -0.5f, 0, 0);
+  const std::array<BlendedMesh, 2> meshes{Mesh(left, left_before), Mesh(right, right_before)};
+  const std::vector<float> flame = {-1.5f, 0.2f, -70.0f, 2.5f, 0.2f, -70.0f};
+  const std::optional<std::vector<float>> before = FollowNearestBlended(flame, meshes, 1u << 20);
+  ASSERT_TRUE(before.has_value());
+  EXPECT_FLOAT_EQ((*before)[0], -1.0f);
+  EXPECT_FLOAT_EQ((*before)[3], 2.0f);
+}
+
+// Far from every blended mesh, or too large a search: no motion of theirs.
+TEST(FrameInterpolationFollowers, NotFarMeshesNorLargeSearches)
+{
+  const std::vector<float> body = Patch(0, 0, -30, 8);
+  const std::array<BlendedMesh, 1> meshes{Mesh(body, Moved(body, 0, 0, 1))};
+  EXPECT_FALSE(FollowNearestBlended(Patch(50, 0, -30, 3), meshes, 1u << 20).has_value());
+  // Its box meets the body's, but its vertices are on average further than the body is wide (a
+  // particle trail reaching far behind).
+  const std::vector<float> trail = {0.5f, 0.5f, -30.5f, 0.5f, 0.5f, -60.0f};
+  EXPECT_FALSE(FollowNearestBlended(trail, meshes, 1u << 20).has_value());
+  const std::vector<float> near_body = Patch(0.5f, 0.5f, -29.8f, 3);
+  EXPECT_TRUE(FollowNearestBlended(near_body, meshes, 1u << 20).has_value());
+  EXPECT_FALSE(FollowNearestBlended(near_body, meshes, 64 * 9 - 1).has_value());
+  EXPECT_FALSE(FollowNearestBlended({}, meshes, 1u << 20).has_value());
+}

@@ -294,6 +294,8 @@ struct Frame
   // Vertices copied for vertex blends (a budget: they are read back from GPU upload memory).
   u32 copied_vertices = 0;
   u32 vertex_blended = 0;
+  // Meshes without a blend of their own that moved as the blended meshes they touch.
+  u32 followers = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -341,6 +343,7 @@ struct Frame
     previous_vertices.clear();
     copied_vertices = 0;
     vertex_blended = 0;
+    followers = 0;
     pieces = 0;
     mapped = 0;
   }
@@ -592,6 +595,7 @@ struct Stats
   double camera_split_distance = 0.0;
   double camera_split_runner_up_distance = 0.0;
   u64 vertex_blended = 0;
+  u64 followers = 0;
   u64 pieces = 0;
   u64 mapped = 0;
   double weight_sum = 0.0;
@@ -868,7 +872,8 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} pieces={:.1f} "
+        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} followers={:.1f} "
+        "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
         "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
         "{} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} "
@@ -884,10 +889,10 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.pieces / frames, st.mapped / frames, st.wrap_cuts,
-        st.camera_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.vertex_blended / frames, st.followers / frames, st.pieces / frames, st.mapped / frames,
+        st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups, st.camera_engine,
+        st.camera_engine_agreed, st.camera_engine_differed, st.camera_far, st.camera_estimate_off,
+        st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2369,6 +2374,89 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   return true;
 }
 
+// The float3 positions of a mesh the game moved itself (RetainedDraw::cpu_vertices).
+std::vector<float> PositionsOf(const RetainedDraw& draw)
+{
+  std::vector<float> positions(static_cast<size_t>(draw.vertex_count) * 3);
+  for (u32 v = 0; v < draw.vertex_count; ++v)
+  {
+    std::memcpy(&positions[v * 3],
+                draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
+                    draw.position_offset,
+                3 * sizeof(float));
+  }
+  return positions;
+}
+
+bool HasPositions(const RetainedDraw& draw)
+{
+  return draw.vertex_count != 0 && draw.position_offset >= 0 &&
+         draw.cpu_vertices.size() >= static_cast<size_t>(draw.vertex_count) * draw.vertex_stride;
+}
+
+// Meshes the game moved itself that no pair placed (a vertex count that changed: a mouth's
+// shapes, the flame of Shadow's air shoes; a family left unstable; a refused pair) take the steps
+// of the vertex-blended meshes they touch (FollowNearestBlended). Drawn as in their frame, they
+// stayed where the camera put them while the character around them was drawn between its two
+// frames: in Sonic Adventure 2 the head came through the face (the muzzle), and the shoes' flame
+// ran ahead of Shadow at speed. placed: the draws a pair blended or found still in the world.
+void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
+{
+  // A follower's vertices against the blended vertices near it, at most (about 2 ms).
+  constexpr u64 MAX_FOLLOW_TESTS = 1u << 21;
+  std::vector<u32> leaders;
+  for (u32 i = 0; i < frame.draws.size(); ++i)
+  {
+    const RetainedDraw& d = frame.draws[i];
+    if (d.blend == Blend::Vertices && d.previous_vertices < frame.previous_vertices.size() &&
+        HasPositions(d) &&
+        frame.previous_vertices[d.previous_vertices].positions.size() ==
+            static_cast<size_t>(d.vertex_count) * 3)
+    {
+      leaders.push_back(i);
+    }
+  }
+  if (leaders.empty())
+    return;
+  std::vector<std::vector<float>> leader_positions;
+  leader_positions.reserve(leaders.size());
+  std::vector<BlendedMesh> meshes(leaders.size());
+  for (size_t l = 0; l < leaders.size(); ++l)
+  {
+    const RetainedDraw& d = frame.draws[leaders[l]];
+    leader_positions.push_back(PositionsOf(d));
+    BlendedMesh& mesh = meshes[l];
+    mesh.now = leader_positions.back();
+    mesh.before = frame.previous_vertices[d.previous_vertices].positions;
+    MeshBox(mesh.now, &mesh.low, &mesh.high, &mesh.radius);
+  }
+  std::vector<std::pair<u32, std::vector<float>>> followers;
+  for (u32 i = 0; i < frame.draws.size(); ++i)
+  {
+    const RetainedDraw& d = frame.draws[i];
+    if (!d.interpolable || placed[i] || d.blend != Blend::None || d.proxy_scale > 0.0f ||
+        !IsViewSpaceMesh(d) || !HasPositions(d))
+    {
+      continue;
+    }
+    std::optional<std::vector<float>> before =
+        FollowNearestBlended(PositionsOf(d), meshes, MAX_FOLLOW_TESTS);
+    if (before)
+      followers.emplace_back(i, std::move(*before));
+  }
+  // Added after the search: the meshes above point into frame.previous_vertices.
+  for (auto& [i, before] : followers)
+  {
+    RetainedDraw& d = frame.draws[i];
+    PreviousVertices previous;
+    previous.positions = std::move(before);
+    d.blend = Blend::Vertices;
+    d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
+    frame.previous_vertices.push_back(std::move(previous));
+    ++frame.followers;
+  }
+}
+
 // Whether a matrix did not move between the frames once the camera is taken out (float noise
 // only): the eye rows then place it, and its vertex block stays the frame's.
 bool Unmoved(const float* a, const float* b)
@@ -2617,6 +2705,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
           PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
       {
         ++blended;
+        placed[i] = true;
       }
       continue;
     }
@@ -2772,6 +2861,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
     remapped_blocks.push_back(synthesized);
   }
+  if (options.vertex_blends)
+    FollowBlendedMeshes(frame, placed);
   // Near-camera proxies: their matrix's motion (its own pair, or none: the camera's) scaled down.
   // Not a mesh still in the world: the camera's motion alone moves it (scaled down, Sonic Heroes'
   // level chunks lagged behind the camera and the rest of the level).
@@ -3360,6 +3451,7 @@ void CompleteMatch()
   st.wrap_cuts += frame.wrap_cuts;
   st.cameras += frame.cameras.size();
   st.vertex_blended += frame.vertex_blended;
+  st.followers += frame.followers;
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;

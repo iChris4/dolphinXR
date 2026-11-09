@@ -1247,6 +1247,102 @@ std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs)
   return best;
 }
 
+void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
+             std::array<float, 3>* high, float* radius)
+{
+  if (positions.size() < 3)
+  {
+    *low = {};
+    *high = {};
+    *radius = 0.0f;
+    return;
+  }
+  constexpr float INF = std::numeric_limits<float>::infinity();
+  std::array<float, 3> lo{INF, INF, INF}, hi{-INF, -INF, -INF};
+  for (size_t v = 0; v + 2 < positions.size(); v += 3)
+  {
+    for (size_t r = 0; r < 3; ++r)
+    {
+      lo[r] = std::min(lo[r], positions[v + r]);
+      hi[r] = std::max(hi[r], positions[v + r]);
+    }
+  }
+  float diagonal2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+    diagonal2 += (hi[r] - lo[r]) * (hi[r] - lo[r]);
+  *low = lo;
+  *high = hi;
+  *radius = 0.5f * std::sqrt(diagonal2);
+}
+
+std::optional<std::vector<float>>
+FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> meshes, u64 max_tests)
+{
+  const size_t count = now.size() / 3;
+  if (count == 0)
+    return std::nullopt;
+  std::array<float, 3> low, high;
+  float radius;
+  MeshBox(now, &low, &high, &radius);
+  // The meshes whose box, grown by its radius, meets this one's.
+  std::vector<const BlendedMesh*> candidates;
+  u64 tests = 0;
+  for (const BlendedMesh& mesh : meshes)
+  {
+    if (mesh.now.size() < 3 || mesh.before.size() != mesh.now.size())
+      continue;
+    bool overlaps = true;
+    for (size_t r = 0; r < 3 && overlaps; ++r)
+    {
+      overlaps = low[r] <= mesh.high[r] + mesh.radius && high[r] >= mesh.low[r] - mesh.radius;
+    }
+    if (!overlaps)
+      continue;
+    candidates.push_back(&mesh);
+    tests += static_cast<u64>(count) * (mesh.now.size() / 3);
+  }
+  if (candidates.empty() || tests > max_tests)
+    return std::nullopt;
+
+  std::vector<float> before(count * 3);
+  double distance_sum = 0.0, radius_sum = 0.0;
+  for (size_t v = 0; v < count; ++v)
+  {
+    const float* p = &now[v * 3];
+    float best = std::numeric_limits<float>::infinity();
+    const BlendedMesh* best_mesh = nullptr;
+    size_t best_vertex = 0;
+    for (const BlendedMesh* mesh : candidates)
+    {
+      for (size_t j = 0; j + 2 < mesh->now.size(); j += 3)
+      {
+        const float dx = mesh->now[j] - p[0], dy = mesh->now[j + 1] - p[1],
+                    dz = mesh->now[j + 2] - p[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best)
+        {
+          best = d2;
+          best_mesh = mesh;
+          best_vertex = j;
+        }
+      }
+    }
+    // NaN positions find no vertex.
+    if (!best_mesh)
+      return std::nullopt;
+    distance_sum += std::sqrt(best);
+    radius_sum += best_mesh->radius;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      before[v * 3 + r] =
+          p[r] - (best_mesh->now[best_vertex + r] - best_mesh->before[best_vertex + r]);
+    }
+  }
+  if (!(distance_sum <= radius_sum))
+    return std::nullopt;
+  return before;
+}
+
 double PacerRate(int setting, double display_hz, double host_hz)
 {
   const auto plausible = [](double hz) { return hz >= 20.0 && hz <= 500.0; };
