@@ -692,6 +692,10 @@ struct State
   // The game's speed measured during a backoff (-1: not yet): a game slower with the replays than
   // without them backs off; one as slow without them keeps them.
   double speed_without_replays = -1.0;
+  // Until then the game's speed is not measured: the speed over the last second is meaningless
+  // after a savestate load (the emulated clock jumped: -41103% in Metroid Prime 3), and a shader
+  // reload or a new EFB stalls the game for reasons of their own.
+  u64 speed_settles_us = 0;
   u64 overload_window_start_us = 0;
   u32 overload_window_requests = 0;
   u32 overload_window_busy = 0;
@@ -783,6 +787,13 @@ void BeginRecording()
   VertexManagerBase::InvalidateConstants();
 }
 
+// How long the game's speed reading still covers time before now: its sample window (Dolphin's
+// performance sample window) and half a second.
+u64 SpeedWindowUs()
+{
+  return static_cast<u64>(std::max<s64>(g_ActiveConfig.iPerfSampleUSec, 0)) + 500'000;
+}
+
 void StopRecording()
 {
   State& s = s_state;
@@ -793,6 +804,7 @@ void StopRecording()
   s.backoff_until_us = 0;
   s.backoff_us = 0;
   s.speed_without_replays = -1.0;
+  s.speed_settles_us = Common::Timer::NowUs() + SpeedWindowUs();
   if (g_vertex_manager)
     g_vertex_manager->ClearRetainedFrames();
   UpdateAvailability();
@@ -2987,8 +2999,9 @@ void UpdateOverload(u64 now)
   const u64 window_us = now - s.overload_window_start_us;
   if (window_us < 1'000'000)
     return;
-  // The game's speed over about the last second (1: full speed).
+  // The game's speed over about the last second (1: full speed), when it means something.
   const double speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
+  const bool speed_known = now >= s.speed_settles_us && std::isfinite(speed) && speed >= 0.0;
   if (s.overload_window_requests >= 30)
   {
     // More than a quarter of the requests skipped, or the replays held the video thread for more
@@ -2997,9 +3010,16 @@ void UpdateOverload(u64 now)
     // Mystic Ruins at 4x: the GPU draws the scene once a game frame, not three times; a game
     // bound by its own emulation keeps its replays).
     const bool busy = s.overload_window_busy * 4 > s.overload_window_requests;
-    const bool slow = s.overload_window_replay_us * 10 > window_us * 3;
+    // On a monitor a replay's present can wait for the display (V-Sync), and a hitch elsewhere
+    // (a screen recorder, the driver) makes a second of replays take 2 to 3 ms each: while the
+    // game keeps its speed, every replay was still shown (Metroid Prime 3 backed off about once a
+    // minute at full speed, and each return to the replays moved the picture back half a frame).
+    const bool full_speed = speed_known && speed >= 0.97;
+    const bool slow =
+        s.overload_window_replay_us * 10 > window_us * 3 && !(s.desktop && full_speed);
     const bool slow_game =
-        speed < 0.9 && (s.speed_without_replays < 0.0 || speed < s.speed_without_replays - 0.05);
+        speed_known && speed < 0.9 &&
+        (s.speed_without_replays < 0.0 || speed < s.speed_without_replays - 0.05);
     if ((busy || slow || slow_game) && !g_ActiveConfig.vr_frame_interpolation_dump)
     {
       s.backoff_us = std::clamp(s.backoff_us * 2, MIN_BACKOFF_US, MAX_BACKOFF_US);
@@ -3021,11 +3041,11 @@ void UpdateOverload(u64 now)
     {
       s.backoff_us = 0;
       // Full speed with the replays: the next slowdown is measured afresh.
-      if (speed >= 0.97)
+      if (full_speed)
         s.speed_without_replays = -1.0;
     }
   }
-  else if (s.overload_window_requests == 0 && s.backoff_us != 0 &&
+  else if (speed_known && s.overload_window_requests == 0 && s.backoff_us != 0 &&
            s.backoff_until_us - s.backoff_us <= s.overload_window_start_us &&
            now <= s.backoff_until_us)
   {
@@ -3828,6 +3848,7 @@ void Shutdown()
   s.backoff_until_us = 0;
   s.backoff_us = 0;
   s.speed_without_replays = -1.0;
+  s.speed_settles_us = 0;
   s.overload_window_start_us = 0;
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;
