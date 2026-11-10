@@ -1112,3 +1112,31 @@ TEST(FrameInterpolationStillJumps, HalfAMeterOrTwoPercentOfTheDistance)
   // No scale known (1 unit a meter): the distance's 2%.
   EXPECT_FALSE(JumpedFromStill(at(0, 0, -1000), at(15, 0, -1000), 1.0f));
 }
+
+// Metroid Prime 3 draws its level with one matrix whose origin is 500 units away: draws that moved
+// a third of a unit there agree with the camera within the tolerance, and their motion, found
+// first, agreed with as many pairs as the level's. The camera is the motion the level's pieces
+// share exactly: under it they stay where they are.
+TEST(FrameInterpolationMath, CameraMotionIsTheOneTheLevelShares)
+{
+  const Affine view0 = View(10, {0, 2, 0});
+  const Affine view1 = View(12, {0.4f, 2, -0.6f});
+  const Affine level = Make(0, 1, {-380, 180, 260});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  for (int i = 0; i < 3; ++i)
+  {
+    const Affine w0 = Make(0, 1, {-380.0f + i, 180, 262});
+    const Affine w1 = Make(0, 1, {-379.7f + i, 180, 262});
+    pairs.emplace_back(MultiplyAffine(view0, w0), MultiplyAffine(view1, w1));
+  }
+  for (int i = 0; i < 20; ++i)
+    pairs.emplace_back(MultiplyAffine(view0, level), MultiplyAffine(view1, level));
+
+  const std::optional<CameraMotion> estimate = EstimateCameraMotion(pairs, 0.03f);
+  ASSERT_TRUE(estimate);
+  EXPECT_EQ(estimate->inliers, 23u);
+  const Affine moved = MultiplyAffine(estimate->motion, pairs.back().first);
+  for (size_t r = 0; r < 3; ++r)
+    EXPECT_NEAR(moved[r * 4 + 3], pairs.back().second[r * 4 + 3], 0.01f);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-3f);
+}

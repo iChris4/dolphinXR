@@ -407,9 +407,66 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     }
     return n ? static_cast<float>(sum / n) : 0.0f;
   };
+  // Of the motions of the pairs that agree with `motion`, the one that leaves the most of them
+  // unmoved, to a ten-thousandth as the blends test it. A pair agrees within the tolerance and a
+  // thousandth of its distance: half a unit for Metroid Prime 3's level, drawn with one matrix
+  // whose origin is 500 units away, so the motion found could be another draw's, near the level's
+  // without being it. The level then had a motion of its own in every frame: its small pieces were
+  // taken for near-camera proxies, lost most of the camera's translation, and opened cracks
+  // between the floor and the walls while Samus walked. The level's pieces share their motion to
+  // the bit.
+  const auto sharpen = [&](CameraMotion found) {
+    const auto unmoved = [](const Affine& motion, const std::pair<Affine, Affine>& pair) {
+      const Affine expected = MultiplyAffine(motion, pair.first);
+      const Affine& current = pair.second;
+      float linear = 0.0f, linear_size = 1.0f, translation = 0.0f, translation_size = 1.0f;
+      for (size_t r = 0; r < 3; ++r)
+      {
+        for (size_t c = 0; c < 3; ++c)
+        {
+          linear = std::max(linear, std::abs(expected[r * 4 + c] - current[r * 4 + c]));
+          linear_size = std::max(linear_size, std::abs(current[r * 4 + c]));
+        }
+        translation = std::max(translation, std::abs(expected[r * 4 + 3] - current[r * 4 + 3]));
+        translation_size = std::max(translation_size, std::abs(current[r * 4 + 3]));
+      }
+      // NaN fails.
+      return linear <= 1.0e-4f * linear_size && translation <= 1.0e-4f * translation_size;
+    };
+    std::vector<size_t> members;
+    for (size_t i = 0; i < pairs.size(); ++i)
+    {
+      if (agrees(found.motion, pairs[i]))
+        members.push_back(i);
+    }
+    u32 most = 0;
+    for (const size_t i : members)
+      most += unmoved(found.motion, pairs[i]) ? 1 : 0;
+    const size_t member_step = std::max<size_t>(1, members.size() / MAX_CANDIDATES);
+    for (size_t k = 0; k < members.size(); k += member_step)
+    {
+      const std::pair<Affine, Affine>& pair = pairs[members[k]];
+      const std::optional<Affine> inverse = InvertAffine(pair.first);
+      if (!inverse)
+        continue;
+      const Affine motion = MultiplyAffine(pair.second, *inverse);
+      if (!IsFinite(motion))
+        continue;
+      u32 count = 0;
+      for (const size_t i : members)
+        count += unmoved(motion, pairs[i]) ? 1 : 0;
+      if (count > most)
+      {
+        most = count;
+        found.motion = motion;
+      }
+    }
+    return found;
+  };
+
   const bool majority = best->inliers * 10 >= pairs.size() * 3;
   if (majority && !with_distances)
-    return best;
+    return sharpen(*best);
 
   // The motion groups, largest first: the best motion, then the most pairs another motion explains
   // among those left, and so on.
@@ -495,11 +552,11 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     {
       if (report)
         report->far_world = true;
-      return CameraMotion{world->motion, world->inliers};
+      return sharpen(CameraMotion{world->motion, world->inliers});
     }
   }
   if (majority)
-    return best;
+    return sharpen(*best);
   // Under 30% of the pairs: still the camera when no other motion comes near it (the team's parts
   // turned by their animations agree on nothing much among themselves), or when it explains as
   // many and is twice as far away.
@@ -508,7 +565,7 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
                        distance >= 2.0f * runner_up_distance;
   if (!twice && !further)
     return std::nullopt;
-  return best;
+  return sharpen(*best);
 }
 
 // Whether the camera's motion is a cut (the game put the camera elsewhere) rather than its
