@@ -6,10 +6,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -852,6 +854,14 @@ TEST(FrameInterpolationGameCamera, LevelPiecesFollowTheViews)
   EXPECT_EQ(found->draws, (std::vector<u32>{0, 1, 2, 3, 4, 5}));
   EXPECT_EQ(found->viewports, (std::vector<u64>{7}));
 
+  // One piece is enough: the motion comes from the views, and moves it exactly (Sonic Adventure 2
+  // draws a tunnel of Pyramid Cave as one or two pieces). None: no motion.
+  const std::optional<ViewsMotion> one = MotionBetweenViews(views, PiecesBetween(v1, v2, 1, 4));
+  ASSERT_TRUE(one.has_value());
+  ExpectNear(one->view, v2);
+  EXPECT_EQ(one->support, 1u);
+  EXPECT_FALSE(MotionBetweenViews(views, PiecesBetween(v1, v2, 0, 4)).has_value());
+
   // This frame's view not read yet (single core): no motion between the views read is the pieces'.
   EXPECT_FALSE(MotionBetweenViews(std::vector<Affine>{v0, v1}, pairs).has_value());
 
@@ -899,6 +909,118 @@ TEST(FrameInterpolationGameCamera, SharedMotionOfSettledDraws)
   for (const ViewPair& pair : mostly_moving)
     few.push_back(&pair);
   EXPECT_FALSE(SharedMotion(few).has_value());
+}
+
+// Sonic Adventure 2's Pyramid Cave is drawn with meshes the game transforms itself: their vertices
+// in view space, no matrix, and an identity that changes every frame, so no partner. A level mesh
+// now is a look-alike before moved by exactly the camera's motion: it confirms the motion between
+// the views read. Sonic's pieces, moving with him, do not.
+TEST(FrameInterpolationGameCamera, MeshesTheGameTransformsFollowTheViews)
+{
+  // The cave's camera rolls.
+  const auto view = [](float yaw, float roll, std::array<float, 3> t) {
+    return MultiplyAffine(Make(roll, 1.0f, {0, 0, 0}), MakeRotY(yaw, t));
+  };
+  const auto apply = [](const Affine& m, const std::vector<float>& points) {
+    std::vector<float> out(points.size());
+    for (size_t i = 0; i < points.size(); i += 3)
+    {
+      for (size_t r = 0; r < 3; ++r)
+      {
+        out[i + r] = m[r * 4] * points[i] + m[r * 4 + 1] * points[i + 1] +
+                     m[r * 4 + 2] * points[i + 2] + m[r * 4 + 3];
+      }
+    }
+    return out;
+  };
+  const auto box = [](float x, float y, float z, float size) {
+    std::vector<float> points;
+    for (int corner = 0; corner < 8; ++corner)
+    {
+      points.push_back(x + ((corner & 1) ? size : 0.0f));
+      points.push_back(y + ((corner & 2) ? 0.6f * size : 0.0f));
+      points.push_back(z + ((corner & 4) ? 0.8f * size : 0.0f));
+    }
+    return points;
+  };
+  const Affine v0 = view(-30.0f, 10.5f, {200.0f, -700.0f, 1500.0f});
+  const Affine v1 = view(-28.5f, 11.0f, {205.0f, -701.0f, 1496.0f});
+  const Affine v2 = view(-26.0f, 11.6f, {211.0f, -702.0f, 1490.0f});
+  // Four look-alike level meshes (one key), listed in another order before, and four pieces of
+  // Sonic (another key) that turn and move with him.
+  std::vector<std::vector<float>> before_positions, now_positions;
+  for (u32 i = 0; i < 4; ++i)
+  {
+    const std::vector<float> world = box(-150.0f + 120.0f * i, 690.0f, -1900.0f - 200.0f * i, 60);
+    before_positions.push_back(apply(v1, world));
+    now_positions.push_back(apply(v2, world));
+  }
+  std::ranges::reverse(before_positions);
+  const Affine sonic = MakeRotY(9.0f, {3.0f, 0.5f, -6.0f});
+  for (u32 j = 0; j < 4; ++j)
+  {
+    before_positions.push_back(box(-10.0f + 5.0f * j, -20.0f, -120.0f, 6));
+    now_positions.push_back(apply(sonic, before_positions.back()));
+  }
+  const auto mesh = [](const std::vector<float>& positions, u64 key, u32 draw) {
+    return ViewMesh{reinterpret_cast<const u8*>(positions.data()),
+                    static_cast<u32>(positions.size() / 3),
+                    3 * sizeof(float),
+                    key,
+                    7,
+                    draw};
+  };
+  std::vector<ViewMesh> before, now;
+  for (u32 i = 0; i < 8; ++i)
+  {
+    before.push_back(mesh(before_positions[i], i < 4 ? 1 : 2, ~0u));
+    now.push_back(mesh(now_positions[i], i < 4 ? 1 : 2, i));
+  }
+  const std::optional<ViewsMotion> found =
+      MotionBetweenViews(std::vector<Affine>{v0, v1, v2}, {}, before, now);
+  ASSERT_TRUE(found.has_value());
+  ExpectNear(found->motion, MultiplyAffine(v2, *InvertAffine(v1)));
+  ExpectNear(found->view, v2);
+  EXPECT_EQ(found->support, 4u);
+  EXPECT_EQ(found->draws, (std::vector<u32>{0, 1, 2, 3}));
+  EXPECT_EQ(found->viewports, (std::vector<u64>{7}));
+
+  // A view a little off (a twentieth of a degree) moves the meshes by too much where they are.
+  const Affine off = view(-26.05f, 11.6f, {211.0f, -702.0f, 1490.0f});
+  EXPECT_FALSE(MotionBetweenViews(std::vector<Affine>{v1, off}, {}, before, now).has_value());
+  // Meshes in another viewport are not look-alikes.
+  std::vector<ViewMesh> elsewhere = before;
+  for (ViewMesh& moved : elsewhere)
+    moved.viewport = 8;
+  EXPECT_FALSE(MotionBetweenViews(std::vector<Affine>{v1, v2}, {}, elsewhere, now).has_value());
+
+  // A camera that stood still: the level meshes stayed put, and they are more than half of what is
+  // seen (three of Sonic's pieces moved).
+  const std::span<const ViewMesh> level(now.data(), 4);
+  const std::optional<ViewsMotion> stood = MotionBetweenViews(
+      std::vector<Affine>{v2}, {}, level, std::span<const ViewMesh>(now.data(), 7));
+  ASSERT_TRUE(stood.has_value());
+  ExpectNear(stood->motion, Affine{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  EXPECT_EQ(stood->support, 4u);
+
+  // This frame's view not read yet (single core): the meshes that stayed put in the previous step
+  // go onto their look-alikes now by the camera's motion, found from the look-alike each one is
+  // nearest to after the previous step's motion. These pieces are a row of identical boxes evenly
+  // spaced: the camera's motion plus one box's spacing moves three of them onto look-alikes too.
+  const std::span<const ViewMesh> settled(before.data(), 4);
+  const Affine previous_step = MultiplyAffine(v1, *InvertAffine(v0));
+  const std::optional<ViewsMotion> shared = SharedMeshMotion(settled, now, previous_step);
+  ASSERT_TRUE(shared.has_value());
+  ExpectNear(shared->motion, MultiplyAffine(v2, *InvertAffine(v1)), 1e-3f);
+  EXPECT_EQ(shared->support, 4u);
+  std::vector<u32> draws = shared->draws;
+  std::ranges::sort(draws);
+  EXPECT_EQ(draws, (std::vector<u32>{0, 1, 2, 3}));
+  // Three of them gone, look-alikes elsewhere instead: no motion half of them share.
+  std::vector<ViewMesh> changed = now;
+  for (u32 i = 1; i < 4; ++i)
+    changed[i] = mesh(now_positions[4 + i], 1, i);
+  EXPECT_FALSE(SharedMeshMotion(settled, changed, previous_step).has_value());
 }
 
 namespace

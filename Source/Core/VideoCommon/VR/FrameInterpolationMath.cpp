@@ -1214,10 +1214,86 @@ bool SameView(const Affine& a, const Affine& b)
   return d2 <= limit * limit;
 }
 
-std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
-                                              std::span<const ViewPair> pairs)
+namespace
 {
-  constexpr u32 MIN_SUPPORT = 3;
+// The draws (or meshes) that must move exactly by a motion between two views read: it does not
+// come from the draws, so one is a real check (a junk view, another matrix read at a field, moves
+// none). Sonic Adventure 2 draws Pyramid Cave's tunnels as one or two pieces.
+constexpr u32 VIEW_MIN_SUPPORT = 1;
+// The same for a motion that stayed-put draws share (no view read): a candidate comes from one of
+// them, which it moves by itself, so another one must agree.
+constexpr u32 SHARED_MIN_SUPPORT = 2;
+}  // namespace
+
+bool MeshMovedBy(const Affine& motion, const ViewMesh& before, const ViewMesh& now)
+{
+  if (before.count != now.count || now.count < 3 || !before.positions || !now.positions)
+    return false;
+  // In order: the first vertex already sends most look-alikes away.
+  for (u32 v = 0; v < now.count; ++v)
+  {
+    std::array<float, 3> b, n;
+    std::memcpy(b.data(), before.positions + static_cast<size_t>(v) * before.stride, sizeof(b));
+    std::memcpy(n.data(), now.positions + static_cast<size_t>(v) * now.stride, sizeof(n));
+    float d2 = 0.0f, t2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      const float moved = motion[r * 4] * b[0] + motion[r * 4 + 1] * b[1] +
+                          motion[r * 4 + 2] * b[2] + motion[r * 4 + 3];
+      const float d = moved - n[r];
+      d2 += d * d;
+      t2 += n[r] * n[r];
+    }
+    const float limit = 1.0e-4f * std::sqrt(t2) + 1.0e-2f;
+    // NaN fails.
+    if (!(d2 <= limit * limit))
+      return false;
+  }
+  return true;
+}
+
+std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
+                                              std::span<const ViewPair> pairs,
+                                              std::span<const ViewMesh> meshes_before,
+                                              std::span<const ViewMesh> meshes_now)
+{
+  constexpr u32 MIN_SUPPORT = VIEW_MIN_SUPPORT;
+  // The meshes before by key and viewport: a mesh now is compared with its look-alikes only.
+  std::vector<u32> order(meshes_before.size());
+  std::iota(order.begin(), order.end(), 0u);
+  const auto rank = [&meshes_before](u32 i) {
+    return std::pair(meshes_before[i].key, meshes_before[i].viewport);
+  };
+  std::ranges::sort(order, {}, rank);
+  // The draws (and their viewports) that moved by the motion: pairs, and meshes now that a
+  // look-alike before moved onto.
+  const auto moved_by = [&](const Affine& motion, std::vector<u32>* draws,
+                            std::vector<u64>* viewports) {
+    const auto add = [&](u32 draw, u64 viewport) {
+      draws->push_back(draw);
+      if (std::ranges::find(*viewports, viewport) == viewports->end())
+        viewports->push_back(viewport);
+    };
+    for (const ViewPair& pair : pairs)
+    {
+      if (SameView(pair.now, MultiplyAffine(motion, pair.before)))
+        add(pair.draw, pair.viewport);
+    }
+    for (const ViewMesh& mesh : meshes_now)
+    {
+      const auto [first, last] =
+          std::ranges::equal_range(order, std::pair(mesh.key, mesh.viewport), {}, rank);
+      for (auto it = first; it != last; ++it)
+      {
+        if (MeshMovedBy(motion, meshes_before[*it], mesh))
+        {
+          add(mesh.draw, mesh.viewport);
+          break;
+        }
+      }
+    }
+  };
+
   std::optional<ViewsMotion> best;
   // A view read at a field can be another matrix than the camera's (the game was drawing an object
   // then): a motion may skip up to three views read.
@@ -1232,14 +1308,7 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
       const Affine motion = MultiplyAffine(views[m], *inverse);
       std::vector<u64> viewports;
       std::vector<u32> draws;
-      for (const ViewPair& pair : pairs)
-      {
-        if (!SameView(pair.now, MultiplyAffine(motion, pair.before)))
-          continue;
-        draws.push_back(pair.draw);
-        if (std::ranges::find(viewports, pair.viewport) == viewports.end())
-          viewports.push_back(pair.viewport);
-      }
+      moved_by(motion, &draws, &viewports);
       const u32 support = static_cast<u32>(draws.size());
       if (support >= MIN_SUPPORT && (!best || support > best->support))
         best = ViewsMotion{motion, views[m], std::move(viewports), std::move(draws), support};
@@ -1247,24 +1316,15 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
   }
   if (!views.empty())
   {
+    constexpr Affine STILL = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     std::vector<u64> viewports;
     std::vector<u32> draws;
-    for (const ViewPair& pair : pairs)
-    {
-      if (!SameView(pair.now, pair.before))
-        continue;
-      draws.push_back(pair.draw);
-      if (std::ranges::find(viewports, pair.viewport) == viewports.end())
-        viewports.push_back(pair.viewport);
-    }
+    moved_by(STILL, &draws, &viewports);
     const u32 support = static_cast<u32>(draws.size());
-    if (support >= MIN_SUPPORT && support * 2 > pairs.size() && (!best || support > best->support))
+    if (support >= MIN_SUPPORT && support * 2 > pairs.size() + meshes_now.size() &&
+        (!best || support > best->support))
     {
-      best = ViewsMotion{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0},
-                         views.back(),
-                         std::move(viewports),
-                         std::move(draws),
-                         support};
+      best = ViewsMotion{STILL, views.back(), std::move(viewports), std::move(draws), support};
     }
   }
   return best;
@@ -1300,7 +1360,108 @@ std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs)
     if (best->support * 2 > pairs.size())
       break;
   }
-  if (!best || best->support < 3 || best->support * 2 < pairs.size())
+  if (!best || best->support < SHARED_MIN_SUPPORT || best->support * 2 < pairs.size())
+    return std::nullopt;
+  return best;
+}
+
+std::optional<ViewsMotion> SharedMeshMotion(std::span<const ViewMesh> settled,
+                                            std::span<const ViewMesh> now, const Affine& predicted)
+{
+  constexpr u32 MIN_SUPPORT = SHARED_MIN_SUPPORT;
+  // The meshes now by key and viewport: a settled mesh goes onto one of its look-alikes.
+  std::vector<u32> order(now.size());
+  std::iota(order.begin(), order.end(), 0u);
+  const auto rank = [&now](u32 i) { return std::pair(now[i].key, now[i].viewport); };
+  std::ranges::sort(order, {}, rank);
+  const auto alikes = [&](const ViewMesh& mesh) {
+    return std::ranges::equal_range(order, std::pair(mesh.key, mesh.viewport), {}, rank);
+  };
+  const auto positions = [](const ViewMesh& mesh) {
+    std::vector<float> p(static_cast<size_t>(mesh.count) * 3);
+    for (u32 v = 0; v < mesh.count; ++v)
+    {
+      std::memcpy(&p[static_cast<size_t>(v) * 3],
+                  mesh.positions + static_cast<size_t>(v) * mesh.stride, 3 * sizeof(float));
+    }
+    return p;
+  };
+  std::vector<const ViewMesh*> seen;
+  for (const ViewMesh& mesh : settled)
+  {
+    if (!mesh.positions || mesh.count < 3)
+      continue;
+    for (const u32 i : alikes(mesh))
+    {
+      if (now[i].count == mesh.count)
+      {
+        seen.push_back(&mesh);
+        break;
+      }
+    }
+  }
+  if (seen.size() < MIN_SUPPORT)
+    return std::nullopt;
+  // Candidates: a few settled meshes' rigid fits onto their look-alike nearest to the prediction
+  // (a static mesh's is the camera's motion up to rounding, which the exact test then accepts).
+  constexpr size_t MAX_CANDIDATES = 16;
+  constexpr float FIT_RMS = 0.1f;
+  const size_t stride = std::max<size_t>(1, seen.size() / MAX_CANDIDATES);
+  std::optional<ViewsMotion> best;
+  for (size_t c = 0; c < seen.size(); c += stride)
+  {
+    const ViewMesh& from = *seen[c];
+    const std::vector<float> before = positions(from);
+    std::array<float, 3> expected;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      expected[r] = predicted[r * 4] * before[0] + predicted[r * 4 + 1] * before[1] +
+                    predicted[r * 4 + 2] * before[2] + predicted[r * 4 + 3];
+    }
+    const ViewMesh* nearest = nullptr;
+    float nearest_d2 = std::numeric_limits<float>::infinity();
+    for (const u32 i : alikes(from))
+    {
+      if (now[i].count != from.count)
+        continue;
+      std::array<float, 3> p;
+      std::memcpy(p.data(), now[i].positions, sizeof(p));
+      const float d2 = (p[0] - expected[0]) * (p[0] - expected[0]) +
+                       (p[1] - expected[1]) * (p[1] - expected[1]) +
+                       (p[2] - expected[2]) * (p[2] - expected[2]);
+      if (d2 < nearest_d2)
+      {
+        nearest_d2 = d2;
+        nearest = &now[i];
+      }
+    }
+    if (nearest)
+    {
+      const std::optional<Affine> fit = FitRigidMotion(before, positions(*nearest), FIT_RMS);
+      if (!fit)
+        continue;
+      ViewsMotion candidate{*fit, {}, {}, {}, 0};
+      for (const ViewMesh* mesh : seen)
+      {
+        for (const u32 j : alikes(*mesh))
+        {
+          if (!MeshMovedBy(*fit, *mesh, now[j]))
+            continue;
+          candidate.draws.push_back(now[j].draw);
+          if (std::ranges::find(candidate.viewports, now[j].viewport) == candidate.viewports.end())
+            candidate.viewports.push_back(now[j].viewport);
+          break;
+        }
+      }
+      candidate.support = static_cast<u32>(candidate.draws.size());
+      if (!best || candidate.support > best->support)
+        best = std::move(candidate);
+      // Most of them: no other motion can have more.
+      if (best->support * 2 > seen.size())
+        break;
+    }
+  }
+  if (!best || best->support < MIN_SUPPORT || best->support * 2 < seen.size())
     return std::nullopt;
   return best;
 }

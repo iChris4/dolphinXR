@@ -287,6 +287,12 @@ struct Frame
   // Its draws' matrices before and now (one matrix, a partner in the previous frame): the next
   // frame finds the draws that stayed put in the world from them (FindCameraMotion).
   std::vector<ViewPair> view_pairs;
+  // The meshes the game transforms itself (draws) that moved by the game's camera from the views
+  // read: they stayed put in the world, and give the next frame's camera when its view is not read
+  // yet (FindCameraMotion).
+  std::vector<u32> settled_meshes;
+  // The game camera's motion from the previous frame to this one, when known.
+  std::optional<Affine> engine_step;
   // Viewports whose camera came from the game, and what the estimate from the draws found there
   // (the same motion or another); viewports left without a camera because the estimate is off.
   u32 camera_engine = 0;
@@ -346,6 +352,8 @@ struct Frame
     engine_views.clear();
     engine_view.reset();
     view_pairs.clear();
+    settled_meshes.clear();
+    engine_step.reset();
     camera_engine = 0;
     camera_engine_agreed = 0;
     camera_engine_differed = 0;
@@ -1758,6 +1766,25 @@ std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
   return RowsToAffine(&f.vs_blocks[d.vs_block].transformmatrices[row]);
 }
 
+// Whether a mesh's copied vertices hold its positions.
+bool HasPositions(const RetainedDraw& draw)
+{
+  return draw.vertex_count != 0 && draw.position_offset >= 0 &&
+         draw.cpu_vertices.size() >= static_cast<size_t>(draw.vertex_count) * draw.vertex_stride;
+}
+
+// A mesh the game transforms itself (with its positions), for checking the game's camera by its
+// vertices: look-alikes have the same pipeline, textures and vertex count.
+ViewMesh ViewMeshOf(const RetainedDraw& d, u32 draw)
+{
+  return {.positions = d.cpu_vertices.data() + d.position_offset,
+          .count = d.vertex_count,
+          .stride = d.vertex_stride,
+          .key = d.stable_id * 31 + d.vertex_count,
+          .viewport = ViewportKey(d),
+          .draw = draw};
+}
+
 // The game camera's motion per viewport, from the one-matrix draws (or palettes using one matrix)
 // that appear exactly once in both frames (static scenery agrees on it). Sets frame.cameras and
 // each interpolable draw's camera, and returns each previous draw's motion (nullptr: none).
@@ -2102,7 +2129,20 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   // world, and the motion they share now is the camera's.
   if (!engine_motion && !frame.engine_views.empty())
   {
-    std::optional<ViewsMotion> found = MotionBetweenViews(frame.engine_views, frame.view_pairs);
+    // Meshes the game transforms itself count too, by their vertices: their identity changes with
+    // them every frame, so few have a partner (Sonic Adventure 2 draws much of Pyramid Cave so).
+    std::vector<ViewMesh> meshes_before, meshes_now;
+    for (const Frame* f : {&previous, &frame})
+    {
+      for (u32 i = 0; i < f->draws.size(); ++i)
+      {
+        const RetainedDraw& d = f->draws[i];
+        if (ShowsCamera(d) && !d.cpu_vertices.empty() && HasPositions(d))
+          (f == &frame ? meshes_now : meshes_before).push_back(ViewMeshOf(d, i));
+      }
+    }
+    std::optional<ViewsMotion> found =
+        MotionBetweenViews(frame.engine_views, frame.view_pairs, meshes_before, meshes_now);
     if (!found)
     {
       if (std::optional<ViewsMotion> before =
@@ -2120,12 +2160,34 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
           found->view = MultiplyAffine(found->motion, before->view);
       }
     }
+    // The same with meshes the game transforms itself: the previous frame's that moved by its
+    // camera, onto their look-alikes now (Sonic Adventure 2's tunnels in Pyramid Cave).
+    if (!found && previous.engine_view && !previous.settled_meshes.empty())
+    {
+      std::vector<ViewMesh> settled;
+      for (const u32 i : previous.settled_meshes)
+      {
+        if (HasPositions(previous.draws[i]))
+          settled.push_back(ViewMeshOf(previous.draws[i], i));
+      }
+      constexpr Affine STILL = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+      found = SharedMeshMotion(settled, meshes_now, previous.engine_step.value_or(STILL));
+      if (found)
+        found->view = MultiplyAffine(found->motion, previous.engine_view->view);
+    }
     if (found)
     {
       engine_motion = found->motion;
+      for (const u32 draw : found->draws)
+      {
+        if (!frame.draws[draw].cpu_vertices.empty())
+          frame.settled_meshes.push_back(draw);
+      }
       frame.engine_view = ViewDraws{found->view, std::move(found->viewports), found->support};
     }
   }
+
+  frame.engine_step = engine_motion;
 
   // Each viewport's motion, and its blend for the replays.
   std::vector<s8> camera_of_group(keys.size(), -1);
@@ -2434,12 +2496,6 @@ std::vector<float> PositionsOf(const RetainedDraw& draw)
                 3 * sizeof(float));
   }
   return positions;
-}
-
-bool HasPositions(const RetainedDraw& draw)
-{
-  return draw.vertex_count != 0 && draw.position_offset >= 0 &&
-         draw.cpu_vertices.size() >= static_cast<size_t>(draw.vertex_count) * draw.vertex_stride;
 }
 
 // A mesh the game builds itself whose pair cannot be blended vertex by vertex (its count changes as

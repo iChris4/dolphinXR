@@ -221,19 +221,51 @@ struct ViewsMotion
   u32 support = 0;
 };
 
+// A mesh the game transforms itself, for the game's camera: its vertices in view space, read in
+// place (count positions of 3 floats, stride bytes apart). Look-alikes (the same pipeline, textures
+// and vertex count) share a key: such a mesh's identity changes every frame with its vertices, so
+// it has no partner by identity.
+struct ViewMesh
+{
+  const u8* positions = nullptr;
+  u32 count = 0;
+  u32 stride = 0;
+  u64 key = 0;
+  u64 viewport = 0;
+  u32 draw = 0;
+};
+
+// Whether the mesh `now` is `before` moved by the motion, each vertex within a view's tolerance at
+// its place (SameView's: 1e-4 of its distance from the camera, and 0.01).
+bool MeshMovedBy(const Affine& motion, const ViewMesh& before, const ViewMesh& now);
+
 // The motion between two consecutive views a patch read (oldest first) that the most pairs moved
-// by exactly, with the later view: the camera's, when at least three pairs moved by it. Games that
+// by exactly, with the later view: the camera's, when one pair at least moved by it. Games that
 // draw each level piece as the view times the piece's own fixed transform (Sonic Adventure DX's
 // land table) have no draw with the view alone, but those pieces move by exactly the camera's
-// motion. A camera that stood still keeps one view (repeats are not kept): no motion at the newest
-// view, when more than half of the pairs stayed exactly put.
+// motion. Meshes the game transforms itself count too, each one now that a look-alike before moved
+// onto (Sonic Adventure 2's Pyramid Cave is drawn with them). A camera that stood still keeps one
+// view (repeats are not kept): no motion at the newest view, when more than half of the pairs and
+// meshes stayed exactly put.
 std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
-                                              std::span<const ViewPair> pairs);
+                                              std::span<const ViewPair> pairs,
+                                              std::span<const ViewMesh> meshes_before = {},
+                                              std::span<const ViewMesh> meshes_now = {});
 
 // The motion most of these pairs share exactly (each pair's matrix now times its inverse before),
-// when at least three and half of them do: the camera's, when the pairs are draws that stayed put
+// when at least two and half of them do: the camera's, when the pairs are draws that stayed put
 // in the world. Its view is left for the caller.
 std::optional<ViewsMotion> SharedMotion(std::span<const ViewPair* const> pairs);
+
+// The same for meshes the game transforms itself: the motion that moves the most of the meshes
+// `settled` (the previous frame's that stayed put in the world) exactly onto a look-alike now, when
+// at least two and half of those with a look-alike move by it. Candidates are their rigid fits
+// onto the look-alike nearest to where `predicted` (the previous step's motion) puts them: the
+// camera's motion plus one piece's spacing moves most of a row of identical pieces (a tunnel's
+// segments) onto look-alikes too. draws: the meshes now that moved by it. Its view is left for the
+// caller.
+std::optional<ViewsMotion> SharedMeshMotion(std::span<const ViewMesh> settled,
+                                            std::span<const ViewMesh> now, const Affine& predicted);
 
 // A mesh blended vertex by vertex between the frames: its vertices now and where they were (3
 // floats a vertex, in the current frame's view space), and its box.
