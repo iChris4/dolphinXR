@@ -2759,6 +2759,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   // The draws still in the world with the same vertices: ordinary geometry, even near the camera
   // with their matrix's origin far away (not a near-camera proxy).
   std::vector<bool> in_world(frame.draws.size(), false);
+  // The draws their own pair left where they were in the world.
+  std::vector<bool> still(frame.draws.size(), false);
   for (size_t i = 0; i < frame.draws.size(); ++i)
   {
     if (match[i] < 0)
@@ -2808,6 +2810,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         draw.has_prediction = true;
         ++blended;
         placed[i] = true;
+        still[i] = true;
         in_world[i] = draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id;
         motions_of_matrices.Add(draw.transform, partner_transform);
         continue;
@@ -2954,6 +2957,24 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   }
   if (options.vertex_blends)
     FollowBlendedMeshes(frame, placed);
+  // A still draw with the matrix of geometry still in the world is geometry too, whatever its
+  // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
+  // change from frame to frame pairs by its family, with another geometry id (0.75 chunks a frame
+  // in Elysia, each a proxy that lost most of the camera's translation while Samus walked). A glow
+  // rebuilt each frame on a ship keeps the ship's matrix, which moves.
+  for (size_t i = 0; i < frame.draws.size(); ++i)
+  {
+    if (!still[i] || in_world[i] || frame.draws[i].proxy_scale <= 0.0f)
+      continue;
+    for (size_t j = 0; j < frame.draws.size(); ++j)
+    {
+      if (in_world[j] && frame.draws[j].transform == frame.draws[i].transform)
+      {
+        in_world[i] = true;
+        break;
+      }
+    }
+  }
   // Near-camera proxies: their matrix's motion (its own pair, or none: the camera's) scaled down.
   // Not a mesh still in the world: the camera's motion alone moves it (scaled down, Sonic Heroes'
   // level chunks lagged behind the camera and the rest of the level).
