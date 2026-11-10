@@ -1358,8 +1358,8 @@ public:
   }
 
   // The nearest point to p in the 27 cells around it further than sqrt(min_d2): its index and
-  // squared distance, or (-1, inf).
-  std::pair<s32, float> Nearest(const float* p, float min_d2 = -1.0f) const
+  // squared distance, or (-1, inf). Adds the points it compared to `tests`.
+  std::pair<s32, float> Nearest(const float* p, float min_d2, u64& tests) const
   {
     std::pair<s32, float> best{-1, std::numeric_limits<float>::infinity()};
     const std::array<s64, 3> c = CellOf(p);
@@ -1374,6 +1374,7 @@ public:
             const float* q = &m_points[static_cast<size_t>(i) * 3];
             const float d2 = (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) +
                              (q[2] - p[2]) * (q[2] - p[2]);
+            ++tests;
             if (d2 > min_d2 && d2 < best.second)
               best = {i, d2};
           }
@@ -1414,8 +1415,13 @@ private:
 
 std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const float> now,
                                                               std::span<const float> before,
-                                                              size_t max_vertices)
+                                                              size_t max_vertices, u64 max_tests,
+                                                              u64* tests_out)
 {
+  // The returns before the search have compared nothing.
+  u64 tests = 0;
+  if (tests_out)
+    *tests_out = 0;
   const size_t count = now.size() / 3, before_count = before.size() / 3;
   if (count < 2 || before_count == 0 || count > max_vertices || before_count > max_vertices)
     return std::nullopt;
@@ -1447,16 +1453,24 @@ std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const fl
   {
     const float* p = &now[v * 3];
     // Its nearest neighbour at another place (the vertex itself, and copies of it, left out).
-    const std::pair<s32, float> neighbour = current.Nearest(p, same_place);
+    const std::pair<s32, float> neighbour = current.Nearest(p, same_place, tests);
     // No neighbour in the cells around: at least a cell away.
     const float spacing2 = neighbour.first >= 0 ? neighbour.second : cell * cell;
-    const std::pair<s32, float> old = previous.Nearest(p);
+    const std::pair<s32, float> old = previous.Nearest(p, -1.0f, tests);
+    if (tests > max_tests)
+    {
+      if (tests_out)
+        *tests_out = tests;
+      return std::nullopt;
+    }
     if (old.first < 0 || !(old.second * 4.0f < spacing2))
       continue;
     for (size_t r = 0; r < 3; ++r)
       result[v * 3 + r] = before[static_cast<size_t>(old.first) * 3 + r];
     ++found;
   }
+  if (tests_out)
+    *tests_out = tests;
   // Sprites that moved between half and all of their size match half of their corners, each to
   // another corner's place: a quarter unmatched is no blend.
   if (found * 4 < count * 3)

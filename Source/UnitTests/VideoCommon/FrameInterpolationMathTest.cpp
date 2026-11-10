@@ -1097,6 +1097,42 @@ TEST(FrameInterpolationParticles, TooFastOrUnrelatedIsNoMatch)
   EXPECT_TRUE(NearestVertexCorrespondence(Sprites(centres), Sprites(centres), 80).has_value());
 }
 
+// The pairs of vertices compared: a spread-out system compares each vertex with a few near it; a
+// dense cloud (sprites far larger than the space between them, all in the same few cells)
+// compares each vertex with all of them, and stops at its budget.
+TEST(FrameInterpolationParticles, DenseCloudStopsAtItsBudget)
+{
+  std::vector<std::array<float, 3>> spread, cloud;
+  for (int i = 0; i < 1000; ++i)
+  {
+    spread.push_back(
+        {static_cast<float>(i % 40) * 6.0f, static_cast<float>(i / 40) * 6.0f, -80.0f});
+    cloud.push_back(
+        {static_cast<float>(i % 10) * 0.01f, static_cast<float>(i / 10) * 0.01f, -80.0f});
+  }
+  u64 tests = 0;
+  EXPECT_TRUE(NearestVertexCorrespondence(Sprites(spread), Sprites(spread), 16384,
+                                          std::numeric_limits<u64>::max(), &tests)
+                  .has_value());
+  // 4000 vertices, each against a few dozen near it (its own sprite's corners, its neighbours' in
+  // the cells around: 136452 pairs), in both frames.
+  EXPECT_LT(tests, 4000u * 50);
+  EXPECT_GT(tests, 0u);
+
+  // 4000 vertices in a 1 x 2 unit cloud: about 4000 * 4000 * 2 pairs without a budget.
+  tests = 0;
+  EXPECT_FALSE(NearestVertexCorrespondence(Sprites(cloud), Sprites(cloud), 16384, 100'000, &tests)
+                   .has_value());
+  // Stopped after the vertex that went over: its two searches of the 4000 points at most.
+  EXPECT_GT(tests, 100'000u);
+  EXPECT_LE(tests, 100'000u + 2 * 4000);
+  // Within the budget, the same search answers.
+  EXPECT_TRUE(NearestVertexCorrespondence(Sprites(cloud), Sprites(cloud), 16384,
+                                          std::numeric_limits<u64>::max(), &tests)
+                  .has_value());
+  EXPECT_GT(tests, 4000u * 4000);
+}
+
 // A barrier that came into view paired with one that left it, 47.5 units away: a jump. A slower
 // motion, or one small for how far the draw is, is not.
 TEST(FrameInterpolationStillJumps, HalfAMeterOrTwoPercentOfTheDistance)

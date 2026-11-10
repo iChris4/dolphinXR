@@ -700,6 +700,8 @@ struct State
   u32 overload_window_requests = 0;
   u32 overload_window_busy = 0;
   u64 overload_window_replay_us = 0;
+  // The matches completed in the window, their time on the worker.
+  u64 overload_window_match_us = 0;
 };
 
 State s_state;
@@ -2434,11 +2436,17 @@ bool HasPositions(const RetainedDraw& draw)
 // particles come and go, a slot went to another particle): its vertices matched by place with the
 // partner's, which the camera's motion puts in this frame's view space
 // (NearestVertexCorrespondence: Sonic Adventure 2's glowing spores in Green Forest, one mesh of
-// ~4300 vertices whose count changes every frame).
+// ~4300 vertices whose count changes every frame). tests_left: the frame's budget of vertex pairs
+// compared, shared by its particle meshes.
 bool PrepareParticleBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
-                          const Affine* motion)
+                          const Affine* motion, u64& tests_left)
 {
   constexpr size_t MAX_PARTICLE_VERTICES = 16384;
+  // A mesh compares at most this many pairs of vertices (about half a millisecond): a dense cloud
+  // whose vertices crowd a few cells compares each vertex with all of them (Sonic Adventure 2's
+  // Metal Harbor rocket ride: 15 ms a frame, more than the game's frame, so the headset's replays
+  // waited for matches that never ended in time).
+  constexpr u64 MAX_MESH_TESTS = 1u << 19;
   if (!HasPositions(draw) || !HasPositions(partner) || draw.vertex_count > MAX_PARTICLE_VERTICES ||
       partner.vertex_count > MAX_PARTICLE_VERTICES)
   {
@@ -2456,8 +2464,12 @@ bool PrepareParticleBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& 
         before[v + r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
     }
   }
-  std::optional<std::vector<float>> previous_positions =
-      NearestVertexCorrespondence(now, before, MAX_PARTICLE_VERTICES);
+  if (tests_left == 0)
+    return false;
+  u64 tests = 0;
+  std::optional<std::vector<float>> previous_positions = NearestVertexCorrespondence(
+      now, before, MAX_PARTICLE_VERTICES, std::min(tests_left, MAX_MESH_TESTS), &tests);
+  tests_left -= std::min(tests, tests_left);
   if (!previous_positions)
     return false;
   PreviousVertices previous;
@@ -2761,6 +2773,9 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   std::vector<bool> in_world(frame.draws.size(), false);
   // The draws their own pair left where they were in the world.
   std::vector<bool> still(frame.draws.size(), false);
+  // The particle meshes' vertex pairs compared by place, at most (about 2 ms a frame): the rest
+  // are drawn as in their frame.
+  u64 particle_tests_left = 1u << 21;
   for (size_t i = 0; i < frame.draws.size(); ++i)
   {
     if (match[i] < 0)
@@ -2785,7 +2800,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         placed[i] = true;
       }
       else if (options.vertex_blends &&
-               PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]]))
+               PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]],
+                                    particle_tests_left))
       {
         ++blended;
         placed[i] = true;
@@ -3023,40 +3039,52 @@ void UpdateOverload(u64 now)
   // The game's speed over about the last second (1: full speed), when it means something.
   const double speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
   const bool speed_known = now >= s.speed_settles_us && std::isfinite(speed) && speed >= 0.0;
-  if (s.overload_window_requests >= 30)
+  const bool enough_requests = s.overload_window_requests >= 30;
+  // The matches took more than half of the second: a request that comes while one runs waits in
+  // the mailbox for it (ServiceReplayRequest), so most of the headset's requests are answered
+  // late or not at all, and the game's frames are not published either: the headset shows almost
+  // nothing new (Sonic Adventure 2's Metal Harbor rocket ride: matches of 18 ms at 60 frames a
+  // second, 2 to 7 replays a second, 14 new images in 5 s). Those waiting requests are not
+  // counted above, so this rule does not need them. Only a second without a backoff counts: the
+  // matches go on during one (the next frame's partner), with no replay waiting for them.
+  const bool matching = s.backoff_until_us <= s.overload_window_start_us &&
+                        s.overload_window_match_us * 2 > window_us;
+  if (enough_requests || matching)
   {
     // More than a quarter of the requests skipped, or the replays held the video thread for more
     // than 30% of the time (the game slows down when the video thread falls behind), or the game
     // below full speed with the replays and not as slow without them (Sonic Adventure DX's
     // Mystic Ruins at 4x: the GPU draws the scene once a game frame, not three times; a game
     // bound by its own emulation keeps its replays).
-    const bool busy = s.overload_window_busy * 4 > s.overload_window_requests;
+    const bool busy = enough_requests && s.overload_window_busy * 4 > s.overload_window_requests;
     // On a monitor a replay's present can wait for the display (V-Sync), and a hitch elsewhere
     // (a screen recorder, the driver) makes a second of replays take 2 to 3 ms each: while the
     // game keeps its speed, every replay was still shown (Metroid Prime 3 backed off about once a
     // minute at full speed, and each return to the replays moved the picture back half a frame).
     const bool full_speed = speed_known && speed >= 0.97;
-    const bool slow =
-        s.overload_window_replay_us * 10 > window_us * 3 && !(s.desktop && full_speed);
+    const bool slow = enough_requests && s.overload_window_replay_us * 10 > window_us * 3 &&
+                      !(s.desktop && full_speed);
     const bool slow_game =
-        speed_known && speed < 0.9 &&
+        enough_requests && speed_known && speed < 0.9 &&
         (s.speed_without_replays < 0.0 || speed < s.speed_without_replays - 0.05);
-    if ((busy || slow || slow_game) && !g_ActiveConfig.vr_frame_interpolation_dump)
+    if ((busy || slow || slow_game || matching) && !g_ActiveConfig.vr_frame_interpolation_dump)
     {
       s.backoff_us = std::clamp(s.backoff_us * 2, MIN_BACKOFF_US, MAX_BACKOFF_US);
       s.backoff_until_us = now + s.backoff_us;
-      INFO_LOG_FMT(OPENXR,
-                   "VR frame interpolation: a replay for each headset refresh does not fit ({} of "
-                   "{} replays found the GPU busy, replays took {:.0f}% of the video thread, the "
-                   "game ran at {:.0f}%{}): the game's frames for {} s.",
-                   s.overload_window_busy, s.overload_window_requests,
-                   100.0 * static_cast<double>(s.overload_window_replay_us) /
-                       static_cast<double>(window_us),
-                   speed * 100.0,
-                   s.speed_without_replays >= 0.0 ?
-                       fmt::format(", {:.0f}% without replays", s.speed_without_replays * 100.0) :
-                       "",
-                   s.backoff_us / 1'000'000);
+      INFO_LOG_FMT(
+          OPENXR,
+          "VR frame interpolation: a replay for each headset refresh does not fit ({} of "
+          "{} replays found the GPU busy, replays took {:.0f}% of the video thread, "
+          "matches {:.0f}% of the matcher's, the game ran at {:.0f}%{}): the game's "
+          "frames for {} s.",
+          s.overload_window_busy, s.overload_window_requests,
+          100.0 * static_cast<double>(s.overload_window_replay_us) / static_cast<double>(window_us),
+          100.0 * static_cast<double>(s.overload_window_match_us) / static_cast<double>(window_us),
+          speed * 100.0,
+          s.speed_without_replays >= 0.0 ?
+              fmt::format(", {:.0f}% without replays", s.speed_without_replays * 100.0) :
+              "",
+          s.backoff_us / 1'000'000);
     }
     else
     {
@@ -3077,6 +3105,7 @@ void UpdateOverload(u64 now)
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;
   s.overload_window_replay_us = 0;
+  s.overload_window_match_us = 0;
 }
 }  // namespace
 
@@ -3565,6 +3594,7 @@ void CompleteMatch()
   if (!frame.continuous)
     ++st.camera_cuts;
   st.match_us += static_cast<double>(s.match_duration_us);
+  s.overload_window_match_us += s.match_duration_us;
   s.clock.OnSeal(s.match_seal_us, frame.continuous);
   st.matched += frame.matched;
   st.blended += frame.blended;
@@ -3874,5 +3904,6 @@ void Shutdown()
   s.overload_window_requests = 0;
   s.overload_window_busy = 0;
   s.overload_window_replay_us = 0;
+  s.overload_window_match_us = 0;
 }
 }  // namespace VR::FrameInterpolation
