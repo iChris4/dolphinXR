@@ -1,16 +1,17 @@
 -- Sonic Adventure 2: Battle (NTSC-U): the game culls for the headset's view, not the game camera's.
 --
--- The game tests each level chunk (and other models) against its camera before drawing it: the
--- sphere's centre is moved into view space by the current matrix, its depth is handed back to the
--- caller (the land table also skips chunks past its draw distance with it), then the sphere is
--- compared with a near and a far depth and, projected to the 640x480 screen, with the four screen
--- edges. In VR the eyes see wider than the game camera and look around it: chunks beside you and
--- behind you were missing. The patch hooks both copies of the test right after the depth is handed
--- back: for the comparisons only, the centre goes on into the headset's view (its pose relative to
--- the game camera, centred between the eyes), and is remapped so that the game's own screen edges
--- keep what both eyes show (vr.eye_view: canted displays like the PSVR2's turn each eye outward)
--- plus "Extra angle". The game's test then culls for what the headset shows, in any direction.
--- The camera, the depth handed back and the screen edges in memory are unchanged.
+-- The game tests each level chunk, enemy and object model against its camera before drawing it:
+-- the sphere's centre is moved into view space by the current matrix (the land table's test also
+-- hands its depth back to the caller, which skips chunks past its draw distance with it), then the
+-- sphere is compared with a near and a far depth and, projected to the 640x480 screen, with the
+-- four screen edges. In VR the eyes see wider than the game camera and look around it: chunks,
+-- enemies and objects beside you and behind you were missing. The patch hooks the four copies of
+-- the test right after the centre is in view space: for the comparisons only, the centre goes on
+-- into the headset's view (its pose relative to the game camera, centred between the eyes), and is
+-- remapped so that the game's own screen edges keep what both eyes show (vr.eye_view: canted
+-- displays like the PSVR2's turn each eye outward) plus "Extra angle". The game's tests then cull
+-- for what the headset shows, in any direction. The camera, the depth handed back and the screen
+-- edges in memory are unchanged.
 --
 -- Memory (NTSC-U, the DOL, found with the agent server):
 -- - 8003295C: IsOutOfView(centre r3, radius f1, depth out r4): the centre through 80114F0C (the
@@ -18,27 +19,45 @@
 --   a field in Radical Highway, nearly all from the land table loop (80030854), which also skips a
 --   chunk whose depth is past the table's draw distance.
 -- - 80032830: the same test with the current matrix's own position (80114FA4) to sp+0x18.
+-- - 8012192C / 80121A48: the same test for a model's bounding sphere (enemies, objects), centre to
+--   sp+0x10 with no depth handed back: a Ninja chunk model (centre +8, radius +0x14) and a
+--   GameCube model (centre +0x14, radius +0x20). 74 and 219 calls a field in White Jungle. The
+--   radius is in f3 when the hook runs.
 -- - 803578C0: far, near (1e5, 1), the screen's right, left, bottom and top edges from its centre
 --   (319, -320, 239, -240); 803578E8 / EC: the projection scales (457.06, -457.06). Read by other
 --   Ninja code too: not written.
+--
+-- Enemies and many objects are first culled as a whole, before any of their models is tested:
+-- - 8002B958: IsObjectInView(position r3, radius f1), 1 = culled: the angle (8002B7C4, 65536 a
+--   turn) between the active camera's direction and the direction from the camera to the object;
+--   under 9102 (50 degrees) it is kept, else only when it is near (squared distance plus squared
+--   radius under a constant). Called by the display routines of enemies (the GUN robots of White
+--   Jungle) and objects, in the DOL and in the stage modules. The patch hooks the compare with 9102
+--   (the angle the test keeps comes from the patch: 50 degrees, the eyes' view plus "Extra angle",
+--   or everything) and, following the head, the camera direction the angle is taken from (the
+--   head's forward direction in the world instead).
+-- - 80175378: the cameras (one per screen), indexed by the word at r13-0x77F0 (803ADAD0): position
+--   at +0, the vector to the point it looks at at +0x18.
 --
 -- SPDX-License-Identifier: GPL-2.0-or-later
 
 patch = {
   title = "Wide culling",
   author = "DolphinXR",
-  version = "1.0",
-  description = "Level chunks and models are culled for what the headset shows, around where "
-    .. "you look, instead of the game camera's view: no more missing scenery at the edges and "
-    .. "behind you, without drawing the whole level. For Sonic Adventure 2: Battle NTSC-U.",
+  version = "1.1",
+  description = "Level chunks, enemies and objects are culled for what the headset shows, around "
+    .. "where you look, instead of the game camera's view: no more missing scenery, enemies or "
+    .. "objects at the edges and behind you, without drawing the whole level. For Sonic "
+    .. "Adventure 2: Battle NTSC-U.",
   games = {"GSNE8P"},
-  scratch = 0x180,
+  scratch = 0x200,
   settings = {
     {name = "mode", label = "Culling", type = "choice", options = {"Wide view", "No culling"},
      default = 0,
      description = "Wide view: the game culls what is outside a wide view around where you "
-       .. "look. No culling: it draws everything within its draw distance (more work for the "
-       .. "emulated console and the GPU)."},
+       .. "look. No culling: it draws everything within its draw distance, every enemy and "
+       .. "object of the level included (much more work for the emulated console and the GPU: "
+       .. "in Metal Harbor about 25 times the draws)."},
     {name = "margin", label = "Extra angle", unit = "deg", default = 10, min = 0, max = 40,
      step = 5,
      description = "Kept beyond what the headset shows on each side, for the head turning "
@@ -51,17 +70,35 @@ patch = {
 
 -- ---- The game ----
 
--- The two tests: where the hook goes (the reload of the centre's depth after it is handed back),
--- the word there, and where the transformed centre is (from r1).
+-- The four tests: where the hook goes (the load of the centre's depth for the compares), the word
+-- there, and where the transformed centre is (from r1).
 local HOOKS = {
   {address = 0x80032998, original = 0xC0010024, centre = 0x1C},
   {address = 0x80032868, original = 0xC0010020, centre = 0x18},
+  {address = 0x80121954, original = 0xC0010018, centre = 0x10},
+  {address = 0x80121A70, original = 0xC0010018, centre = 0x10},
 }
 local SIGNATURE = {{0x80032984, 0x480E2589}, {0x8003299C, 0x3C608035}, {0x800329A0, 0x388378C0},
                    {0x80032990, 0xC0010024}, {0x80032994, 0xD01F0000},
                    {0x80032854, 0x480E2751}, {0x8003286C, 0x3C608035}, {0x80032870, 0x388378C0},
                    {0x80032860, 0xC0010020}, {0x80032864, 0xD01F0000},
-                   {0x80030938, 0x48002025}}
+                   {0x80030938, 0x48002025},
+                   {0x8012194C, 0x4BFF35C1}, {0x80121950, 0xC07F0014}, {0x80121960, 0x3C608035},
+                   {0x80121964, 0x388378C0},
+                   {0x80121A68, 0x4BFF34A5}, {0x80121A6C, 0xC07F0020}, {0x80121A7C, 0x3C608035},
+                   {0x80121A80, 0x388378C0},
+                   {0x8002B95C, 0x3C808017}, {0x8002B974, 0x3BE45378}, {0x8002B980, 0x800D8810},
+                   {0x8002B9D0, 0x480EA355}, {0x8002B9E0, 0x4BFFFDE5}, {0x8002B9E8, 0x4080000C}}
+-- The object test's hooks: the camera direction's address handed to the angle (sp+0x1C, after
+-- the object's direction is normalized) and the compare of the angle with 9102.
+local OBJECT_HOOKS = {
+  turn = {address = 0x8002B9D4, original = 0x38610028},  -- addi r3, r1, 0x28
+  angle = {address = 0x8002B9E4, original = 0x2C03238E}, -- cmpwi r3, 9102
+}
+local GAME_ANGLE = 9102     -- 50 degrees (65536 a turn)
+local EVERY_ANGLE = 0x10000 -- the angle is at most half a turn: every object is kept
+local CAMERA_INDEX = 0x803ADAD0
+local CAMERAS = 0x80175378
 local BOUNDS = 0x803578C8  -- right, left, bottom, top (screen units from its centre)
 local SCALES = 0x803578E8  -- x, y projection scales
 -- Without the headset's views (it has not reported them yet): the angle on each side.
@@ -82,7 +119,10 @@ local MATRIX = S + 0x04    -- 9 f32: view space to the headset's (rows)
 local EYE = S + 0x28       -- 3 f32: the test's apex in view space (game units)
 local MAP = S + 0x34       -- 4 f32: x'' = cx x + dx (-z), y'' = cy y + dy (-z)
 local AHEAD = S + 0x44     -- 3 f32: 0, 0, -2: a centre every test keeps
-local ROUTINE = S + 0x50
+local TURN = S + 0x50      -- 1: the object test takes its angle from DIRECTION
+local DIRECTION = S + 0x54 -- 3 f32: the head's forward direction in the world (unit)
+local ANGLE = S + 0x60     -- s32: the object test keeps what is under this angle (65536 a turn)
+local ROUTINE = S + 0x70
 
 local function load_word(register, word)
   local hi = (word >> 16) & 0xFFFF
@@ -94,7 +134,8 @@ end
 -- One entry per test (bl from the hook; LR is back into the test, which saved its own). r5 is
 -- the transformed centre. Moves it into the headset's view and onto the game's screen edges (or
 -- straight ahead for "No culling"), then does the replaced load of its depth (f0). Uses only
--- registers the test sets again after the hook: r3-r5, f0-f9.
+-- registers every test sets again after the hook: r3-r5, f0 and f4-f12 (the model tests hold the
+-- radius in f3, and none of the four uses f10-f12).
 local function routine_words()
   local o = function(address) return string.format("0x%X", address - S) end
   local text = ""
@@ -103,15 +144,15 @@ local function routine_words()
   end
   text = text .. "common:\n" .. load_word("r4", S) ..
     "lwz r3, " .. o(MODE) .. "(r4)\ncmpwi r3, 0\nbeq done\ncmpwi r3, 2\nbeq everything\n" ..
-    "lfs f1, 0(r5)\nlfs f2, 4(r5)\nlfs f3, 8(r5)\n" ..
+    "lfs f10, 0(r5)\nlfs f11, 4(r5)\nlfs f12, 8(r5)\n" ..
     "lfs f4, " .. o(EYE) .. "(r4)\nlfs f5, " .. o(EYE + 4) .. "(r4)\nlfs f6, " .. o(EYE + 8) ..
-    "(r4)\nfsubs f1, f1, f4\nfsubs f2, f2, f5\nfsubs f3, f3, f6\n"
+    "(r4)\nfsubs f10, f10, f4\nfsubs f11, f11, f5\nfsubs f12, f12, f6\n"
   for row = 0, 2 do
     local m = MATRIX + row * 12
     local f = 7 + row
     text = text .. string.format(
-      "lfs f4, %s(r4)\nlfs f5, %s(r4)\nlfs f6, %s(r4)\nfmuls f%d, f4, f1\n" ..
-      "fmadds f%d, f5, f2, f%d\nfmadds f%d, f6, f3, f%d\n",
+      "lfs f4, %s(r4)\nlfs f5, %s(r4)\nlfs f6, %s(r4)\nfmuls f%d, f4, f10\n" ..
+      "fmadds f%d, f5, f11, f%d\nfmadds f%d, f6, f12, f%d\n",
       o(m), o(m + 4), o(m + 8), f, f, f, f, f)
   end
   text = text .. "fneg f6, f9\n" ..
@@ -126,16 +167,37 @@ local function routine_words()
   text = text .. "done:\nlfs f0, 8(r5)\nblr\n"
   local words, err = asm.assemble(text, ROUTINE)
   if not words then error("assembling the routine: " .. err) end
+  -- The object test's two entries follow (bl from its hooks, r3 and r4 free, cr0 set by the
+  -- angle's compare for the test's branch). "turn": with TURN set, the camera direction at
+  -- sp+0x1C becomes the head's, then the replaced addi. "angle": the angle in r3 compared with
+  -- ANGLE in place of 9102.
+  local turn = ROUTINE + #words * 4
+  local object_text = "turn:\n" .. load_word("r4", S) ..
+    "lwz r3, " .. o(TURN) .. "(r4)\ncmpwi r3, 0\nbeq turned\n"
+  for i = 0, 2 do
+    object_text = object_text ..
+      string.format("lwz r3, %s(r4)\nstw r3, 0x%X(r1)\n", o(DIRECTION + i * 4), 0x1C + i * 4)
+  end
+  object_text = object_text .. "turned:\naddi r3, r1, 0x28\nblr\nangle:\n" .. load_word("r4", S) ..
+    "lwz r4, " .. o(ANGLE) .. "(r4)\ncmpw r3, r4\nblr\n"
+  local object_words, object_err = asm.assemble(object_text, turn)
+  if not object_words then error("assembling the object routine: " .. object_err) end
+  for _, word in ipairs(object_words) do
+    words[#words + 1] = word
+  end
   assert(ROUTINE + #words * 4 <= S + mem.scratch_size, "the routine does not fit")
-  return words
+  -- "angle" is the object routine's last 5 words.
+  return words, turn, ROUTINE + (#words - 5) * 4
 end
 
--- The entries are the routine's first words: two instructions each.
+-- The tests' entries are the routine's first words: two instructions each.
 local function entry(i)
   return ROUTINE + (i - 1) * 8
 end
 
 local routine = nil
+local turn_entry = nil
+local angle_entry = nil
 local warned = false
 local installed = false
 
@@ -155,7 +217,8 @@ local function is_this_game()
       return false
     end
   end
-  for _, hook in ipairs(HOOKS) do
+  for _, hook in ipairs({HOOKS[1], HOOKS[2], HOOKS[3], HOOKS[4], OBJECT_HOOKS.turn,
+                         OBJECT_HOOKS.angle}) do
     local word = mem.u32(hook.address)
     if word ~= hook.original and not our_branch(word, hook.address) then
       return false
@@ -168,9 +231,13 @@ local function install()
   if not is_this_game() then
     return
   end
-  routine = routine or routine_words()
+  if not routine then
+    routine, turn_entry, angle_entry = routine_words()
+  end
   if not installed then
     mem.write_u32(MODE, 0)
+    mem.write_u32(TURN, 0)
+    mem.write_u32(ANGLE, GAME_ANGLE)
   end
   mem.write_f32s(AHEAD, 0, 0, -2)
   mem.ensure_code(ROUTINE, routine)
@@ -180,15 +247,23 @@ local function install()
       hooked = true
     end
   end
+  for _, hook in ipairs({{OBJECT_HOOKS.turn, turn_entry}, {OBJECT_HOOKS.angle, angle_entry}}) do
+    if mem.ensure_code(hook[1].address, asm.branch(hook[1].address, hook[2], true)) then
+      hooked = true
+    end
+  end
   if hooked then
-    log("hooked the two culling tests, routine at", mem.hex(ROUTINE))
+    log("hooked the four culling tests and the object test, routine at", mem.hex(ROUTINE))
   end
   installed = true
 end
 
 local function uninstall()
   mem.write_u32(MODE, 0)
-  for _, hook in ipairs(HOOKS) do
+  mem.write_u32(TURN, 0)
+  mem.write_u32(ANGLE, GAME_ANGLE)
+  for _, hook in ipairs({HOOKS[1], HOOKS[2], HOOKS[3], HOOKS[4], OBJECT_HOOKS.turn,
+                         OBJECT_HOOKS.angle}) do
     if our_branch(mem.u32(hook.address), hook.address) then
       mem.write_code(hook.address, hook.original)
     end
@@ -334,6 +409,63 @@ local function set_mode(mode, why)
   end
 end
 
+-- ---- The object test ----
+
+-- The active camera's direction in the world (unit): the vector to the point it looks at. nil
+-- when it cannot be read.
+local function camera_forward()
+  local index = mem.u32(CAMERA_INDEX)
+  if not index or index > 3 then
+    return nil
+  end
+  local camera = mem.u32(CAMERAS + index * 4)
+  if not camera or camera < 0x80000000 or camera >= 0x81800000 then
+    return nil
+  end
+  local x, y, z = mem.f32s(camera + 0x18, 3)
+  if not (x and finite(x) and finite(y) and finite(z)) then
+    return nil
+  end
+  local length = math.sqrt(x * x + y * y + z * z)
+  if not (length > 1e-6) then
+    return nil
+  end
+  return x / length, y / length, z / length
+end
+
+-- A direction in view space (x right, y up, z back) in the world, for a camera looking along f
+-- without rolling (SA2's cameras keep the horizon level). nil when it looks straight up or down.
+local function view_to_world(fx, fy, fz, x, y, z)
+  local h = math.sqrt(fx * fx + fz * fz)
+  if h < 1e-3 then
+    return nil
+  end
+  -- right = f x (0, 1, 0), up = right x f, back = -f.
+  local rx, rz = -fz / h, fx / h
+  local ux, uy, uz = -rz * fy, rz * fx - rx * fz, rx * fy
+  return {x * rx + y * ux - z * fx, y * uy - z * fy, x * rz + y * uz - z * fz}
+end
+
+-- The angle (65536 a turn) of the cone around the view's centre that holds the corners of what
+-- the tangents keep (left, right, down, up).
+local function cone_angle(tangents)
+  local tx = math.max(-tangents[1], tangents[2])
+  local ty = math.max(-tangents[3], tangents[4])
+  return math.floor(math.deg(math.atan(math.sqrt(tx * tx + ty * ty))) / 360 * 65536 + 0.5)
+end
+
+-- The object test keeps what is within `angle` of the head's direction (direction, a world
+-- vector) or, without one, of the game camera's.
+local function set_objects(angle, direction)
+  if direction then
+    mem.write_f32s(DIRECTION, direction[1], direction[2], direction[3])
+    mem.write_u32(TURN, 1)
+  else
+    mem.write_u32(TURN, 0)
+  end
+  mem.write_u32(ANGLE, angle)
+end
+
 function on_frame()
   if not installed or game.field() % 60 == 0 then
     if not is_this_game() then
@@ -349,17 +481,39 @@ function on_frame()
   end
   if settings.mode == 1 then
     set_mode(2)
+    set_objects(EVERY_ANGLE)
     return
   end
-  local right, left, bottom, top = mem.f32s(BOUNDS, 4)
-  local kx, ky = mem.f32s(SCALES, 2)
   local matrix, ex, ey, ez, tangents = headset_view()
   if matrix == false then
     set_mode(2, ": the headset shows more than " .. MAX_VIEW_HALF .. " degrees on a side")
+    set_objects(EVERY_ANGLE)
     return
   end
-  if not matrix or not (finite(right) and finite(left) and finite(bottom) and finite(top) and
-                        finite(kx) and finite(ky)) or kx == 0 or ky == 0 then
+  if not matrix then
+    set_mode(0)
+    set_objects(GAME_ANGLE)
+    return
+  end
+  -- Objects: within the cone that holds what the headset shows (plus the extra angle), around
+  -- the head's direction, or the game camera's when not following the head. A camera that cannot
+  -- be read keeps every object.
+  local angle = cone_angle(tangents)
+  if settings.follow_head then
+    local fx, fy, fz = camera_forward()
+    local direction = fx and view_to_world(fx, fy, fz, -matrix[7], -matrix[8], -matrix[9])
+    if direction then
+      set_objects(angle, direction)
+    else
+      set_objects(EVERY_ANGLE)
+    end
+  else
+    set_objects(angle)
+  end
+  local right, left, bottom, top = mem.f32s(BOUNDS, 4)
+  local kx, ky = mem.f32s(SCALES, 2)
+  if not (finite(right) and finite(left) and finite(bottom) and finite(top) and finite(kx) and
+          finite(ky)) or kx == 0 or ky == 0 then
     set_mode(0)
     return
   end

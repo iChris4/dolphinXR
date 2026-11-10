@@ -1929,41 +1929,57 @@ TEST(HeroesWideCullingPatch, RefusesOtherCode)
 
 namespace
 {
-constexpr u32 S2_SCRATCH = 0x80002E70;
-constexpr u32 S2_SCRATCH_SIZE = 0x180;
+// Where the allocator puts a 0x200-byte block (below 0x80002FF8, as in the game).
+constexpr u32 S2_SCRATCH = 0x80002DF0;
+constexpr u32 S2_SCRATCH_SIZE = 0x200;
 constexpr u32 S2_MODE = S2_SCRATCH;
 constexpr u32 S2_MATRIX = S2_SCRATCH + 0x04;
 constexpr u32 S2_EYE = S2_SCRATCH + 0x28;
 constexpr u32 S2_MAP = S2_SCRATCH + 0x34;
-// The two tests' hooks and the game's words there.
-constexpr std::array<std::array<u32, 2>, 2> S2_HOOKS = {
-    {{0x80032998, 0xC0010024}, {0x80032868, 0xC0010020}}};
+constexpr u32 S2_TURN = S2_SCRATCH + 0x50;
+constexpr u32 S2_DIRECTION = S2_SCRATCH + 0x54;
+constexpr u32 S2_ANGLE = S2_SCRATCH + 0x60;
+constexpr u32 S2_ROUTINE = S2_SCRATCH + 0x70;
+// The four tests' hooks and the game's words there, then the object test's two.
+constexpr std::array<std::array<u32, 2>, 6> S2_HOOKS = {{{0x80032998, 0xC0010024},
+                                                         {0x80032868, 0xC0010020},
+                                                         {0x80121954, 0xC0010018},
+                                                         {0x80121A70, 0xC0010018},
+                                                         {0x8002B9D4, 0x38610028},
+                                                         {0x8002B9E4, 0x2C03238E}}};
 // Far, near, right, left, bottom and top edges, the projection scales.
 constexpr float S2_FAR = 100000.0f, S2_NEAR = 1.0f, S2_RIGHT = 319.0f, S2_LEFT = -320.0f,
                 S2_BOTTOM = 239.0f, S2_TOP = -240.0f, S2_KX = 457.0593f, S2_KY = -457.0593f;
+// The active camera: its index (r13-0x77F0), the camera array and the camera itself.
+constexpr u32 S2_CAMERA_INDEX = 0x803ADAD0, S2_CAMERAS = 0x80175378, S2_CAMERA = 0x801FF5B8;
+// The object test's angle (65536 a turn): the game's 50 degrees, and "every object".
+constexpr u32 S2_GAME_ANGLE = 9102, S2_EVERY_ANGLE = 0x10000;
 
 // Sonic Adventure 2: Battle's code around the culling tests, and the PSVR2's eyes.
 struct SonicAdventure2Culling
 {
   SonicAdventure2Culling()
   {
-    constexpr std::array<std::array<u32, 2>, 11> code = {{{0x80032984, 0x480E2589},
-                                                          {0x8003299C, 0x3C608035},
-                                                          {0x800329A0, 0x388378C0},
-                                                          {0x80032990, 0xC0010024},
-                                                          {0x80032994, 0xD01F0000},
-                                                          {0x80032854, 0x480E2751},
-                                                          {0x8003286C, 0x3C608035},
-                                                          {0x80032870, 0x388378C0},
-                                                          {0x80032860, 0xC0010020},
-                                                          {0x80032864, 0xD01F0000},
-                                                          {0x80030938, 0x48002025}}};
+    constexpr std::array<std::array<u32, 2>, 25> code = {
+        {{0x80032984, 0x480E2589}, {0x8003299C, 0x3C608035}, {0x800329A0, 0x388378C0},
+         {0x80032990, 0xC0010024}, {0x80032994, 0xD01F0000}, {0x80032854, 0x480E2751},
+         {0x8003286C, 0x3C608035}, {0x80032870, 0x388378C0}, {0x80032860, 0xC0010020},
+         {0x80032864, 0xD01F0000}, {0x80030938, 0x48002025}, {0x8012194C, 0x4BFF35C1},
+         {0x80121950, 0xC07F0014}, {0x80121960, 0x3C608035}, {0x80121964, 0x388378C0},
+         {0x80121A68, 0x4BFF34A5}, {0x80121A6C, 0xC07F0020}, {0x80121A7C, 0x3C608035},
+         {0x80121A80, 0x388378C0}, {0x8002B95C, 0x3C808017}, {0x8002B974, 0x3BE45378},
+         {0x8002B980, 0x800D8810}, {0x8002B9D0, 0x480EA355}, {0x8002B9E0, 0x4BFFFDE5},
+         {0x8002B9E8, 0x4080000C}}};
     for (const auto& word : code)
       memory.Write32(word[0], word[1]);
     for (const auto& hook : S2_HOOKS)
       memory.Write32(hook[0], hook[1]);
     WriteF32s(0x803578C0, {S2_FAR, S2_NEAR, S2_RIGHT, S2_LEFT, S2_BOTTOM, S2_TOP});
     WriteF32s(0x803578E8, {S2_KX, S2_KY});
+    // The camera looks down the world's -Z (the vector to the point it looks at).
+    memory.Write32(S2_CAMERA_INDEX, 0);
+    memory.Write32(S2_CAMERAS, S2_CAMERA);
+    WriteF32s(S2_CAMERA + 0x18, {0.0f, 0.0f, -58.7f});
     input.eyes[0] = {true, {-61.5f * DEG, 43.4f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
     input.eyes[1] = {true, {-43.4f * DEG, 61.5f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
     input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
@@ -2039,6 +2055,49 @@ struct SonicAdventure2Culling
     return S2_KY * (p[1] + r) > S2_BOTTOM * ahead || S2_KY * (p[1] - r) < S2_TOP * ahead;
   }
 
+  // Whether the game's object test (8002B958) keeps an object in this direction from the camera
+  // (world, any length), leaving out its rule for near objects: the angle between it and the
+  // camera's direction (the head's, with TURN set), 65536 a turn, under ANGLE.
+  bool KeepsObject(std::array<float, 3> d) const
+  {
+    std::array<float, 3> axis = {F32(S2_CAMERA + 0x18), F32(S2_CAMERA + 0x1C),
+                                 F32(S2_CAMERA + 0x20)};
+    if (memory.Read32(S2_TURN).value_or(0) != 0)
+      axis = {F32(S2_DIRECTION), F32(S2_DIRECTION + 4), F32(S2_DIRECTION + 8)};
+    const auto length = [](const std::array<float, 3>& v) {
+      return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    };
+    const float cosine =
+        (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / (length(d) * length(axis));
+    const float angle = std::acos(std::clamp(cosine, -1.0f, 1.0f)) / DEG / 360.0f * 65536.0f;
+    return angle < static_cast<float>(static_cast<s32>(memory.Read32(S2_ANGLE).value_or(0)));
+  }
+
+  // The routine's float registers: f1-f3 must keep their values (the model tests hold the radius
+  // in f3 when their hook runs). Every lfs/lfsu/stfs and single-precision or fneg instruction:
+  // the address of the first one that names f1-f3, else 0.
+  u32 RoutineTouchesF1ToF3() const
+  {
+    for (u32 address = S2_ROUTINE; address < S2_SCRATCH + S2_SCRATCH_SIZE; address += 4)
+    {
+      const u32 word = memory.Read32(address).value_or(0);
+      const u32 opcode = word >> 26;
+      const u32 d = (word >> 21) & 31, a = (word >> 16) & 31, b = (word >> 11) & 31,
+                c = (word >> 6) & 31;
+      const auto low = [](u32 f) { return f >= 1 && f <= 3; };
+      if ((opcode == 48 || opcode == 49 || opcode == 52) && low(d))
+        return address;
+      // Opcode 59 and 63's A-form instructions (extended opcode 18-31 in bits 26-30) name frA,
+      // frB and frC; 63's X-form ones (fneg, fmr...) only frD and frB.
+      const bool a_form = opcode == 59 || (opcode == 63 && ((word >> 1) & 31) >= 18);
+      if ((opcode == 59 || opcode == 63) && (low(d) || low(b) || (a_form && (low(a) || low(c)))))
+      {
+        return address;
+      }
+    }
+    return 0;
+  }
+
   bool Warned(const std::string& text)
   {
     bool warned = false;
@@ -2060,12 +2119,15 @@ u32 BranchTarget(u32 from, u32 word)
 }
 }  // namespace
 
-// Both tests branch to the routine after handing back the depth; stopping restores the game's code.
-TEST(SonicAdventure2WideCullingPatch, HooksBothTestsAndRestores)
+// The four tests and the object test branch to the routine; stopping restores the game's code.
+TEST(SonicAdventure2WideCullingPatch, HooksTheTestsAndRestores)
 {
   SonicAdventure2Culling cull;
   ASSERT_TRUE(cull.Load());
   EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"GSNE8P"}));
+  // Before the first field: the game's own angle for objects.
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_GAME_ANGLE);
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
   for (const auto& hook : S2_HOOKS)
   {
     const u32 word = cull.memory.Read32(hook[0]).value_or(0);
@@ -2074,12 +2136,105 @@ TEST(SonicAdventure2WideCullingPatch, HooksBothTestsAndRestores)
     EXPECT_GE(target, S2_SCRATCH);
     EXPECT_LT(target, S2_SCRATCH + S2_SCRATCH_SIZE);
   }
+  EXPECT_EQ(cull.RoutineTouchesF1ToF3(), 0u) << std::hex << cull.RoutineTouchesF1ToF3();
   cull.Frame();
   EXPECT_EQ(cull.Mode(), 1u);
   ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
   for (const auto& hook : S2_HOOKS)
     EXPECT_EQ(cull.memory.Read32(hook[0]).value_or(0), hook[1]) << std::hex << hook[0];
   EXPECT_EQ(cull.Mode(), 0u);
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_GAME_ANGLE);
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
+}
+
+// Enemies and objects: kept within the cone that holds what both eyes show plus the extra angle,
+// around the head's direction in the world.
+TEST(SonicAdventure2WideCullingPatch, KeepsObjectsAroundTheHead)
+{
+  SonicAdventure2Culling cull;
+  ASSERT_TRUE(cull.Load());
+  // The game's own test: 50 degrees around the camera.
+  EXPECT_TRUE(cull.KeepsObject({TanDeg(49), 0, -1}));
+  EXPECT_FALSE(cull.KeepsObject({TanDeg(51), 0, -1}));
+
+  // Looking ahead: the corner of the eyes' 61.5 degrees out and 53 up and down, plus 10 each:
+  // atan(sqrt(tan(71.5)^2 + tan(63)^2)) = 74.4 degrees.
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(0), 1u);
+  ExpectNear(std::array<float, 3>{cull.F32(S2_DIRECTION), cull.F32(S2_DIRECTION + 4),
+                                  cull.F32(S2_DIRECTION + 8)},
+             {0.0f, 0.0f, -1.0f});
+  const float cone = std::atan(std::hypot(TanDeg(71.5f), TanDeg(63.0f))) / DEG;
+  EXPECT_NEAR(static_cast<float>(cull.memory.Read32(S2_ANGLE).value_or(0)), cone / 360 * 65536,
+              2.0f);
+  EXPECT_TRUE(cull.KeepsObject({TanDeg(cone - 1), 0, -1}));
+  EXPECT_FALSE(cull.KeepsObject({TanDeg(cone + 1), 0, -1}));
+
+  // The head turned 90 degrees to the right: the object on the camera's right is kept, the one
+  // ahead of the camera and the one behind it are not.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  ExpectNear(std::array<float, 3>{cull.F32(S2_DIRECTION), cull.F32(S2_DIRECTION + 4),
+                                  cull.F32(S2_DIRECTION + 8)},
+             {1.0f, 0.0f, 0.0f});
+  EXPECT_TRUE(cull.KeepsObject({1, 0, 0}));
+  EXPECT_FALSE(cull.KeepsObject({0, 0, -1}));
+  EXPECT_FALSE(cull.KeepsObject({0, 0, 1}));
+
+  // The camera looking down the world's +X and pitched down 30 degrees, the head still turned
+  // right: the head looks down the world's +Z (the camera's right, level).
+  cull.WriteF32s(S2_CAMERA + 0x18, {50.0f * std::cos(30 * DEG), -50.0f * std::sin(30 * DEG), 0});
+  cull.Frame();
+  ExpectNear(std::array<float, 3>{cull.F32(S2_DIRECTION), cull.F32(S2_DIRECTION + 4),
+                                  cull.F32(S2_DIRECTION + 8)},
+             {0.0f, 0.0f, 1.0f});
+  // The head looking ahead again: the camera's direction.
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+  cull.Frame();
+  ExpectNear(std::array<float, 3>{cull.F32(S2_DIRECTION), cull.F32(S2_DIRECTION + 4),
+                                  cull.F32(S2_DIRECTION + 8)},
+             {std::cos(30 * DEG), -std::sin(30 * DEG), 0.0f});
+
+  // Not following the head: around the game camera, the widest side on every side.
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
+  const float widest = std::atan(std::sqrt(2.0f) * TanDeg(71.5f)) / DEG;
+  EXPECT_NEAR(static_cast<float>(cull.memory.Read32(S2_ANGLE).value_or(0)), widest / 360 * 65536,
+              2.0f);
+}
+
+TEST(SonicAdventure2WideCullingPatch, ObjectFallbacks)
+{
+  SonicAdventure2Culling cull;
+  ASSERT_TRUE(cull.Load());
+  // No culling: every object.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_EVERY_ANGLE);
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
+  EXPECT_TRUE(cull.KeepsObject({0, 0, 1}));
+  cull.SetSetting("mode", 0);
+
+  // A camera that cannot be read while following the head: every object.
+  cull.memory.Write32(S2_CAMERAS, 0);
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_EVERY_ANGLE);
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
+  cull.memory.Write32(S2_CAMERAS, S2_CAMERA);
+
+  // A camera looking straight down: every object (no level frame to turn the head in).
+  cull.WriteF32s(S2_CAMERA + 0x18, {0, -50, 0});
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_EVERY_ANGLE);
+  cull.WriteF32s(S2_CAMERA + 0x18, {0, 0, -58.7f});
+
+  // No head pose: the game's own test.
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.memory.Read32(S2_ANGLE).value_or(0), S2_GAME_ANGLE);
+  EXPECT_EQ(cull.memory.Read32(S2_TURN).value_or(99), 0u);
 }
 
 // The game's test culls for the head: turned right, a chunk on the camera's right is kept and one
