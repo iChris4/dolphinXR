@@ -77,9 +77,9 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS,
             "interpolation: meshes the game transforms itself blended vertex by vertex (off: drawn "
             "as in the frame)"),
-      Entry(Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES,
-            "interpolation: particles (meshes the game rebuilds each frame) matched by place or "
-            "moved with what they touch (off: drawn as in the game's frame)"),
+      Entry(Config::GFX_VR_FRAME_INTERPOLATION_MATCH_PARTICLES,
+            "interpolation: particles (sprites facing the camera) matched by place with the "
+            "previous frame's and blended (off: they keep the game's frame)"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT,
             "debug: fixed interpolation weight from 0 (previous frame) to 1, < 0 = live"),
       Entry(Config::GFX_VR_FRAME_INTERPOLATION_LOG, "debug: XRInterp log line every second"),

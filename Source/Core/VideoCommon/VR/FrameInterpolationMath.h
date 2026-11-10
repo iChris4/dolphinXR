@@ -269,8 +269,14 @@ NearestVertexCorrespondence(std::span<const float> now, std::span<const float> b
 // shape the game builds anew every frame). false when a fifth of the vertices or more jumped: not
 // the same mesh moving, no blend. Otherwise the jumped vertices' previous positions become their
 // current ones less the median step of the others, and true. now, before: 3 floats a vertex.
-// settle false: false as soon as one vertex jumped (particles keep the game's frame).
-bool SettleJumpedVertices(std::span<const float> now, std::span<float> before, bool settle = true);
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
+
+// Whether a mesh the game transformed itself is made of sprites facing the camera: its vertices
+// in groups of four at one view depth. A particle's quad is built around its centre in view
+// space, so its corners' depths are equal to the bit; an eye or a mouth on a face, four vertices
+// too, is tilted. positions: the first vertex's 3 floats; stride: bytes from one vertex to the
+// next.
+bool IsSpriteMesh(const u8* positions, size_t count, size_t stride);
 
 // Whether a draw's matrix moved by a jump (half a meter, or 2% of its distance from the camera
 // when that is more), between its previous matrix in this frame's view space and its current one.

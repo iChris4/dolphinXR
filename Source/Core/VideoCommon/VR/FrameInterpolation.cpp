@@ -149,6 +149,9 @@ struct RetainedDraw
   // Its vertices are far closer to the camera than its matrix puts its origin (NearCameraProxy):
   // their distance over the origin's, else 0.
   float proxy_scale = 0.0f;
+  // A mesh the game moved itself made of sprites facing the camera (IsSpriteMesh): particles. Which
+  // sprite is which is not known from one frame to the next, so they keep the game's frame.
+  bool sprites = false;
   // Blend::Proxy: whether position_pair holds its matrix's own motion (else it moved with the
   // camera alone).
   bool proxy_moved = false;
@@ -298,6 +301,8 @@ struct Frame
   u32 followers = 0;
   // Meshes whose vertices were matched by place (particle systems).
   u32 particle_blends = 0;
+  // Meshes of sprites facing the camera (RetainedDraw::sprites).
+  u32 sprite_meshes = 0;
   // Pairs of a draw still in the world a frame ago that jumped (another piece that looks the
   // same): drawn as in the frame.
   u32 still_jumps = 0;
@@ -350,6 +355,7 @@ struct Frame
     vertex_blended = 0;
     followers = 0;
     particle_blends = 0;
+    sprite_meshes = 0;
     still_jumps = 0;
     pieces = 0;
     mapped = 0;
@@ -604,6 +610,7 @@ struct Stats
   u64 vertex_blended = 0;
   u64 followers = 0;
   u64 particle_blends = 0;
+  u64 sprite_meshes = 0;
   u64 still_jumps = 0;
   u64 pieces = 0;
   u64 mapped = 0;
@@ -896,7 +903,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} followers={:.1f} "
-        "particles={:.1f} still jumps={} "
+        "sprites={:.1f} matched by place={:.1f} still jumps={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
         "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
@@ -913,11 +920,11 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.followers / frames, st.particle_blends / frames,
-        st.still_jumps, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
-        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.vertex_blended / frames, st.followers / frames, st.sprite_meshes / frames,
+        st.particle_blends / frames, st.still_jumps, st.pieces / frames, st.mapped / frames,
+        st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups, st.camera_engine,
+        st.camera_engine_agreed, st.camera_engine_differed, st.camera_far, st.camera_estimate_off,
+        st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -1788,11 +1795,9 @@ struct MatchOptions
   // [VR] FrameInterpolationVertexBlends: meshes the game transforms itself are blended vertex by
   // vertex; off: they are drawn as in the frame.
   bool vertex_blends = true;
-  // [VR] FrameInterpolationParticles: such a mesh whose vertices cannot be blended one by one with
-  // its pair's (their count changed, some jumped: particles) is matched by place or follows the
-  // meshes it touches, and a few jumped vertices move with the others; off: it is drawn as in the
-  // frame (Sonic Adventure 2's spores and explosions keep the game's frame rate, no flicker).
-  bool particles = true;
+  // [VR] FrameInterpolationMatchParticles: particles (RetainedDraw::sprites) are matched by place
+  // with the previous frame's and blended; off: they keep the game's frame.
+  bool match_particles = false;
 };
 
 // Adds a draw's matrix to the views found, grouped by matrix.
@@ -2309,7 +2314,7 @@ u32 TotalIndices(const RetainedDraw& draw)
 }
 
 bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
-                        const Affine* motion, bool settle_jumps)
+                        const Affine* motion)
 {
   if (partner.cpu_vertices.size() != draw.cpu_vertices.size() ||
       partner.vertex_count != draw.vertex_count || partner.vertex_stride != draw.vertex_stride ||
@@ -2407,7 +2412,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
                   3 * sizeof(float));
     }
-    if (!SettleJumpedVertices(now, previous.positions, settle_jumps))
+    if (!SettleJumpedVertices(now, previous.positions))
       return false;
   }
   draw.blend = Blend::Vertices;
@@ -2527,7 +2532,7 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
   {
     const RetainedDraw& d = frame.draws[i];
     if (!d.interpolable || placed[i] || d.blend != Blend::None || d.proxy_scale > 0.0f ||
-        !IsViewSpaceMesh(d) || !HasPositions(d))
+        d.sprites || !IsViewSpaceMesh(d) || !HasPositions(d))
     {
       continue;
     }
@@ -2730,6 +2735,15 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   MatchStats match_stats;
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
 
+  // The meshes made of sprites facing the camera: particles (RetainedDraw::sprites).
+  for (RetainedDraw& d : frame.draws)
+  {
+    d.sprites =
+        d.interpolable && IsViewSpaceMesh(d) && HasPositions(d) &&
+        IsSpriteMesh(d.cpu_vertices.data() + d.position_offset, d.vertex_count, d.vertex_stride);
+    frame.sprite_meshes += d.sprites ? 1 : 0;
+  }
+
   // Meshes the game builds itself whose vertex count changed (particle systems): a family left with
   // a mesh without a partner in both frames. Blended vertex by vertex only in the frames where the
   // count holds, they would jump in the others: for a while they keep their frame's vertices.
@@ -2797,20 +2811,29 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     // camera puts it (its matrix is the same identity in both frames).
     if (IsViewSpaceMesh(draw))
     {
+      // Particles keep the game's frame. Their vertices are not the same particles from one frame
+      // to the next, even when their count holds (a slot goes to another particle), and nothing
+      // tells which is which: Sonic Adventure 2's spores and explosions were blended by index in
+      // one frame, matched by place in the next and followed a character in the third, each
+      // putting them elsewhere in between. Matched by place when the setting asks for it.
+      if (draw.sprites)
+      {
+        if (options.vertex_blends && options.match_particles &&
+            PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]],
+                                 particle_tests_left))
+        {
+          ++blended;
+          placed[i] = true;
+          ++frame.particle_blends;
+        }
+        continue;
+      }
       if (options.vertex_blends && !draw.cpu_vertices.empty() &&
           !s_state.unstable_families.contains(draw.family_id) &&
-          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], options.particles))
+          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
       {
         ++blended;
         placed[i] = true;
-      }
-      else if (options.vertex_blends && options.particles &&
-               PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]],
-                                    particle_tests_left))
-      {
-        ++blended;
-        placed[i] = true;
-        ++frame.particle_blends;
       }
       continue;
     }
@@ -2976,7 +2999,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
     remapped_blocks.push_back(synthesized);
   }
-  if (options.vertex_blends && options.particles)
+  if (options.vertex_blends)
     FollowBlendedMeshes(frame, placed);
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
@@ -3608,6 +3631,7 @@ void CompleteMatch()
   st.vertex_blended += frame.vertex_blended;
   st.followers += frame.followers;
   st.particle_blends += frame.particle_blends;
+  st.sprite_meshes += frame.sprite_meshes;
   st.still_jumps += frame.still_jumps;
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
@@ -3716,7 +3740,7 @@ void Seal()
         .upm = g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter,
         .camera_estimate = g_ActiveConfig.vr_frame_interpolation_camera_estimate,
         .vertex_blends = g_ActiveConfig.vr_frame_interpolation_vertex_blends,
-        .particles = g_ActiveConfig.vr_frame_interpolation_particles};
+        .match_particles = g_ActiveConfig.vr_frame_interpolation_match_particles};
     s.match_pending = true;
     s.match_seal_us = now;
     Frame* const sealed = &frame;

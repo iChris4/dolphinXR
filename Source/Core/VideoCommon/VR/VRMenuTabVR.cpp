@@ -333,14 +333,13 @@ private:
         "only (for meshes whose pieces come apart).",
         Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS, touched);
     MenuWidgets::Checkbox(
-        "Interpolation: Particles",
-        "Particles, smoke, sparks and other effects the game rebuilds every frame (their vertices "
-        "change in number or jump) are matched by place with the previous frame's, or moved with "
-        "the character they touch. "
-        "Off: they keep the game's frame rate, as in the game's frame (no flicker when the "
-        "matching gets them wrong), and an effect attached to a moving character, such as Shadow's "
-        "air-shoe flames or a mouth changing shape, stays where the game's last frame put it.",
-        Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES, touched);
+        "Interpolation: Match Particles",
+        "Particles and glows the game draws as sprites facing the camera (smoke, sparks, spores) "
+        "keep the game's frame rate: Frame Interpolation shows them as in the game's last frame. "
+        "On: each sprite is matched with the nearest one of the previous frame and moved in "
+        "between. Smoother when the match is right; when it is wrong, sprites flicker or stretch "
+        "(Sonic Adventure 2's spores and explosions), and large clouds cost time.",
+        Config::GFX_VR_FRAME_INTERPOLATION_MATCH_PARTICLES, touched);
   }
 
   static void DrawRendering(MenuWidgets::TouchedKeys* touched)

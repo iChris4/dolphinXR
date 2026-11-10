@@ -1012,21 +1012,6 @@ TEST(FrameInterpolationJumps, AFewJumpedVerticesTakeTheOthersStep)
     EXPECT_FLOAT_EQ(before[i], expected[i]) << i;
 }
 
-// With the particles' interpolation off, a single jumped vertex (a particle's slot reused) is
-// enough to keep the game's frame: no blend, the vertices untouched.
-TEST(FrameInterpolationJumps, WithoutSettlingOneJumpRefuses)
-{
-  const std::vector<float> now = Patch(0, 0, -120, 6);
-  std::vector<float> before = Moved(now, -1.0f, 0.5f, 0);
-  before[0] += 20.0f;
-  const std::vector<float> kept = before;
-  EXPECT_FALSE(SettleJumpedVertices(now, before, false));
-  EXPECT_EQ(before, kept);
-  // Nothing jumped: still a blend.
-  std::vector<float> moved = Moved(now, -1.0f, 0.5f, 0);
-  EXPECT_TRUE(SettleJumpedVertices(now, moved, false));
-}
-
 // A shape built anew every frame (a shield): too many vertices jumped, no blend.
 TEST(FrameInterpolationJumps, AShapeBuiltAnewIsNotBlended)
 {
@@ -1190,4 +1175,35 @@ TEST(FrameInterpolationMath, CameraMotionIsTheOneTheLevelShares)
   for (size_t r = 0; r < 3; ++r)
     EXPECT_NEAR(moved[r * 4 + 3], pairs.back().second[r * 4 + 3], 0.01f);
   ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-3f);
+}
+
+// A particle's quad faces the camera: its four corners at one view depth. Faces' eyes and mouths
+// are quads too, on a head that is turned.
+TEST(FrameInterpolationSprites, QuadsAtOneDepthAreSprites)
+{
+  const auto is_sprites = [](const std::vector<float>& points, size_t stride = 12) {
+    return IsSpriteMesh(reinterpret_cast<const u8*>(points.data()),
+                        points.size() * sizeof(float) / stride, stride);
+  };
+  std::vector<float> sprites = Sprites({{0, 0, -50}, {3, 1, -52.5f}, {-7, 2, -410}});
+  EXPECT_TRUE(is_sprites(sprites));
+  // One corner a hundredth of a unit deeper: a quad on a surface.
+  std::vector<float> tilted = sprites;
+  tilted[4 * 3 + 2] -= 0.01f;
+  EXPECT_FALSE(is_sprites(tilted));
+  // Not groups of four, nothing, NaN.
+  EXPECT_FALSE(is_sprites(std::vector<float>(sprites.begin(), sprites.begin() + 18)));
+  EXPECT_FALSE(is_sprites({}));
+  std::vector<float> nan = sprites;
+  nan[2] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_FALSE(is_sprites(nan));
+  // Positions inside larger vertices (5 floats each).
+  std::vector<float> interleaved;
+  for (size_t v = 0; v < sprites.size() / 3; ++v)
+  {
+    interleaved.insert(interleaved.end(), sprites.begin() + v * 3, sprites.begin() + v * 3 + 3);
+    interleaved.push_back(0.25f);
+    interleaved.push_back(static_cast<float>(v));
+  }
+  EXPECT_TRUE(is_sprites(interleaved, 20));
 }

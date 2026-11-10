@@ -431,7 +431,7 @@ struct VideoConfig final
   bool vr_frame_interpolation_dump = false;
   bool vr_frame_interpolation_camera_estimate = true;
   bool vr_frame_interpolation_vertex_blends = true;
-  bool vr_frame_interpolation_particles = true;
+  bool vr_frame_interpolation_match_particles = false;
   bool vr_remove_bars = true;       // Expand scissor/viewport to remove cinematic letterbox bars
   bool vr_frame_size_from_xfb = true;  // Frame size from the XFB copy rect (off = legacy clears)
   bool vr_panes_on_screen = true;   // Route sub-screen 3D viewports (menu panes) to the screen

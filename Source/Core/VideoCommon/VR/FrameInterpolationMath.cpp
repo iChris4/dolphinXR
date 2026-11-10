@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -1493,7 +1494,28 @@ bool JumpedFromStill(const Affine& previous, const Affine& current, float units_
   return !(step2 < limit * limit);
 }
 
-bool SettleJumpedVertices(std::span<const float> now, std::span<float> before, bool settle)
+bool IsSpriteMesh(const u8* positions, size_t count, size_t stride)
+{
+  if (!positions || count < 4 || count % 4 != 0 || stride < 3 * sizeof(float))
+    return false;
+  for (size_t g = 0; g < count; g += 4)
+  {
+    float z0;
+    std::memcpy(&z0, positions + g * stride + 2 * sizeof(float), sizeof(z0));
+    // Float noise only (a game that turns the corners with its view matrix). NaN is no sprite.
+    const float tolerance = 1.0e-6f * std::abs(z0);
+    for (size_t k = 1; k < 4; ++k)
+    {
+      float z;
+      std::memcpy(&z, positions + (g + k) * stride + 2 * sizeof(float), sizeof(z));
+      if (!(std::abs(z - z0) <= tolerance))
+        return false;
+    }
+  }
+  return true;
+}
+
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 {
   const size_t count = now.size() / 3;
   if (count == 0 || before.size() != now.size())
@@ -1525,7 +1547,7 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before, b
   }
   if (jumped == 0)
     return true;
-  if (!settle || jumped * 5 >= count)
+  if (jumped * 5 >= count)
     return false;
   // The median step of the others, per axis.
   std::array<float, 3> median_step;
