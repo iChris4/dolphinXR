@@ -190,6 +190,8 @@ static void ClearAppliedVRSettings(bool emulation_started)
                         Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE);
   ClearAppliedVRSetting("FrameInterpolationVertexBlends",
                         Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS);
+  ClearAppliedVRSetting("FrameInterpolationParticles",
+                        Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES);
   ClearAppliedVRSetting("ForcedVBIFrequency", Config::GFX_VR_FORCED_VBI_FREQUENCY);
   ClearAppliedVRSetting("AutoVBIFromHMD", Config::GFX_VR_AUTO_VBI_FROM_HMD);
   ClearAppliedVRSetting("ExactScreenDepth", Config::GFX_VR_EXACT_SCREEN_DEPTH);
@@ -301,6 +303,8 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
                  Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE);
   ApplyVRSetting(values, "FrameInterpolationVertexBlends",
                  Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS);
+  ApplyVRSetting(values, "FrameInterpolationParticles",
+                 Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES);
   const bool has_forced_vbi_frequency = values.find("ForcedVBIFrequency") != values.end();
   ApplyVRSetting(values, "ForcedVBIFrequency", Config::GFX_VR_FORCED_VBI_FREQUENCY);
   if (!has_forced_vbi_frequency)

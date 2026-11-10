@@ -1012,6 +1012,21 @@ TEST(FrameInterpolationJumps, AFewJumpedVerticesTakeTheOthersStep)
     EXPECT_FLOAT_EQ(before[i], expected[i]) << i;
 }
 
+// With the particles' interpolation off, a single jumped vertex (a particle's slot reused) is
+// enough to keep the game's frame: no blend, the vertices untouched.
+TEST(FrameInterpolationJumps, WithoutSettlingOneJumpRefuses)
+{
+  const std::vector<float> now = Patch(0, 0, -120, 6);
+  std::vector<float> before = Moved(now, -1.0f, 0.5f, 0);
+  before[0] += 20.0f;
+  const std::vector<float> kept = before;
+  EXPECT_FALSE(SettleJumpedVertices(now, before, false));
+  EXPECT_EQ(before, kept);
+  // Nothing jumped: still a blend.
+  std::vector<float> moved = Moved(now, -1.0f, 0.5f, 0);
+  EXPECT_TRUE(SettleJumpedVertices(now, moved, false));
+}
+
 // A shape built anew every frame (a shield): too many vertices jumped, no blend.
 TEST(FrameInterpolationJumps, AShapeBuiltAnewIsNotBlended)
 {

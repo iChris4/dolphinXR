@@ -347,6 +347,17 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "whose pieces come apart).<br><br>"
          "Also applies to Frame Interpolation on a monitor."));
   framerate_layout->addWidget(vertex_blends, 6, 1, 1, 2);
+  auto* particles =
+      new ConfigBool(tr("Interpolation: Particles"), Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES);
+  particles->setToolTip(tr(
+      "Particles, smoke, sparks and other effects the game rebuilds every frame (their vertices "
+      "change in number or jump) are matched by place with the previous frame's, or moved with the "
+      "character they touch.<br><br>"
+      "Off: they keep the game's frame rate, as in the game's frame (no flicker when the matching "
+      "gets them wrong), and an effect attached to a moving character, such as Shadow's air-shoe "
+      "flames or a mouth changing shape, stays where the game's last frame put it.<br><br>"
+      "Also applies to Frame Interpolation on a monitor."));
+  framerate_layout->addWidget(particles, 7, 1, 1, 2);
 
   m_clear_efb_slider = new ConfigSlider(Config::GFX_VR_CLEAR_EFB_MIN,
                                         Config::GFX_VR_CLEAR_EFB_MAX,
@@ -1170,6 +1181,8 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS,
                            Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES,
+                           Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_LOAD_CUSTOM_SHADERS,
                            Config::GFX_VR_LOAD_CUSTOM_SHADERS.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH,

@@ -299,6 +299,10 @@ extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_DUMP;
 // the frame).
 extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE;
 extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS;
+// Particles (meshes the game rebuilds each frame, whose vertices cannot be blended with the
+// previous frame's one by one): matched by place or moved with the meshes they touch; off: drawn
+// as in the game's frame.
+extern const Info<bool> GFX_VR_FRAME_INTERPOLATION_PARTICLES;
 extern const Info<bool> GFX_VR_AUTO_VBI_FROM_HMD;
 extern const Info<bool> GFX_VR_EXACT_SCREEN_DEPTH;
 // Auto-detect ortho draws sampling EFB copies (bloom, motion blur, post-processing) and render

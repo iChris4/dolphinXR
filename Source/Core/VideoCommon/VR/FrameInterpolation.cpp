@@ -1788,6 +1788,11 @@ struct MatchOptions
   // [VR] FrameInterpolationVertexBlends: meshes the game transforms itself are blended vertex by
   // vertex; off: they are drawn as in the frame.
   bool vertex_blends = true;
+  // [VR] FrameInterpolationParticles: such a mesh whose vertices cannot be blended one by one with
+  // its pair's (their count changed, some jumped: particles) is matched by place or follows the
+  // meshes it touches, and a few jumped vertices move with the others; off: it is drawn as in the
+  // frame (Sonic Adventure 2's spores and explosions keep the game's frame rate, no flicker).
+  bool particles = true;
 };
 
 // Adds a draw's matrix to the views found, grouped by matrix.
@@ -2304,7 +2309,7 @@ u32 TotalIndices(const RetainedDraw& draw)
 }
 
 bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
-                        const Affine* motion)
+                        const Affine* motion, bool settle_jumps)
 {
   if (partner.cpu_vertices.size() != draw.cpu_vertices.size() ||
       partner.vertex_count != draw.vertex_count || partner.vertex_stride != draw.vertex_stride ||
@@ -2402,7 +2407,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
                   3 * sizeof(float));
     }
-    if (!SettleJumpedVertices(now, previous.positions))
+    if (!SettleJumpedVertices(now, previous.positions, settle_jumps))
       return false;
   }
   draw.blend = Blend::Vertices;
@@ -2794,12 +2799,12 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     {
       if (options.vertex_blends && !draw.cpu_vertices.empty() &&
           !s_state.unstable_families.contains(draw.family_id) &&
-          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
+          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], options.particles))
       {
         ++blended;
         placed[i] = true;
       }
-      else if (options.vertex_blends &&
+      else if (options.vertex_blends && options.particles &&
                PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]],
                                     particle_tests_left))
       {
@@ -2971,7 +2976,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
     remapped_blocks.push_back(synthesized);
   }
-  if (options.vertex_blends)
+  if (options.vertex_blends && options.particles)
     FollowBlendedMeshes(frame, placed);
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
@@ -3710,7 +3715,8 @@ void Seal()
     const MatchOptions options{
         .upm = g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter,
         .camera_estimate = g_ActiveConfig.vr_frame_interpolation_camera_estimate,
-        .vertex_blends = g_ActiveConfig.vr_frame_interpolation_vertex_blends};
+        .vertex_blends = g_ActiveConfig.vr_frame_interpolation_vertex_blends,
+        .particles = g_ActiveConfig.vr_frame_interpolation_particles};
     s.match_pending = true;
     s.match_seal_us = now;
     Frame* const sealed = &frame;

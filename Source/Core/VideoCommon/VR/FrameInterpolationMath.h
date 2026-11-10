@@ -269,7 +269,8 @@ NearestVertexCorrespondence(std::span<const float> now, std::span<const float> b
 // shape the game builds anew every frame). false when a fifth of the vertices or more jumped: not
 // the same mesh moving, no blend. Otherwise the jumped vertices' previous positions become their
 // current ones less the median step of the others, and true. now, before: 3 floats a vertex.
-bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
+// settle false: false as soon as one vertex jumped (particles keep the game's frame).
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before, bool settle = true);
 
 // Whether a draw's matrix moved by a jump (half a meter, or 2% of its distance from the camera
 // when that is more), between its previous matrix in this frame's view space and its current one.

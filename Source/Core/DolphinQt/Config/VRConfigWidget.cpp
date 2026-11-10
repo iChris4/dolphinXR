@@ -347,6 +347,9 @@ void VRConfigWidget::CreateWidgets()
   framerate_layout->addWidget(make_bool(tr("Interpolation: Blend Vertices"),
                                         Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS),
                               4, 0, 1, 2);
+  framerate_layout->addWidget(
+      make_bool(tr("Interpolation: Particles"), Config::GFX_VR_FRAME_INTERPOLATION_PARTICLES), 5, 0,
+      1, 2);
 
   auto* shaders_group = new QGroupBox(tr("Shaders"));
   auto* shaders_layout = new QVBoxLayout(shaders_group);

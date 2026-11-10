@@ -1493,7 +1493,7 @@ bool JumpedFromStill(const Affine& previous, const Affine& current, float units_
   return !(step2 < limit * limit);
 }
 
-bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
+bool SettleJumpedVertices(std::span<const float> now, std::span<float> before, bool settle)
 {
   const size_t count = now.size() / 3;
   if (count == 0 || before.size() != now.size())
@@ -1525,7 +1525,7 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
   }
   if (jumped == 0)
     return true;
-  if (jumped * 5 >= count)
+  if (!settle || jumped * 5 >= count)
     return false;
   // The median step of the others, per axis.
   std::array<float, 3> median_step;
