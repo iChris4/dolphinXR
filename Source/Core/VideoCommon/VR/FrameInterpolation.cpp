@@ -127,6 +127,7 @@ struct RetainedDraw
   u64 geometry_id = 0;
   u64 stable_id = 0;
   u64 family_id = 0;
+  u64 shape_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
   // Detect Skybox's verdict (VR: GeometryShaderManager), IsSkybox.
@@ -2776,6 +2777,9 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       e.geometry = d.geometry_id;
       e.stable = d.stable_id;
       e.family = d.family_id;
+      // Meshes the game transforms itself only: their textures may be animated, and their vertex
+      // count and topology say more than a matrix draw's.
+      e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
@@ -3548,6 +3552,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.geometry_id = input.identity.geometry;
   draw.stable_id = input.identity.stable;
   draw.family_id = input.identity.family;
+  draw.shape_id = input.identity.shape;
   draw.rows_mask = input.identity.rows_mask;
   const VSBlock& vs = frame.vs_blocks[draw.vs_block];
   for (size_t r = 0; r < 3; ++r)

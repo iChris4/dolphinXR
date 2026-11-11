@@ -995,7 +995,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     Combined,
     Geometry,
     Stable,
-    Family
+    Family,
+    Shape
   };
   const auto key_of = [](const MatchEntry& e, Pass pass) {
     switch (pass)
@@ -1007,9 +1008,11 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     case Pass::Stable:
       return e.stable;
     case Pass::Family:
-    default:
       // One-matrix draws only: a palette's rows belong to its mesh.
       return e.indexed ? 0 : e.family;
+    case Pass::Shape:
+    default:
+      return e.indexed ? 0 : e.shape;
     }
   };
 
@@ -1025,8 +1028,11 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
   for (const bool close_phase : {true, false})
   {
     const TranslationGate& phase_gate = close_phase ? tight : gate;
-    for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family})
+    for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape})
     {
+      // By shape only as close partners: without its textures a mesh has look-alikes everywhere.
+      if (pass == Pass::Shape && !close_phase)
+        continue;
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)
       {
@@ -1052,9 +1058,10 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         // One of each: the same draw, when it is within the gate. Past it, both stay for the later
         // passes: strips whose length changes every frame (Sonic Heroes' electric bolts, 31 or 37
         // indices) put one bolt of each of two enemies in a group, and pairing them across left
-        // both bolts unblended. Not by family: one draw going and another of the same material
-        // coming are not one.
-        if (group.previous.size() == 1 && group.current.size() == 1 && pass != Pass::Family)
+        // both bolts unblended. Not by family or shape: one draw going and another of the same
+        // material or shape coming are not one.
+        if (group.previous.size() == 1 && group.current.size() == 1 && pass != Pass::Family &&
+            pass != Pass::Shape)
         {
           const u32 p = group.previous[0], c = group.current[0];
           if (previous[p].indexed == current[c].indexed &&

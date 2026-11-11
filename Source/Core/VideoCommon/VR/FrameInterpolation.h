@@ -59,6 +59,9 @@ struct DrawIdentity
   u64 rows_mask = 0;
   // The pipeline state and textures alone, whatever the mesh and its size.
   u64 family = 0;
+  // The pipeline state, the vertex count and the topology, whatever the textures: a mesh the game
+  // transforms itself whose texture is animated (Sonic Adventure 2's Chaos bodies).
+  u64 shape = 0;
 };
 
 struct DrawRecordInput

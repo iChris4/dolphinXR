@@ -163,6 +163,9 @@ struct MatchEntry
   // The pipeline state and textures alone, whatever the mesh and its size (0 = unknown): a strip
   // whose length changes every frame (Sonic Heroes' jet flames, 28 or 29 indices).
   u64 family = 0;
+  // The pipeline state, vertex count and topology without the textures (0 = unknown): a mesh the
+  // game transforms itself whose texture is animated (Sonic Adventure 2's Chaos bodies).
+  u64 shape = 0;
   // A matrix palette draw: the transform rows (64 rows of the XF matrix memory) and the first rows
   // of the matrices its vertices use (bit i: rows i, i + 1, i + 2).
   bool indexed = false;

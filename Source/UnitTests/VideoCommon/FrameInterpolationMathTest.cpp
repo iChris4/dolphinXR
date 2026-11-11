@@ -689,6 +689,32 @@ TEST(FrameInterpolationMatch, CloseResizedPartnersBeforeFarLookAlikes)
   EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1}));
 }
 
+// Sonic Adventure 2's Chaos: bodies the game transforms itself, with animated textures. Every
+// identity with a texture changes each frame, and the left body's last frame shares the right
+// body's texture now: 110 units apart, within the gate. Their shape (no texture) pairs each body
+// with its own first, as close partners. The gate: 3 m at 40 units per meter.
+TEST(FrameInterpolationMatch, AnimatedTexturesPairByShape)
+{
+  const TranslationGate gate{120.0f, 0.0f};
+  const auto body = [](u64 texture, float x) {
+    MatchEntry e = Entry(texture, texture + 10, texture + 20, Make(0, 1, {x, 15, -78}));
+    e.family = texture + 30;
+    e.shape = 7;
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {body(1, -51.0f), body(2, 54.0f)};
+  const std::vector<MatchEntry> current = {body(3, -50.0f), body(1, 55.0f)};
+  EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1}));
+
+  // Without a shape, the texture's identity pairs the right body with the left one.
+  std::vector<MatchEntry> no_shape_previous = previous, no_shape_current = current;
+  for (MatchEntry& e : no_shape_previous)
+    e.shape = 0;
+  for (MatchEntry& e : no_shape_current)
+    e.shape = 0;
+  EXPECT_EQ(MatchFrames(no_shape_previous, no_shape_current, gate), (std::vector<s32>{-1, 0}));
+}
+
 TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};
