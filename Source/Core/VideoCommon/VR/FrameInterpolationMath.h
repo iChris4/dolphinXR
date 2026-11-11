@@ -314,10 +314,22 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
 // next.
 bool IsSpriteMesh(const u8* positions, size_t count, size_t stride);
 
-// Whether a draw's matrix moved by a jump (half a meter, or 2% of its distance from the camera
-// when that is more), between its previous matrix in this frame's view space and its current one.
-// A draw that stood still in the world does not: the pair is another piece that looks the same.
-bool JumpedFromStill(const Affine& previous, const Affine& current, float units_per_meter);
+// Whether a draw's matrix jumped off the course its pair predicted (predicted: where the previous
+// matrix's own step takes it; the previous matrix when it stood still), all in this frame's view
+// space: further from it than half a meter, 2% of its distance from the camera and 4 times that
+// step. A draw that stood still in the world does not jump half a meter: the pair is another piece
+// that looks the same (Sonic Adventure 2's Radical Highway barriers). One that slid steadily does
+// not jump 60 times its step: the game sent it back to its start, or gave its slot to another one
+// (Mad Space's scan lines).
+bool JumpedOffCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                     float units_per_meter);
+
+// Whether a draw is back where a draw that looks the same was two frames ago (earlier), while its
+// pair in the previous frame (previous) is another one, at least 4 times further away: the game
+// draws it every other frame (Sonic Adventure 2's Security Hall lasers, half of them a frame). All
+// in this frame's view space. A step under a hundredth of a meter is none.
+bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine& current,
+                    float units_per_meter);
 
 // Where a mesh no pair blends was in the previous frame, when it moves as the blended meshes it
 // touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in

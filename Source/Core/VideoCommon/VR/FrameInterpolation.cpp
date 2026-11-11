@@ -239,6 +239,13 @@ struct ViewDraws
   u32 draws = 0;
 };
 
+// A one-matrix draw of the frame before (Frame::earlier): its stable identity and its matrix.
+struct EarlierDraw
+{
+  u64 key = 0;
+  Affine transform{};
+};
+
 struct Frame
 {
   std::vector<Command> commands;
@@ -310,9 +317,14 @@ struct Frame
   u32 particle_blends = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
   u32 sprite_meshes = 0;
-  // Pairs of a draw still in the world a frame ago that jumped (another piece that looks the
-  // same): drawn as in the frame.
-  u32 still_jumps = 0;
+  // Pairs whose draw jumped off its partner's course (JumpedOffCourse: another piece that looks the
+  // same, or one the game sent back to its start), and pairs of a draw the game shows every other
+  // frame (BackWhereItWas): drawn as in the frame.
+  u32 jumps = 0;
+  u32 every_other_frame = 0;
+  // The previous frame's one-matrix draws in this frame's view space, sorted by their stable
+  // identity: the next frame finds the draws shown every other frame from them.
+  std::vector<EarlierDraw> earlier;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -365,7 +377,9 @@ struct Frame
     followers = 0;
     particle_blends = 0;
     sprite_meshes = 0;
-    still_jumps = 0;
+    jumps = 0;
+    every_other_frame = 0;
+    earlier.clear();
     pieces = 0;
     mapped = 0;
   }
@@ -620,7 +634,8 @@ struct Stats
   u64 followers = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
-  u64 still_jumps = 0;
+  u64 jumps = 0;
+  u64 every_other_frame = 0;
   u64 pieces = 0;
   u64 mapped = 0;
   double weight_sum = 0.0;
@@ -912,7 +927,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} followers={:.1f} "
-        "sprites={:.1f} matched by place={:.1f} still jumps={} "
+        "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
         "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
@@ -930,10 +945,10 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.followers / frames, st.sprite_meshes / frames,
-        st.particle_blends / frames, st.still_jumps, st.pieces / frames, st.mapped / frames,
-        st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups, st.camera_engine,
-        st.camera_engine_agreed, st.camera_engine_differed, st.camera_far, st.camera_estimate_off,
-        st.camera_few, st.camera_split,
+        st.particle_blends / frames, st.jumps, st.every_other_frame, st.pieces / frames,
+        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
+        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
+        st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2736,6 +2751,28 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
   return true;
 }
 
+// Whether a one-matrix draw is back where a draw that looks the same was two frames ago
+// (previous.earlier, taken into this frame's view space by motion), its partner in the previous
+// frame another one (BackWhereItWas). tests_left: the frame's budget of earlier draws compared
+// (moving look-alikes by the hundred would compare each with all).
+bool ShownEveryOtherFrame(const Frame& previous, const RetainedDraw& draw,
+                          const Affine& partner_transform, const Affine* motion, float upm,
+                          u32& tests_left)
+{
+  // Not a step: nothing to compare (rings turning in place).
+  if (!BackWhereItWas(partner_transform, draw.transform, draw.transform, upm))
+    return false;
+  const auto [first, last] =
+      std::ranges::equal_range(previous.earlier, draw.stable_id, {}, &EarlierDraw::key);
+  for (auto it = first; it != last && tests_left > 0; ++it, --tests_left)
+  {
+    const Affine earlier = motion ? MultiplyAffine(*motion, it->transform) : it->transform;
+    if (BackWhereItWas(partner_transform, earlier, draw.transform, upm))
+      return true;
+  }
+  return false;
+}
+
 // Returns false when the frame does not continue the previous one (a camera cut).
 bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& options)
 {
@@ -2758,6 +2795,13 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   }
   std::vector<Affine> previous_transforms, previous_predictions;
   RebasePrevious(previous, previous_motion, &previous_transforms, &previous_predictions);
+  for (size_t i = 0; i < previous.draws.size(); ++i)
+  {
+    const RetainedDraw& d = previous.draws[i];
+    if (d.interpolable && d.rows_mask == 0 && !IsViewSpaceMesh(d) && d.stable_id != 0)
+      frame.earlier.push_back({d.stable_id, previous_transforms[i]});
+  }
+  std::ranges::sort(frame.earlier, {}, &EarlierDraw::key);
   // What the pairing compares (a view-space mesh: the centre of its vertices).
   std::vector<Affine> previous_match(previous.draws.size());
   for (size_t i = 0; i < previous.draws.size(); ++i)
@@ -2860,6 +2904,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   // The particle meshes' vertex pairs compared by place, at most (about 2 ms a frame): the rest
   // are drawn as in their frame.
   u64 particle_tests_left = 1u << 21;
+  // Earlier draws compared to find those shown every other frame, at most.
+  u32 earlier_tests_left = 1u << 16;
   for (size_t i = 0; i < frame.draws.size(); ++i)
   {
     if (match[i] < 0)
@@ -2926,11 +2972,23 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       }
       // A draw still in the world a frame ago does not jump half a meter: this is another piece
       // that looks the same (a barrier that came into view paired with one that left it: Sonic
-      // Adventure 2's Radical Highway). Drawn as in the frame.
-      if (draw.camera >= 0 && partner.has_prediction && partner.predicted == partner.transform &&
-          JumpedFromStill(partner_transform, draw.transform, upm))
+      // Adventure 2's Radical Highway). One that slid steadily does not jump far off its course:
+      // the game sent it back to its start, or gave its slot to another one (Mad Space's scan
+      // lines). Drawn as in the frame, without a prediction for the next one.
+      if (draw.camera >= 0 && partner.has_prediction &&
+          JumpedOffCourse(partner_transform, previous_predictions[match[i]], draw.transform, upm))
       {
-        ++frame.still_jumps;
+        ++frame.jumps;
+        continue;
+      }
+      // Back where a draw that looks the same was two frames ago: the game draws it every other
+      // frame, and its partner is another one (Security Hall's lasers, half of them a frame: the
+      // blend swept each across the room). Drawn as in the frame, as the game shows it.
+      if (draw.camera >= 0 &&
+          ShownEveryOtherFrame(previous, draw, partner_transform, previous_motion[match[i]], upm,
+                               earlier_tests_left))
+      {
+        ++frame.every_other_frame;
         continue;
       }
       if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair))
@@ -3698,7 +3756,8 @@ void CompleteMatch()
   st.followers += frame.followers;
   st.particle_blends += frame.particle_blends;
   st.sprite_meshes += frame.sprite_meshes;
-  st.still_jumps += frame.still_jumps;
+  st.jumps += frame.jumps;
+  st.every_other_frame += frame.every_other_frame;
   st.mapped += frame.mapped;
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;

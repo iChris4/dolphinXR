@@ -1311,13 +1311,65 @@ TEST(FrameInterpolationStillJumps, HalfAMeterOrTwoPercentOfTheDistance)
   const auto at = [](float x, float y, float z) {
     return Affine{1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
   };
-  EXPECT_TRUE(JumpedFromStill(at(5.3f, -2.8f, -226.1f), at(51.4f, -4.6f, -215.0f), 40.0f));
-  EXPECT_FALSE(JumpedFromStill(at(5.3f, -2.8f, -226.1f), at(5.3f, -2.8f, -210.1f), 40.0f));
+  // Still: the predicted matrix is the previous one.
+  const auto from_still = [](const Affine& previous, const Affine& current, float upm) {
+    return JumpedOffCourse(previous, previous, current, upm);
+  };
+  EXPECT_TRUE(from_still(at(5.3f, -2.8f, -226.1f), at(51.4f, -4.6f, -215.0f), 40.0f));
+  EXPECT_FALSE(from_still(at(5.3f, -2.8f, -226.1f), at(5.3f, -2.8f, -210.1f), 40.0f));
   // 3000 units away: 2% is 60 units.
-  EXPECT_FALSE(JumpedFromStill(at(0, 0, -3000), at(40, 0, -3000), 40.0f));
-  EXPECT_TRUE(JumpedFromStill(at(0, 0, -3000), at(272, 0, -3000), 40.0f));
+  EXPECT_FALSE(from_still(at(0, 0, -3000), at(40, 0, -3000), 40.0f));
+  EXPECT_TRUE(from_still(at(0, 0, -3000), at(272, 0, -3000), 40.0f));
   // No scale known (1 unit a meter): the distance's 2%.
-  EXPECT_FALSE(JumpedFromStill(at(0, 0, -1000), at(15, 0, -1000), 1.0f));
+  EXPECT_FALSE(from_still(at(0, 0, -1000), at(15, 0, -1000), 1.0f));
+}
+
+// Sonic Adventure 2's Mad Space: scan lines slide 2.2 units a frame, then one goes back to its
+// start (146 units) and the slot of another is given to a line elsewhere (127 units). A fast draw
+// keeps its course, and one that speeds up within 4 times its step is not a jump.
+TEST(FrameInterpolationStillJumps, OffASteadyCourse)
+{
+  const auto at = [](float x, float y, float z) {
+    return Affine{1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
+  };
+  // Back to its start.
+  EXPECT_TRUE(JumpedOffCourse(at(-110.5f, -1474.6f, 408.4f), at(-110.5f, -1472.3f, 408.8f),
+                              at(-110.5f, -1620.8f, 382.6f), 40.0f));
+  // Another line in its slot.
+  EXPECT_TRUE(JumpedOffCourse(at(-110.5f, 212.4f, 705.8f), at(-110.5f, 210.2f, 705.4f),
+                              at(-110.5f, 339.0f, 728.2f), 40.0f));
+  // The next step along the course.
+  EXPECT_FALSE(JumpedOffCourse(at(-110.5f, -1474.6f, 408.4f), at(-110.5f, -1472.3f, 408.8f),
+                               at(-110.5f, -1472.4f, 408.8f), 40.0f));
+  // 60 units a frame, then 90 (the error is 30: within 4 x 60).
+  EXPECT_FALSE(JumpedOffCourse(at(0, 0, -300), at(60, 0, -300), at(90, 0, -300), 40.0f));
+  // 10 units a frame, then 70 the other way (80 off: past 4 x 10 and half a meter).
+  EXPECT_TRUE(JumpedOffCourse(at(0, 0, -300), at(10, 0, -300), at(-70, 0, -300), 40.0f));
+}
+
+// Sonic Adventure 2's Security Hall draws each laser every other frame: in between, the pairing
+// gave each beam another beam of the other half (14.7 units long, turned 90 degrees, 145 units
+// away). Two frames ago the beam was where it is (to a tenth of a unit, it moves).
+TEST(FrameInterpolationStillJumps, BackWhereItWasTwoFramesAgo)
+{
+  const auto beam = [](float x, float y, float z, float length, bool turned) {
+    return turned ? Affine{0, 0, length, x, 0, 1, 0, y, -length, 0, 0, z} :
+                    Affine{length, 0, 0, x, 0, 1, 0, y, 0, 0, length, z};
+  };
+  const Affine now = beam(550.9f, -596.7f, -135.9f, 34.5f, false);
+  const Affine other = beam(407.5f, -575.2f, -269.0f, 14.7f, true);
+  EXPECT_TRUE(BackWhereItWas(other, beam(551.3f, -596.7f, -135.9f, 34.5f, false), now, 40.0f));
+  // Two frames ago the look-alike was elsewhere: a draw moving on.
+  EXPECT_FALSE(BackWhereItWas(other, beam(480.0f, -590.0f, -200.0f, 34.5f, false), now, 40.0f));
+  // A steady motion: twice the step two frames ago.
+  EXPECT_FALSE(BackWhereItWas(beam(0, 0, -100, 1, false), beam(-20, 0, -100, 1, false),
+                              beam(10, 0, -100, 1, false), 40.0f));
+  // Shaking between two places every frame is back.
+  EXPECT_TRUE(BackWhereItWas(beam(5, 0, -100, 1, false), beam(0, 0, -100, 1, false),
+                             beam(0, 0, -100, 1, false), 40.0f));
+  // Turning in place: no step.
+  EXPECT_FALSE(BackWhereItWas(beam(0, 0, -100, 1, true), beam(0, 0, -100, 1, false),
+                              beam(0, 0, -100, 1, false), 40.0f));
 }
 
 // Metroid Prime 3 draws its level with one matrix whose origin is 500 units away: draws that moved

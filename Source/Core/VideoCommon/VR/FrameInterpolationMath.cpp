@@ -1697,19 +1697,36 @@ std::optional<std::vector<float>> NearestVertexCorrespondence(std::span<const fl
   return result;
 }
 
-bool JumpedFromStill(const Affine& previous, const Affine& current, float units_per_meter)
+bool JumpedOffCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                     float units_per_meter)
 {
-  const std::array<float, 3> a = Translation(previous), b = Translation(current);
-  float step2 = 0.0f, distance2 = 0.0f;
+  const std::array<float, 3> a = Translation(previous), p = Translation(predicted),
+                             b = Translation(current);
+  float error2 = 0.0f, speed2 = 0.0f, distance2 = 0.0f;
   for (size_t r = 0; r < 3; ++r)
   {
-    step2 += (a[r] - b[r]) * (a[r] - b[r]);
+    error2 += (b[r] - p[r]) * (b[r] - p[r]);
+    speed2 += (p[r] - a[r]) * (p[r] - a[r]);
     distance2 += b[r] * b[r];
   }
-  const float limit =
-      std::max(0.5f * std::max(units_per_meter, 0.0f), 0.02f * std::sqrt(distance2));
+  const float limit = std::max({0.5f * std::max(units_per_meter, 0.0f),
+                                0.02f * std::sqrt(distance2), 4.0f * std::sqrt(speed2)});
   // NaN jumps.
-  return !(step2 < limit * limit);
+  return !(error2 < limit * limit);
+}
+
+bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine& current,
+                    float units_per_meter)
+{
+  const std::array<float, 3> a = Translation(previous), b = Translation(current);
+  float step2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+    step2 += (a[r] - b[r]) * (a[r] - b[r]);
+  // Float noise is no step. NaN is not back.
+  const float least = 0.01f * std::max(units_per_meter, 1.0f);
+  if (!(step2 >= least * least))
+    return false;
+  return AffineDistanceSquared(earlier, current) * 16.0 <= AffineDistanceSquared(previous, current);
 }
 
 bool IsSpriteMesh(const u8* positions, size_t count, size_t stride)
