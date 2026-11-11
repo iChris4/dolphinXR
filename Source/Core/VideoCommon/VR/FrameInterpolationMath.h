@@ -319,7 +319,8 @@ bool JumpedFromStill(const Affine& previous, const Affine& current, float units_
 // touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in
 // one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its
 // vertices are on average further from those vertices than the meshes they would follow are wide,
-// or when the search would compare more than max_tests pairs of vertices (a large particle mesh).
+// or than twice its own size (a wall inside a background drawn around the camera), or when the
+// search would compare more than max_tests pairs of vertices (a large particle mesh).
 std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
                                                        std::span<const BlendedMesh> meshes,
                                                        u64 max_tests);

@@ -1120,6 +1120,29 @@ TEST(FrameInterpolationFollowers, NotFarMeshesNorLargeSearches)
   EXPECT_FALSE(FollowNearestBlended({}, meshes, 1u << 20).has_value());
 }
 
+// Sonic Adventure 2's Crazy Gadget draws a starfield box around the camera, thousands of units
+// wide, moving with the camera. A wall 300 units ahead is within the box's size of its vertices,
+// but far from them for its own size: it does not take the camera's step.
+TEST(FrameInterpolationFollowers, NotABackgroundAroundTheCamera)
+{
+  std::vector<float> starfield;
+  for (int corner = 0; corner < 8; ++corner)
+  {
+    starfield.push_back((corner & 1) ? 4700.0f : -4700.0f);
+    starfield.push_back((corner & 2) ? 4700.0f : -4700.0f);
+    starfield.push_back((corner & 4) ? 4700.0f : -4700.0f);
+  }
+  const std::array<BlendedMesh, 1> meshes{Mesh(starfield, Moved(starfield, 0, 0, 5.0f))};
+  std::vector<float> wall;
+  for (int i = 0; i < 4; ++i)
+  {
+    wall.push_back((i & 1) ? 150.0f : -150.0f);
+    wall.push_back((i & 2) ? 150.0f : -150.0f);
+    wall.push_back(-300.0f);
+  }
+  EXPECT_FALSE(FollowNearestBlended(wall, meshes, 1u << 20).has_value());
+}
+
 // A particle whose slot went to a new particle: its previous position follows the others' step;
 // the rest of the blend is unchanged.
 TEST(FrameInterpolationJumps, AFewJumpedVerticesTakeTheOthersStep)

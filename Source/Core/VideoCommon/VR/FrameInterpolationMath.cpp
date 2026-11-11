@@ -1798,7 +1798,11 @@ FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> me
     for (size_t r = 0; r < 3; ++r)
       steps[r][v] = best_mesh->now[best_vertex + r] - best_mesh->before[best_vertex + r];
   }
-  if (!(distance_sum <= radius_sum))
+  // Touching: nearer on average than the meshes it would follow are wide, and than twice its own
+  // size. A mesh drawn around the camera (Sonic Adventure 2's starfield in Crazy Gadget, thousands
+  // of units wide and moving with the camera) is near everything by its own size: a wall inside it
+  // took the camera's step and went behind a layer drawn just in front of it.
+  if (!(distance_sum <= radius_sum) || !(distance_sum <= 2.0 * radius * static_cast<double>(count)))
     return std::nullopt;
   // One step for the whole mesh, the median of its vertices': the corners of a sprite near a
   // particle that jumped (its slot given to a new particle), or between two meshes, would tear it
