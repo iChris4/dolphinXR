@@ -839,6 +839,43 @@ std::optional<std::array<float, 3>> EntryPosition(const MatchEntry& e, bool prev
   return position;
 }
 
+// The cells at a ring around a cell (the shell of the cube of side 2 ring + 1), ring 0 to 4.
+const std::vector<std::array<s32, 3>>& RingShell(s32 ring)
+{
+  static const std::array<std::vector<std::array<s32, 3>>, 5> shells = [] {
+    std::array<std::vector<std::array<s32, 3>>, 5> out;
+    for (s32 r = 0; r < static_cast<s32>(out.size()); ++r)
+    {
+      for (s32 dx = -r; dx <= r; ++dx)
+      {
+        for (s32 dy = -r; dy <= r; ++dy)
+        {
+          for (s32 dz = -r; dz <= r; ++dz)
+          {
+            if (std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) == r)
+              out[r].push_back({dx, dy, dz});
+          }
+        }
+      }
+    }
+    return out;
+  }();
+  return shells[std::clamp<s32>(ring, 0, static_cast<s32>(shells.size()) - 1)];
+}
+
+// How far a draw now at `position` can have come from under the gate: its limit at the draw's
+// distance, or at the previous place's when that is further (TranslationGate::Allows).
+float GateReach(const TranslationGate& gate, const std::array<float, 3>& position)
+{
+  const float distance =
+      std::sqrt(position[0] * position[0] + position[1] * position[1] + position[2] * position[2]);
+  // Moving further away, a draw's own step widens its limit: no bound past a relative half.
+  if (!(gate.relative < 0.5f))
+    return std::numeric_limits<float>::infinity();
+  const float relative = std::max(gate.relative, 0.0f);
+  return std::max(gate.base, relative * distance) / (1.0f - relative);
+}
+
 // The candidate pairs of a group too large to compare pair by pair (Wind Waker draws ~300 grass
 // clumps alike): each current draw against the previous draws in the grid cells around it, ring
 // by ring until it has a few, the cells about one draw each.
@@ -945,26 +982,27 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
       }
       continue;
     }
-    for (s32 ring = 0; ring <= MAX_RING; ++ring)
+    // No ring further than the gate lets a draw move: in the close phase (a sixth of the gate) that
+    // is usually the cells next to its own. Searching four rings for every draw of a group whose
+    // previous draws were mostly paired already took 5 ms a frame (Sonic Adventure 2's Crazy
+    // Gadget, 1100 draws).
+    const float reach = GateReach(gate, *position);
+    // A draw within it is at most this many cells away on each axis (across a border too).
+    const s32 rings = static_cast<s32>(
+        std::min<float>(static_cast<float>(MAX_RING), std::floor(reach / cell) + 1.0f));
+    for (s32 ring = 0; ring <= rings; ++ring)
     {
-      for (s32 dx = -ring; dx <= ring; ++dx)
+      for (const std::array<s32, 3>& offset : RingShell(ring))
       {
-        for (s32 dy = -ring; dy <= ring; ++dy)
+        const auto it = cells.find(
+            key_of({center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]}));
+        if (it == cells.end())
+          continue;
+        for (const u32 p : it->second)
         {
-          for (s32 dz = -ring; dz <= ring; ++dz)
-          {
-            if (std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) != ring)
-              continue;
-            const auto it = cells.find(key_of({center[0] + dx, center[1] + dy, center[2] + dz}));
-            if (it == cells.end())
-              continue;
-            for (const u32 p : it->second)
-            {
-              const double d = EntryDistance(previous[p], current[c], gate);
-              if (std::isfinite(d))
-                candidates.push_back({d, p, c});
-            }
-          }
+          const double d = EntryDistance(previous[p], current[c], gate);
+          if (std::isfinite(d))
+            candidates.push_back({d, p, c});
         }
       }
       // The ring around its own cell too: the closest may lie just across a border.
