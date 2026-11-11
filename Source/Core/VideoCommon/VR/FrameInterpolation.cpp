@@ -2556,8 +2556,11 @@ bool PrepareParticleBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& 
 // ran ahead of Shadow at speed. placed: the draws a pair blended or found still in the world.
 void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
 {
-  // A follower's vertices against the blended vertices near it, at most (about 2 ms).
+  // A follower's vertices against the blended vertices near it, at most (about 2 ms), and all the
+  // followers' in a frame: Sonic Adventure 2's Chaos fights have a hundred followers, whose search
+  // took 7 ms a frame, on the game's own thread in single core.
   constexpr u64 MAX_FOLLOW_TESTS = 1u << 21;
+  u64 tests_left = 1u << 21;
   std::vector<u32> leaders;
   for (u32 i = 0; i < frame.draws.size(); ++i)
   {
@@ -2593,8 +2596,10 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
     {
       continue;
     }
-    std::optional<std::vector<float>> before =
-        FollowNearestBlended(PositionsOf(d), meshes, MAX_FOLLOW_TESTS);
+    u64 tests = 0;
+    std::optional<std::vector<float>> before = FollowNearestBlended(
+        PositionsOf(d), meshes, std::min(MAX_FOLLOW_TESTS, tests_left), &tests);
+    tests_left -= std::min(tests, tests_left);
     if (before)
       followers.emplace_back(i, std::move(*before));
   }

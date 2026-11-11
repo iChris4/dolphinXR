@@ -1230,14 +1230,22 @@ constexpr u32 VIEW_MIN_SUPPORT = 1;
 // The same for a motion that stayed-put draws share (no view read): a candidate comes from one of
 // them, which it moves by itself, so another one must agree.
 constexpr u32 SHARED_MIN_SUPPORT = 2;
+// A mesh's vertices a motion is checked against, spread over it: a still camera's views (a fight
+// in Sonic Adventure 2's Crazy Gadget, 900 draws) give dozens of nearly equal motions, each of
+// which moves every static mesh, and checking all their vertices took 10 ms a frame.
+constexpr u32 MAX_CHECKED_VERTICES = 16;
+// The meshes now checked for each motion between views, spread over them.
+constexpr size_t MAX_CHECKED_MESHES = 48;
 }  // namespace
 
 bool MeshMovedBy(const Affine& motion, const ViewMesh& before, const ViewMesh& now)
 {
   if (before.count != now.count || now.count < 3 || !before.positions || !now.positions)
     return false;
-  // In order: the first vertex already sends most look-alikes away.
-  for (u32 v = 0; v < now.count; ++v)
+  // In order: the first vertex already sends most look-alikes away. At most MAX_CHECKED_VERTICES,
+  // spread over the mesh.
+  const u32 step = std::max<u32>(1, now.count / MAX_CHECKED_VERTICES);
+  for (u32 v = 0; v < now.count; v += step)
   {
     std::array<float, 3> b, n;
     std::memcpy(b.data(), before.positions + static_cast<size_t>(v) * before.stride, sizeof(b));
@@ -1272,6 +1280,9 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
     return std::pair(meshes_before[i].key, meshes_before[i].viewport);
   };
   std::ranges::sort(order, {}, rank);
+  // The meshes now checked: at most MAX_CHECKED_MESHES, spread over them.
+  const size_t mesh_step = std::max<size_t>(1, meshes_now.size() / MAX_CHECKED_MESHES);
+  const size_t meshes_checked = (meshes_now.size() + mesh_step - 1) / mesh_step;
   // The draws (and their viewports) that moved by the motion: pairs, and meshes now that a
   // look-alike before moved onto.
   const auto moved_by = [&](const Affine& motion, std::vector<u32>* draws,
@@ -1286,8 +1297,9 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
       if (SameView(pair.now, MultiplyAffine(motion, pair.before)))
         add(pair.draw, pair.viewport);
     }
-    for (const ViewMesh& mesh : meshes_now)
+    for (size_t m = 0; m < meshes_now.size(); m += mesh_step)
     {
+      const ViewMesh& mesh = meshes_now[m];
       const auto [first, last] =
           std::ranges::equal_range(order, std::pair(mesh.key, mesh.viewport), {}, rank);
       for (auto it = first; it != last; ++it)
@@ -1328,7 +1340,7 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
     std::vector<u32> draws;
     moved_by(STILL, &draws, &viewports);
     const u32 support = static_cast<u32>(draws.size());
-    if (support >= MIN_SUPPORT && support * 2 > pairs.size() + meshes_now.size() &&
+    if (support >= MIN_SUPPORT && support * 2 > pairs.size() + meshes_checked &&
         (!best || support > best->support))
     {
       best = ViewsMotion{STILL, views.back(), std::move(viewports), std::move(draws), support};
@@ -1742,27 +1754,30 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
   return true;
 }
 
-std::optional<std::vector<float>>
-FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> meshes, u64 max_tests)
+std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
+                                                       std::span<const BlendedMesh> meshes,
+                                                       u64 max_tests, u64* tests_done)
 {
+  if (tests_done)
+    *tests_done = 0;
   const size_t count = now.size() / 3;
   if (count == 0)
     return std::nullopt;
   std::array<float, 3> low, high;
   float radius;
   MeshBox(now, &low, &high, &radius);
-  // The meshes whose box, grown by its radius, meets this one's.
+  // The meshes whose box, grown by its radius or twice this one's when that is less (what it can
+  // touch, below), meets this one's.
   std::vector<const BlendedMesh*> candidates;
   u64 tests = 0;
   for (const BlendedMesh& mesh : meshes)
   {
     if (mesh.now.size() < 3 || mesh.before.size() != mesh.now.size())
       continue;
+    const float reach = std::min(mesh.radius, 2.0f * radius);
     bool overlaps = true;
     for (size_t r = 0; r < 3 && overlaps; ++r)
-    {
-      overlaps = low[r] <= mesh.high[r] + mesh.radius && high[r] >= mesh.low[r] - mesh.radius;
-    }
+      overlaps = low[r] <= mesh.high[r] + reach && high[r] >= mesh.low[r] - reach;
     if (!overlaps)
       continue;
     candidates.push_back(&mesh);
@@ -1770,6 +1785,8 @@ FollowNearestBlended(std::span<const float> now, std::span<const BlendedMesh> me
   }
   if (candidates.empty() || tests > max_tests)
     return std::nullopt;
+  if (tests_done)
+    *tests_done = tests;
 
   // The step of each vertex's nearest blended vertex, per axis.
   std::array<std::vector<float>, 3> steps;

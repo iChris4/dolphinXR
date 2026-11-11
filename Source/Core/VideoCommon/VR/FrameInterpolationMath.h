@@ -239,7 +239,8 @@ struct ViewMesh
 };
 
 // Whether the mesh `now` is `before` moved by the motion, each vertex within a view's tolerance at
-// its place (SameView's: 1e-4 of its distance from the camera, and 0.01).
+// its place (SameView's: 1e-4 of its distance from the camera, and 0.01). At most 16 vertices are
+// checked, spread over the mesh.
 bool MeshMovedBy(const Affine& motion, const ViewMesh& before, const ViewMesh& now);
 
 // The motion between two consecutive views a patch read (oldest first) that the most pairs moved
@@ -323,10 +324,11 @@ bool JumpedFromStill(const Affine& previous, const Affine& current, float units_
 // one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its
 // vertices are on average further from those vertices than the meshes they would follow are wide,
 // or than twice its own size (a wall inside a background drawn around the camera), or when the
-// search would compare more than max_tests pairs of vertices (a large particle mesh).
+// search would compare more than max_tests pairs of vertices (a large particle mesh). tests_done:
+// the pairs it compared.
 std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
                                                        std::span<const BlendedMesh> meshes,
-                                                       u64 max_tests);
+                                                       u64 max_tests, u64* tests_done = nullptr);
 
 class PlaybackClock
 {
