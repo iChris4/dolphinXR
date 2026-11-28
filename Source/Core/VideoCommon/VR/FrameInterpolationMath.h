@@ -32,12 +32,15 @@ struct TranslationGate
 };
 
 // Two transforms of a draw prepared once, evaluated at any weight (0 = previous, 1 = current).
-// The 3x3 part is split into a rotation and an upper-triangular stretch (M = R * U): the rotation
-// is slerped (a wheel spinning past 90 degrees per frame keeps its speed), the stretch and the
-// translation are lerped (shear and non-uniform scale blend too).
+// The 3x3 part is split into a rotation and an upper-triangular stretch (M = R * U, or with the
+// stretch last, M = U^T * R^T: the steadier of the two): the rotation is slerped (a wheel spinning
+// past 90 degrees per frame keeps its speed), the stretch and the translation are lerped (shear
+// and non-uniform scale blend too).
 struct AffinePair
 {
   bool identical = false;
+  // The split of M^T (the stretch last).
+  bool left = false;
   std::array<float, 4> q0{}, q1{};  // quaternions (x, y, z, w), q1 on q0's side
   std::array<float, 6> u0{}, u1{};  // u00 u01 u02 u11 u12 u22
   std::array<float, 3> t0{}, t1{};

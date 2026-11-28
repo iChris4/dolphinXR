@@ -144,12 +144,44 @@ bool PrepareAffinePair(const Affine& previous, const Affine& current, const Tran
   if (with_translation && !gate.Allows(Translation(previous), Translation(current)))
     return false;
 
-  Decomposed a, b;
-  if (!Decompose(previous, &a) || !Decompose(current, &b))
+  // Two splits: M = R * U (the stretch first, in the draw's own axes) and M^T = R * U, i.e.
+  // M = U^T * R^T (the stretch last, in its parent's axes). Both reproduce the two frames; between
+  // them, the one whose stretch changes less keeps the draw's shape. A game that squashes a
+  // spinning ball between the character's rotation and the ball's spin (SADX's spin dash) needs
+  // the second: with the first, its stretch turned with the spin and the ball lost its shape
+  // half-way (from the PC mods' PrepareTurn).
+  const auto split = [](const Affine& p, const Affine& c, Decomposed* a, Decomposed* b) {
+    // A mirror that appears or disappears cannot be blended.
+    return Decompose(p, a) && Decompose(c, b) && (a->u[5] < 0.0f) == (b->u[5] < 0.0f);
+  };
+  const auto transposed = [](const Affine& m) {
+    return Affine{m[0], m[4], m[8], m[3], m[1], m[5], m[9], m[7], m[2], m[6], m[10], m[11]};
+  };
+  const auto change = [](const Decomposed& a, const Decomposed& b) {
+    float sum = 0.0f;
+    for (size_t i = 0; i < 6; ++i)
+      sum += (b.u[i] - a.u[i]) * (b.u[i] - a.u[i]);
+    return sum;
+  };
+  Decomposed a{}, b{}, la{}, lb{};
+  const bool right = split(previous, current, &a, &b);
+  const bool left = split(transposed(previous), transposed(current), &la, &lb);
+  if (!right && !left)
     return false;
-  // A mirror that appears or disappears cannot be blended.
-  if ((a.u[5] < 0.0f) != (b.u[5] < 0.0f))
-    return false;
+  if (left)
+  {
+    float size = 0.0f;
+    for (const float v : a.u)
+      size += v * v;
+    const float right_change = right ? change(a, b) : 0.0f;
+    // Left only when clearly steadier: for a rigid or evenly scaled draw both are the same.
+    if (!right || (change(la, lb) < 0.5f * right_change && right_change > 1.0e-8f * size))
+    {
+      a = la;
+      b = lb;
+      out->left = true;
+    }
+  }
 
   float dot = a.q[0] * b.q[0] + a.q[1] * b.q[1] + a.q[2] * b.q[2] + a.q[3] * b.q[3];
   if (dot < 0.0f)
@@ -204,12 +236,18 @@ Affine EvaluateAffinePair(const AffinePair& pair, const Affine& current, float w
   const auto r = RotationFromQuaternion(q);
   const float u00 = u[0], u01 = u[1], u02 = u[2], u11 = u[3], u12 = u[4], u22 = u[5];
 
+  std::array<std::array<float, 3>, 3> m3;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    m3[i][0] = r[i][0] * u00;
+    m3[i][1] = r[i][0] * u01 + r[i][1] * u11;
+    m3[i][2] = r[i][0] * u02 + r[i][1] * u12 + r[i][2] * u22;
+  }
   Affine m;
   for (size_t i = 0; i < 3; ++i)
   {
-    m[i * 4 + 0] = r[i][0] * u00;
-    m[i * 4 + 1] = r[i][0] * u01 + r[i][1] * u11;
-    m[i * 4 + 2] = r[i][0] * u02 + r[i][1] * u12 + r[i][2] * u22;
+    for (size_t j = 0; j < 3; ++j)
+      m[i * 4 + j] = pair.left ? m3[j][i] : m3[i][j];
     m[i * 4 + 3] = pair.t0[i] + (pair.t1[i] - pair.t0[i]) * w;
   }
   return m;

@@ -316,8 +316,10 @@ struct Frame
   u32 vertex_blended = 0;
   // Meshes without a blend of their own that moved as the blended meshes they touch.
   u32 followers = 0;
-  // Vertex blends turned as a whole (PreviousVertices::turn).
+  // Vertex blends turned as a whole (PreviousVertices::turn), and one-matrix pairs split with the
+  // stretch last (AffinePair::left).
   u32 vertex_turns = 0;
+  u32 left_splits = 0;
   // Meshes whose vertices were matched by place (particle systems).
   u32 particle_blends = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
@@ -381,6 +383,7 @@ struct Frame
     vertex_blended = 0;
     followers = 0;
     vertex_turns = 0;
+    left_splits = 0;
     particle_blends = 0;
     sprite_meshes = 0;
     jumps = 0;
@@ -647,6 +650,7 @@ struct Stats
   u64 vertex_blended = 0;
   u64 followers = 0;
   u64 vertex_turns = 0;
+  u64 left_splits = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -951,7 +955,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
-        "followers={:.1f} "
+        "stretch last={} followers={:.1f} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -970,7 +974,7 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.vertex_turns / frames, st.followers / frames,
+        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.followers / frames,
         st.sprite_meshes / frames, st.particle_blends / frames, st.jumps, st.every_other_frame,
         st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
         st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
@@ -3072,6 +3076,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       }
       draw.normal_blend = PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
       draw.blend = Blend::Rigid;
+      frame.left_splits += draw.position_pair.left ? 1 : 0;
       draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
       draw.has_prediction = true;
       ++blended;
@@ -3842,6 +3847,7 @@ void CompleteMatch()
   st.vertex_blended += frame.vertex_blended;
   st.followers += frame.followers;
   st.vertex_turns += frame.vertex_turns;
+  st.left_splits += frame.left_splits;
   st.particle_blends += frame.particle_blends;
   st.sprite_meshes += frame.sprite_meshes;
   st.jumps += frame.jumps;

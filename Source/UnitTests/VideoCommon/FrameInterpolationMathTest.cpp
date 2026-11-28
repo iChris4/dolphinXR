@@ -98,6 +98,27 @@ TEST(FrameInterpolationMath, FastSpinsKeepTheirAngularSpeed)
   }
 }
 
+// SADX squashes the spin-dash ball between the character's rotation and the ball's spin: M =
+// squash * spin. Split as rotation * stretch, its stretch turned with the spin and the ball lost
+// its shape half-way; split with the stretch last, the squash stays and the spin is slerped.
+TEST(FrameInterpolationMath, ASquashedSpinKeepsItsShape)
+{
+  const auto squashed_spin = [](float deg) {
+    const float c = std::cos(deg * DEG), s = std::sin(deg * DEG);
+    // diag(1, 0.6, 1) * Rz(deg).
+    return Affine{c, -s, 0, 0, 0.6f * s, 0.6f * c, 0, 0, 0, 0, 1, -50};
+  };
+  AffinePair pair;
+  ASSERT_TRUE(PrepareAffinePair(squashed_spin(0), squashed_spin(150), {}, true, &pair));
+  EXPECT_TRUE(pair.left);
+  ExpectNear(EvaluateAffinePair(pair, squashed_spin(150), 0.5f), squashed_spin(75), 1e-3f);
+  ExpectNear(EvaluateAffinePair(pair, squashed_spin(150), 0.25f), squashed_spin(37.5f), 1e-3f);
+  ExpectNear(EvaluateAffinePair(pair, squashed_spin(150), 0.0f), squashed_spin(0), 1e-4f);
+  // A rigid turn keeps the usual split.
+  ASSERT_TRUE(PrepareAffinePair(MakeRotY(0, {0, 0, 0}), MakeRotY(60, {0, 0, 0}), {}, true, &pair));
+  EXPECT_FALSE(pair.left);
+}
+
 TEST(FrameInterpolationMath, ShearBlends)
 {
   // Lakitu sways by tilting his whole body: a sheared matrix.
