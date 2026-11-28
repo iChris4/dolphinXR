@@ -500,6 +500,30 @@ TEST(FrameInterpolationMatch, SmallGroupsAreAssignedAsAWhole)
             (std::vector<s32>{1}));
 }
 
+// A piece whose texture changed has only its shape in common with its partner. Unnamed, the shape
+// pairs close partners only (a mesh has look-alikes everywhere without its textures); named by its
+// object (InterpolationScopes), whose key the shape holds, within the whole gate.
+TEST(FrameInterpolationMatch, NamedDrawsPairByShapeWithinTheGate)
+{
+  const TranslationGate gate{30.0f, 0.25f};
+  const auto entry = [](float x, u64 combined, bool named) {
+    MatchEntry e;
+    e.combined = combined;
+    e.shape = 11;
+    e.named = named;
+    e.transform = Make(0, 1, {x, 0, -70});
+    return e;
+  };
+  // 10 units: beyond a sixth of the gate (5), within it.
+  EXPECT_EQ(MatchFrames(std::vector{entry(0, 1, false)}, std::vector{entry(10, 2, false)}, gate),
+            (std::vector<s32>{-1}));
+  EXPECT_EQ(MatchFrames(std::vector{entry(0, 1, true)}, std::vector{entry(10, 2, true)}, gate),
+            (std::vector<s32>{0}));
+  // Beyond the gate, named or not.
+  EXPECT_EQ(MatchFrames(std::vector{entry(0, 1, true)}, std::vector{entry(60, 2, true)}, gate),
+            (std::vector<s32>{-1}));
+}
+
 TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
 {
   const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});

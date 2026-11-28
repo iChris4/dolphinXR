@@ -1365,12 +1365,13 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     const TranslationGate& phase_gate = close_phase ? tight : gate;
     for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape})
     {
-      // By shape only as close partners: without its textures a mesh has look-alikes everywhere.
-      if (pass == Pass::Shape && !close_phase)
-        continue;
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)
       {
+        // By shape only as close partners: without its textures a mesh has look-alikes
+        // everywhere. Not a named draw: paired within its own object.
+        if (pass == Pass::Shape && !close_phase && !current[i].named)
+          continue;
         const u64 key = key_of(current[i], pass);
         if (match[i] < 0 && key != 0 && (close_phase || !had_close[i]))
           groups[key].current.push_back(i);

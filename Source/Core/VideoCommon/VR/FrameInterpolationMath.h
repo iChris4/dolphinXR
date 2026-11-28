@@ -216,6 +216,9 @@ struct MatchEntry
   Affine transform{};
   Affine predicted{};
   bool has_prediction = false;
+  // Drawn by a game object that drew in both frames (InterpolationScopes): the identities above
+  // hold its object, and it is paired by shape (whatever its textures) within the whole gate.
+  bool named = false;
 };
 
 struct MatchStats

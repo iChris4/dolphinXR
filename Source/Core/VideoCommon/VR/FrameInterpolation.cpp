@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -170,6 +171,34 @@ struct RetainedDraw
   // The game object that drew it, when a VR patch tells (InterpolationScopes).
   InterpolationScopes::Scope scope;
 };
+
+// Two keys in one (never 0: 0 means unknown).
+u64 MixKeys(u64 a, u64 b)
+{
+  u64 x = a ^ (b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2));
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+  x ^= x >> 31;
+  return x != 0 ? x : 1;
+}
+
+// The game object a draw is in and its part (InterpolationScopes), as a key: 0 when a VR patch
+// did not tell.
+u64 ScopeKey(const RetainedDraw& d)
+{
+  if (d.scope.kind == InterpolationScopes::Kind::None || d.scope.id == 0)
+    return 0;
+  return MixKeys(MixKeys(0x5C09E5ull, d.scope.id),
+                 (static_cast<u64>(d.scope.kind) << 16) | d.scope.part);
+}
+
+// What the every-other-frame check compares a one-matrix draw with: the earlier draws of the same
+// material, of its own object when a VR patch tells which.
+u64 EarlierKey(const RetainedDraw& d)
+{
+  const u64 scope = ScopeKey(d);
+  return scope != 0 && d.stable_id != 0 ? MixKeys(scope, d.stable_id) : d.stable_id;
+}
 
 // A vertex-blended draw's partner in the previous frame: its positions and normals in the current
 // frame's view space (3 floats a vertex).
@@ -345,6 +374,9 @@ struct Frame
   std::vector<InterpolationScopes::Point> points;
   u32 scoped_draws = 0;
   u32 scopes_unbalanced = 0;
+  // Draws of objects that drew in both frames (paired within their object), and those paired.
+  u32 named = 0;
+  u32 named_paired = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -408,6 +440,8 @@ struct Frame
     points.clear();
     scoped_draws = 0;
     scopes_unbalanced = 0;
+    named = 0;
+    named_paired = 0;
     pieces = 0;
     mapped = 0;
   }
@@ -676,6 +710,8 @@ struct Stats
   u64 scoped_draws = 0;
   u64 scope_points = 0;
   u64 scopes_unbalanced = 0;
+  u64 named = 0;
+  u64 named_paired = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -981,7 +1017,7 @@ void LogStats()
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
         "stretch last={} shape changed={} followers={:.1f} layers={:.1f} settled={:.1f} "
-        "scoped={:.1f} points={:.1f} unbalanced scopes={} "
+        "scoped={:.1f} points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -1002,11 +1038,12 @@ void LogStats()
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
         st.followers / frames, st.layers / frames, st.settled_layers / frames,
-        st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced,
-        st.sprite_meshes / frames, st.particle_blends / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
-        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
-        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
+        st.named_paired / frames, st.sprite_meshes / frames, st.particle_blends / frames, st.jumps,
+        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2727,12 +2764,14 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
       if (!(radius <= max_radius))
         continue;
       Layer layer;
-      layer.shape = d.shape_id;
+      // One effect's layers: of one object when a VR patch tells which.
+      const u64 scope = ScopeKey(d);
+      layer.shape = scope != 0 ? MixKeys(scope, d.shape_id) : d.shape_id;
       layer.size = 2.0f * radius;
       for (size_t c = 0; c < 3; ++c)
         layer.centre[c] = 0.5f * (low[c] + high[c]);
       candidates.emplace(i, layer);
-      by_shape[d.shape_id].push_back(i);
+      by_shape[layer.shape].push_back(i);
     }
     for (const auto& [shape, members] : by_shape)
     {
@@ -3030,7 +3069,7 @@ bool ShownEveryOtherFrame(const Frame& previous, const RetainedDraw& draw,
   if (!BackWhereItWas(partner_transform, draw.transform, draw.transform, upm))
     return false;
   const auto [first, last] =
-      std::ranges::equal_range(previous.earlier, draw.stable_id, {}, &EarlierDraw::key);
+      std::ranges::equal_range(previous.earlier, EarlierKey(draw), {}, &EarlierDraw::key);
   for (auto it = first; it != last && tests_left > 0; ++it, --tests_left)
   {
     const Affine earlier = motion ? MultiplyAffine(*motion, it->transform) : it->transform;
@@ -3066,7 +3105,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   {
     const RetainedDraw& d = previous.draws[i];
     if (d.interpolable && d.rows_mask == 0 && !IsViewSpaceMesh(d) && d.stable_id != 0)
-      frame.earlier.push_back({d.stable_id, previous_transforms[i]});
+      frame.earlier.push_back({EarlierKey(d), previous_transforms[i]});
   }
   std::ranges::sort(frame.earlier, {}, &EarlierDraw::key);
   // What the pairing compares (a view-space mesh: the centre of its vertices).
@@ -3080,8 +3119,25 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
                                  d.match_transform;
   }
 
-  const auto make_entries = [](const Frame& f, const std::vector<Affine>* transforms,
-                               const std::vector<Affine>* predictions) {
+  // The game objects (InterpolationScopes) that drew in both frames: their draws are named, paired
+  // only among their own object's draws (SA2B VR's draw scopes). Not an object new in one of them
+  // (a task the game creates for one frame): its draws are paired by their looks, as without.
+  std::unordered_set<u64> named_scopes;
+  {
+    std::unordered_set<u64> previous_scopes;
+    for (const RetainedDraw& d : previous.draws)
+    {
+      if (const u64 key = ScopeKey(d); key != 0 && d.interpolable)
+        previous_scopes.insert(key);
+    }
+    for (const RetainedDraw& d : frame.draws)
+    {
+      if (const u64 key = ScopeKey(d); key != 0 && d.interpolable && previous_scopes.contains(key))
+        named_scopes.insert(key);
+    }
+  }
+  const auto make_entries = [&named_scopes](const Frame& f, const std::vector<Affine>* transforms,
+                                            const std::vector<Affine>* predictions) {
     std::vector<MatchEntry> entries(f.draws.size());
     for (size_t i = 0; i < f.draws.size(); ++i)
     {
@@ -3096,6 +3152,19 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // Meshes the game transforms itself only: their textures may be animated, and their vertex
       // count and topology say more than a matrix draw's.
       e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
+      if (const u64 scope = ScopeKey(d); scope != 0 && named_scopes.contains(scope))
+      {
+        // Within its object every identity holds, and its shape whatever its textures (a piece
+        // of Crazy Gadget's Artificial Chaos cycles its water through 13), matrix draws too: the
+        // object rules out the look-alikes everywhere else.
+        e.named = true;
+        const auto in_scope = [scope](u64 key) { return key != 0 ? MixKeys(scope, key) : 0; };
+        e.combined = in_scope(e.combined);
+        e.geometry = in_scope(e.geometry);
+        e.stable = in_scope(e.stable);
+        e.family = in_scope(e.family);
+        e.shape = in_scope(d.shape_id);
+      }
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
@@ -3110,6 +3179,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   const std::vector<MatchEntry> current_entries = make_entries(frame, nullptr, nullptr);
   MatchStats match_stats;
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
+  for (size_t i = 0; i < current_entries.size(); ++i)
+  {
+    frame.named += current_entries[i].named ? 1 : 0;
+    frame.named_paired += current_entries[i].named && match[i] >= 0 ? 1 : 0;
+  }
 
   // The meshes made of sprites facing the camera: particles (RetainedDraw::sprites).
   for (RetainedDraw& d : frame.draws)
@@ -4061,6 +4135,8 @@ void CompleteMatch()
   st.scoped_draws += frame.scoped_draws;
   st.scope_points += frame.points.size();
   st.scopes_unbalanced += frame.scopes_unbalanced;
+  st.named += frame.named;
+  st.named_paired += frame.named_paired;
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.particle_blends += frame.particle_blends;
