@@ -477,6 +477,29 @@ TEST(FrameInterpolationMatch, LookAlikesKeepTheirOrderWhenItIsCloser)
   EXPECT_EQ(by_distance[1], 0);
 }
 
+// Pieces of one object that move further than they are apart, drawn in another order this frame:
+// nearest first crossed them, and so did the submission order. As a whole (the least total step
+// plus spread of the steps), each keeps its own piece.
+TEST(FrameInterpolationMatch, SmallGroupsAreAssignedAsAWhole)
+{
+  const auto entry = [](float x) {
+    MatchEntry e;
+    e.stable = 9;
+    e.transform = Make(0, 1, {x, 0, -70});
+    return e;
+  };
+  // Two pieces 2 units apart, moved 3 units.
+  EXPECT_EQ(MatchFrames(std::vector{entry(0), entry(2)}, std::vector{entry(5), entry(3)}, {}),
+            (std::vector<s32>{1, 0}));
+  // Three pieces 1.5 units apart, moved 4 units.
+  EXPECT_EQ(MatchFrames(std::vector{entry(0), entry(1.5f), entry(3)},
+                        std::vector{entry(5.5f), entry(4), entry(7)}, {}),
+            (std::vector<s32>{1, 0, 2}));
+  // Not as many in both frames: nearest first, as before (one piece left over).
+  EXPECT_EQ(MatchFrames(std::vector{entry(0), entry(2)}, std::vector{entry(2.5f)}, {}),
+            (std::vector<s32>{1}));
+}
+
 TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
 {
   const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});

@@ -1241,6 +1241,76 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
 }
 }  // namespace
 
+namespace
+{
+// Two to four look-alikes, as many in both frames (SA2B VR's Group): the permutation of the
+// previous draws (group_previous[order[k]] pairs with group_current[k]) whose pairs are the
+// closest in total plus the least spread of their steps about their mean, every pair within the
+// gate. Pieces of one object take the same step: nearest first crossed them when the object moved
+// further than they are apart. The first permutation tried is the submission order, which keeps
+// ties. A pair's distance is the transforms' (EntryDistance: pieces of one model often share their
+// matrix's origin and differ by rotation; by their positions alone they all tied, and Crazy
+// Gadget's wall panels opened seams); a step runs from the previous draw's predicted place.
+constexpr size_t MAX_ASSIGNED = 4;
+std::optional<std::array<u32, MAX_ASSIGNED>> BestAssignment(std::span<const MatchEntry> previous,
+                                                            std::span<const MatchEntry> current,
+                                                            std::span<const u32> group_previous,
+                                                            std::span<const u32> group_current,
+                                                            const TranslationGate& gate)
+{
+  const size_t n = group_current.size();
+  if (n < 2 || n > MAX_ASSIGNED || group_previous.size() != n)
+    return std::nullopt;
+  std::array<std::array<float, 3>, MAX_ASSIGNED> from, to;
+  for (size_t k = 0; k < n; ++k)
+  {
+    const std::optional<std::array<float, 3>> p = EntryPosition(previous[group_previous[k]], true);
+    const std::optional<std::array<float, 3>> c = EntryPosition(current[group_current[k]], false);
+    if (!p || !c)
+      return std::nullopt;
+    from[k] = *p;
+    to[k] = *c;
+  }
+  std::array<u32, MAX_ASSIGNED> order = {0, 1, 2, 3};
+  std::optional<std::array<u32, MAX_ASSIGNED>> best;
+  double best_cost = std::numeric_limits<double>::infinity();
+  do
+  {
+    std::array<std::array<double, 3>, MAX_ASSIGNED> steps;
+    std::array<double, 3> mean{};
+    double cost = 0.0;
+    bool within = true;
+    for (size_t k = 0; k < n && within; ++k)
+    {
+      const double distance =
+          EntryDistance(previous[group_previous[order[k]]], current[group_current[k]], gate);
+      within = std::isfinite(distance);
+      for (size_t c = 0; c < 3; ++c)
+      {
+        steps[k][c] = static_cast<double>(to[k][c]) - from[order[k]][c];
+        mean[c] += steps[k][c] / static_cast<double>(n);
+      }
+      cost += std::sqrt(distance);
+    }
+    if (!within)
+      continue;
+    for (size_t k = 0; k < n; ++k)
+    {
+      double spread2 = 0.0;
+      for (size_t c = 0; c < 3; ++c)
+        spread2 += (steps[k][c] - mean[c]) * (steps[k][c] - mean[c]);
+      cost += std::sqrt(spread2);
+    }
+    if (cost < best_cost)
+    {
+      best_cost = cost;
+      best = order;
+    }
+  } while (std::next_permutation(order.begin(), order.begin() + n));
+  return best;
+}
+}  // namespace
+
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                              std::span<const MatchEntry> current, const TranslationGate& gate,
                              MatchStats* stats)
@@ -1333,6 +1403,20 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
               (!current[c].indexed || previous[p].rows_mask == current[c].rows_mask) &&
               std::isfinite(EntryDistance(previous[p], current[c], phase_gate)))
           {
+            match[c] = static_cast<s32>(p);
+            previous_taken[p] = true;
+            had_close[c] = true;
+          }
+          continue;
+        }
+
+        // Two to four look-alikes, as many in both frames: as a whole (BestAssignment).
+        if (const std::optional<std::array<u32, MAX_ASSIGNED>> order =
+                BestAssignment(previous, current, group.previous, group.current, phase_gate))
+        {
+          for (size_t k = 0; k < group.current.size(); ++k)
+          {
+            const u32 p = group.previous[(*order)[k]], c = group.current[k];
             match[c] = static_cast<s32>(p);
             previous_taken[p] = true;
             had_close[c] = true;
