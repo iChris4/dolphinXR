@@ -174,6 +174,8 @@ struct PreviousVertices
 {
   std::vector<float> positions;
   std::vector<float> normals;
+  // The mesh turned as a whole (FitVertexTurn): blended about its centre, not in straight lines.
+  std::optional<VertexTurn> turn;
 };
 
 struct RetainedClear
@@ -314,6 +316,8 @@ struct Frame
   u32 vertex_blended = 0;
   // Meshes without a blend of their own that moved as the blended meshes they touch.
   u32 followers = 0;
+  // Vertex blends turned as a whole (PreviousVertices::turn).
+  u32 vertex_turns = 0;
   // Meshes whose vertices were matched by place (particle systems).
   u32 particle_blends = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
@@ -376,6 +380,7 @@ struct Frame
     copied_vertices = 0;
     vertex_blended = 0;
     followers = 0;
+    vertex_turns = 0;
     particle_blends = 0;
     sprite_meshes = 0;
     jumps = 0;
@@ -641,6 +646,7 @@ struct Stats
   double camera_split_runner_up_distance = 0.0;
   u64 vertex_blended = 0;
   u64 followers = 0;
+  u64 vertex_turns = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -944,7 +950,8 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} followers={:.1f} "
+        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
+        "followers={:.1f} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -963,11 +970,11 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.followers / frames, st.sprite_meshes / frames,
-        st.particle_blends / frames, st.jumps, st.every_other_frame, st.pieces / frames,
-        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
-        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
-        st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.vertex_blended / frames, st.vertex_turns / frames, st.followers / frames,
+        st.sprite_meshes / frames, st.particle_blends / frames, st.jumps, st.every_other_frame,
+        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
+        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
+        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -1338,21 +1345,40 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     vertices = draw.cpu_vertices;
     const u32 stride = draw.vertex_stride;
     const float w = std::max(weight, 0.0f);
+    const std::optional<VertexTurnAt> turn_at =
+        previous.turn ? std::optional(EvaluateVertexTurn(*previous.turn, w)) : std::nullopt;
+    const bool normals = draw.normal_offset >= 0 && !previous.normals.empty();
     for (u32 v = 0; v < draw.vertex_count; ++v)
     {
       u8* vertex = vertices.data() + v * stride;
-      float p[3];
-      std::memcpy(p, vertex + draw.position_offset, sizeof(p));
-      for (int r = 0; r < 3; ++r)
-        p[r] = previous.positions[v * 3 + r] + (p[r] - previous.positions[v * 3 + r]) * w;
-      std::memcpy(vertex + draw.position_offset, p, sizeof(p));
-      if (draw.normal_offset >= 0 && !previous.normals.empty())
+      std::array<float, 3> p, before;
+      std::memcpy(p.data(), vertex + draw.position_offset, sizeof(p));
+      std::memcpy(before.data(), &previous.positions[v * 3], sizeof(before));
+      if (turn_at)
       {
-        float n[3];
-        std::memcpy(n, vertex + draw.normal_offset, sizeof(n));
+        p = TurnPosition(*previous.turn, *turn_at, before, p);
+      }
+      else
+      {
         for (int r = 0; r < 3; ++r)
-          n[r] = previous.normals[v * 3 + r] + (n[r] - previous.normals[v * 3 + r]) * w;
-        std::memcpy(vertex + draw.normal_offset, n, sizeof(n));
+          p[r] = before[r] + (p[r] - before[r]) * w;
+      }
+      std::memcpy(vertex + draw.position_offset, p.data(), sizeof(p));
+      if (normals)
+      {
+        std::array<float, 3> n, n_before;
+        std::memcpy(n.data(), vertex + draw.normal_offset, sizeof(n));
+        std::memcpy(n_before.data(), &previous.normals[v * 3], sizeof(n_before));
+        if (turn_at)
+        {
+          n = TurnNormal(*turn_at, n_before, n);
+        }
+        else
+        {
+          for (int r = 0; r < 3; ++r)
+            n[r] = n_before[r] + (n[r] - n_before[r]) * w;
+        }
+        std::memcpy(vertex + draw.normal_offset, n.data(), sizeof(n));
       }
     }
     u32 uploaded_vertex = 0, unused_index = 0;
@@ -2532,6 +2558,8 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
     }
     if (!SettleJumpedVertices(now, previous.positions))
       return false;
+    previous.turn = FitVertexTurn(previous.positions, now);
+    frame.vertex_turns += previous.turn ? 1 : 0;
   }
   draw.blend = Blend::Vertices;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
@@ -3813,6 +3841,7 @@ void CompleteMatch()
   st.cameras += frame.cameras.size();
   st.vertex_blended += frame.vertex_blended;
   st.followers += frame.followers;
+  st.vertex_turns += frame.vertex_turns;
   st.particle_blends += frame.particle_blends;
   st.sprite_meshes += frame.sprite_meshes;
   st.jumps += frame.jumps;

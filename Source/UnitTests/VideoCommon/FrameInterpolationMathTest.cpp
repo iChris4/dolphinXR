@@ -763,6 +763,125 @@ TEST(FrameInterpolationMatch, PalettesPairByTheirRows)
             (std::vector<s32>{-1}));
 }
 
+namespace
+{
+// A ball of points around a centre (a spin-dash ball's vertices), turned by `degrees` about the
+// axis (1, 2, 3) and moved by `step`.
+std::vector<float> Ball(float degrees, const std::array<float, 3>& step)
+{
+  std::array<float, 3> axis = {1.0f, 2.0f, 3.0f};
+  const float length = std::sqrt(14.0f);
+  for (float& a : axis)
+    a /= length;
+  const float half = degrees * 3.14159265f / 360.0f;
+  const std::array<float, 4> q = {axis[0] * std::sin(half), axis[1] * std::sin(half),
+                                  axis[2] * std::sin(half), std::cos(half)};
+  const float x = q[0], y = q[1], z = q[2], w = q[3];
+  const float r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+                         {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+                         {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+  std::vector<float> points;
+  const std::array<float, 3> centre = {10.0f, -5.0f, -200.0f};
+  for (int i = 0; i < 60; ++i)
+  {
+    // Spread over a sphere of radius 8 (a golden-angle spiral).
+    const float t = (i + 0.5f) / 60.0f;
+    const float polar = std::acos(1.0f - 2.0f * t);
+    const float azimuth = 2.39996323f * i;
+    const float p[3] = {8.0f * std::sin(polar) * std::cos(azimuth),
+                        8.0f * std::sin(polar) * std::sin(azimuth), 8.0f * std::cos(polar)};
+    for (int a = 0; a < 3; ++a)
+      points.push_back(centre[a] + step[a] + r[a][0] * p[0] + r[a][1] * p[1] + r[a][2] * p[2]);
+  }
+  return points;
+}
+
+std::array<float, 3> PointAt(const std::vector<float>& points, size_t i)
+{
+  return {points[i * 3], points[i * 3 + 1], points[i * 3 + 2]};
+}
+}  // namespace
+
+// SA2's spin-dash ball turns half a turn a frame. Blended vertex by vertex it shrank to
+// cos(angle / 2) of its size half-way; turned, every vertex stays 8 units from the centre, and
+// both frames are reproduced exactly.
+TEST(FrameInterpolationVertexTurn, ASpinningBallKeepsItsSize)
+{
+  const std::vector<float> before = Ball(0.0f, {0, 0, 0});
+  const std::vector<float> now = Ball(150.0f, {3.0f, 0.0f, -2.0f});
+  const std::optional<VertexTurn> turn = FitVertexTurn(before, now);
+  ASSERT_TRUE(turn.has_value());
+  EXPECT_NEAR(2.0f * std::acos(turn->q[3]) * 180.0f / 3.14159265f, 150.0f, 0.1f);
+  const VertexTurnAt half = EvaluateVertexTurn(*turn, 0.5f);
+  const std::array<float, 3> centre = {11.5f, -5.0f, -201.0f};
+  float lerped_min = 8.0f;
+  for (size_t i = 0; i < before.size() / 3; ++i)
+  {
+    const std::array<float, 3> p = TurnPosition(*turn, half, PointAt(before, i), PointAt(now, i));
+    float d2 = 0.0f, l2 = 0.0f;
+    for (int a = 0; a < 3; ++a)
+    {
+      d2 += (p[a] - centre[a]) * (p[a] - centre[a]);
+      const float lerped = 0.5f * (before[i * 3 + a] + now[i * 3 + a]);
+      l2 += (lerped - centre[a]) * (lerped - centre[a]);
+    }
+    EXPECT_NEAR(std::sqrt(d2), 8.0f, 0.01f) << "vertex " << i;
+    lerped_min = std::min(lerped_min, std::sqrt(l2));
+  }
+  // What the straight-line blend did: cos(75 degrees) of the size, at worst.
+  EXPECT_LT(lerped_min, 2.2f);
+  const VertexTurnAt start = EvaluateVertexTurn(*turn, 0.0f);
+  const VertexTurnAt end = EvaluateVertexTurn(*turn, 1.0f);
+  for (size_t i = 0; i < before.size() / 3; ++i)
+  {
+    const std::array<float, 3> p0 = TurnPosition(*turn, start, PointAt(before, i), PointAt(now, i));
+    const std::array<float, 3> p1 = TurnPosition(*turn, end, PointAt(before, i), PointAt(now, i));
+    for (int a = 0; a < 3; ++a)
+    {
+      EXPECT_NEAR(p0[a], before[i * 3 + a], 1e-3f);
+      EXPECT_NEAR(p1[a], now[i * 3 + a], 1e-3f);
+    }
+  }
+}
+
+// Normals turn with it: unit length half-way, half the turn.
+TEST(FrameInterpolationVertexTurn, NormalsTurnWithTheMesh)
+{
+  const std::vector<float> before = Ball(0.0f, {0, 0, 0});
+  const std::vector<float> now = Ball(120.0f, {0, 0, 0});
+  const std::optional<VertexTurn> turn = FitVertexTurn(before, now);
+  ASSERT_TRUE(turn.has_value());
+  const VertexTurnAt half = EvaluateVertexTurn(*turn, 0.5f);
+  const std::array<float, 3> centre = {10.0f, -5.0f, -200.0f};
+  for (size_t i = 0; i < before.size() / 3; i += 7)
+  {
+    std::array<float, 3> n0, n1;
+    for (int a = 0; a < 3; ++a)
+    {
+      n0[a] = (before[i * 3 + a] - centre[a]) / 8.0f;
+      n1[a] = (now[i * 3 + a] - centre[a]) / 8.0f;
+    }
+    const std::array<float, 3> n = TurnNormal(half, n0, n1);
+    const std::array<float, 3> p = TurnPosition(*turn, half, PointAt(before, i), PointAt(now, i));
+    for (int a = 0; a < 3; ++a)
+      EXPECT_NEAR(n[a], (p[a] - centre[a]) / 8.0f, 1e-3f);
+  }
+}
+
+// A mesh that only moved, or turned a little, is blended in a line; one that changed its shape
+// (a shield rebuilt each frame) is not turned.
+TEST(FrameInterpolationVertexTurn, NotForMovesSmallTurnsOrNewShapes)
+{
+  const std::vector<float> before = Ball(0.0f, {0, 0, 0});
+  EXPECT_FALSE(FitVertexTurn(before, Ball(0.0f, {12.0f, 3.0f, 0.0f})).has_value());
+  EXPECT_FALSE(FitVertexTurn(before, Ball(5.0f, {0, 0, 0})).has_value());
+  EXPECT_TRUE(FitVertexTurn(before, Ball(20.0f, {0, 0, 0})).has_value());
+  std::vector<float> reshaped = Ball(90.0f, {0, 0, 0});
+  for (size_t i = 0; i < reshaped.size(); i += 2)
+    reshaped[i] += (i % 6 == 0 ? 6.0f : -6.0f);
+  EXPECT_FALSE(FitVertexTurn(before, reshaped).has_value());
+}
+
 TEST(FrameInterpolationClock, WeightInTheNewestWindow)
 {
   const u64 boundary = 2'000'000'000, interval = 16'683'350;

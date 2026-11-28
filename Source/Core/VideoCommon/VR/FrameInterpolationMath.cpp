@@ -615,13 +615,25 @@ std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current
   return result;
 }
 
-std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
-                                     float max_rms)
+namespace
+{
+// The rotation that best moves the points `from` onto `to` about their centres (Horn's quaternion
+// method): its quaternion (x, y, z, w with w >= 0) and the centres.
+struct RotationFit
+{
+  std::array<float, 4> q{};
+  std::array<double, 3> from_centre{};
+  std::array<double, 3> to_centre{};
+};
+
+std::optional<RotationFit> FitRotation(std::span<const float> from, std::span<const float> to)
 {
   const size_t count = from.size() / 3;
   if (count < 3 || from.size() != to.size())
     return std::nullopt;
-  std::array<double, 3> p_mean{}, q_mean{};
+  RotationFit fit;
+  std::array<double, 3>& p_mean = fit.from_centre;
+  std::array<double, 3>& q_mean = fit.to_centre;
   for (size_t i = 0; i < count; ++i)
   {
     for (size_t c = 0; c < 3; ++c)
@@ -705,17 +717,35 @@ std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<cons
   if (!(n[order[0]][order[0]] - n[order[1]][order[1]] > 1.0e-6 * scale))
     return std::nullopt;
   const size_t best = order[0];
-  const std::array<float, 4> q = {static_cast<float>(v[1][best]), static_cast<float>(v[2][best]),
-                                  static_cast<float>(v[3][best]), static_cast<float>(v[0][best])};
-  const auto r = RotationFromQuaternion(q);
+  const std::array<double, 4> q = {v[1][best], v[2][best], v[3][best], v[0][best]};
+  const double length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  // NaN fails.
+  if (!(length > 0.0) || !std::isfinite(length))
+    return std::nullopt;
+  // The short way round from no turn.
+  const double sign = q[3] < 0.0 ? -1.0 : 1.0;
+  for (size_t i = 0; i < 4; ++i)
+    fit.q[i] = static_cast<float>(sign * q[i] / length);
+  return fit;
+}
+}  // namespace
+
+std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
+                                     float max_rms)
+{
+  const std::optional<RotationFit> fit = FitRotation(from, to);
+  if (!fit)
+    return std::nullopt;
+  const size_t count = from.size() / 3;
+  const auto r = RotationFromQuaternion(fit->q);
   Affine m{};
   for (size_t a = 0; a < 3; ++a)
   {
-    double t = q_mean[a];
+    double t = fit->to_centre[a];
     for (size_t b = 0; b < 3; ++b)
     {
       m[a * 4 + b] = r[a][b];
-      t -= r[a][b] * p_mean[b];
+      t -= r[a][b] * fit->from_centre[b];
     }
     m[a * 4 + 3] = static_cast<float>(t);
   }
@@ -737,6 +767,165 @@ std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<cons
     return std::nullopt;
   }
   return m;
+}
+
+std::optional<VertexTurn> FitVertexTurn(std::span<const float> before, std::span<const float> now)
+{
+  // SA2B VR's thresholds: a turn of more than 8 degrees, steps spread more than sin 4 degrees of
+  // the half size, what the turn leaves at most a quarter of it.
+  constexpr size_t SPREAD_SAMPLES = 64;
+  constexpr size_t FIT_SAMPLES = 256;
+  constexpr float SIN_4_DEGREES = 0.069756474f;
+  constexpr float COS_4_DEGREES = 0.99756405f;
+  constexpr float MAX_RMS = 0.25f;
+  const size_t count = now.size() / 3;
+  if (count < 3 || before.size() != now.size())
+    return std::nullopt;
+  std::array<float, 3> low, high;
+  float radius;
+  MeshBox(now, &low, &high, &radius);
+  if (!(radius > 0.0f))
+    return std::nullopt;
+
+  // Only moved: its vertices' steps are the same, give or take what a slight turn spreads.
+  {
+    const size_t samples = std::min(count, SPREAD_SAMPLES);
+    std::vector<std::array<float, 3>> steps(samples);
+    std::array<double, 3> mean{};
+    for (size_t k = 0; k < samples; ++k)
+    {
+      const size_t i = k * count / samples;
+      for (size_t c = 0; c < 3; ++c)
+      {
+        steps[k][c] = now[i * 3 + c] - before[i * 3 + c];
+        mean[c] += steps[k][c] / static_cast<double>(samples);
+      }
+    }
+    double spread2 = 0.0;
+    for (const auto& step : steps)
+    {
+      double d2 = 0.0;
+      for (size_t c = 0; c < 3; ++c)
+        d2 += (step[c] - mean[c]) * (step[c] - mean[c]);
+      spread2 = std::max(spread2, d2);
+    }
+    const double limit = static_cast<double>(SIN_4_DEGREES) * radius;
+    if (!(spread2 > limit * limit))
+      return std::nullopt;
+  }
+
+  const size_t samples = std::min(count, FIT_SAMPLES);
+  std::vector<float> from(samples * 3), to(samples * 3);
+  for (size_t k = 0; k < samples; ++k)
+  {
+    const size_t i = k * count / samples;
+    for (size_t c = 0; c < 3; ++c)
+    {
+      from[k * 3 + c] = before[i * 3 + c];
+      to[k * 3 + c] = now[i * 3 + c];
+    }
+  }
+  const std::optional<RotationFit> fit = FitRotation(from, to);
+  if (!fit || !(fit->q[3] < COS_4_DEGREES))
+    return std::nullopt;
+  const auto r = RotationFromQuaternion(fit->q);
+  double error2 = 0.0;
+  for (size_t k = 0; k < samples; ++k)
+  {
+    for (size_t a = 0; a < 3; ++a)
+    {
+      double x = fit->to_centre[a] - to[k * 3 + a];
+      for (size_t b = 0; b < 3; ++b)
+        x += r[a][b] * (from[k * 3 + b] - fit->from_centre[b]);
+      error2 += x * x;
+    }
+  }
+  const double max_rms = static_cast<double>(MAX_RMS) * radius;
+  // NaN fails.
+  if (!(error2 <= max_rms * max_rms * static_cast<double>(samples)))
+    return std::nullopt;
+
+  VertexTurn turn;
+  turn.q = fit->q;
+  for (size_t c = 0; c < 3; ++c)
+  {
+    turn.from_centre[c] = static_cast<float>(fit->from_centre[c]);
+    turn.to_centre[c] = static_cast<float>(fit->to_centre[c]);
+  }
+  // Slerp keeps the angular speed; nearly no turn is blended in a line.
+  if (turn.q[3] < 0.9995f)
+  {
+    turn.angle = std::acos(std::min(turn.q[3], 1.0f));
+    turn.inv_sin = 1.0f / std::sin(turn.angle);
+  }
+  return turn;
+}
+
+VertexTurnAt EvaluateVertexTurn(const VertexTurn& turn, float weight)
+{
+  VertexTurnAt at;
+  const float w = std::clamp(weight, 0.0f, 1.0f);
+  float a = 1.0f - w, b = w;
+  if (turn.inv_sin > 0.0f)
+  {
+    a = std::sin((1.0f - w) * turn.angle) * turn.inv_sin;
+    b = std::sin(w * turn.angle) * turn.inv_sin;
+  }
+  // From no turn (0, 0, 0, 1) to q.
+  std::array<float, 4> part = {b * turn.q[0], b * turn.q[1], b * turn.q[2], a + b * turn.q[3]};
+  const float length =
+      std::sqrt(part[0] * part[0] + part[1] * part[1] + part[2] * part[2] + part[3] * part[3]);
+  for (float& v : part)
+    v /= length > 0.0f ? length : 1.0f;
+  at.part = RotationFromQuaternion(part);
+  const auto whole = RotationFromQuaternion(turn.q);
+  for (size_t i = 0; i < 3; ++i)
+  {
+    for (size_t j = 0; j < 3; ++j)
+      at.whole_inverse[i][j] = whole[j][i];
+    at.centre[i] = turn.from_centre[i] + (turn.to_centre[i] - turn.from_centre[i]) * w;
+  }
+  at.weight = w;
+  return at;
+}
+
+std::array<float, 3> TurnPosition(const VertexTurn& turn, const VertexTurnAt& at,
+                                  const std::array<float, 3>& before,
+                                  const std::array<float, 3>& now)
+{
+  std::array<float, 3> local;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    const float then = before[i] - turn.from_centre[i];
+    float turned_back = 0.0f;
+    for (size_t j = 0; j < 3; ++j)
+      turned_back += at.whole_inverse[i][j] * (now[j] - turn.to_centre[j]);
+    local[i] = then + (turned_back - then) * at.weight;
+  }
+  std::array<float, 3> p;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    p[i] = at.centre[i] + at.part[i][0] * local[0] + at.part[i][1] * local[1] +
+           at.part[i][2] * local[2];
+  }
+  return p;
+}
+
+std::array<float, 3> TurnNormal(const VertexTurnAt& at, const std::array<float, 3>& before,
+                                const std::array<float, 3>& now)
+{
+  std::array<float, 3> local;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    float turned_back = 0.0f;
+    for (size_t j = 0; j < 3; ++j)
+      turned_back += at.whole_inverse[i][j] * now[j];
+    local[i] = before[i] + (turned_back - before[i]) * at.weight;
+  }
+  std::array<float, 3> n;
+  for (size_t i = 0; i < 3; ++i)
+    n[i] = at.part[i][0] * local[0] + at.part[i][1] * local[1] + at.part[i][2] * local[2];
+  return n;
 }
 
 bool CameraBlend::Prepare(const Affine& motion)

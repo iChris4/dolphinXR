@@ -136,6 +136,44 @@ std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current
 std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
                                      float max_rms);
 
+// A mesh the game transforms itself that turned between the frames (SA2's characters: a spinning
+// ball, a tumbling body), from SA2B VR's TurnAsWhole: the rotation that best moves its previous
+// vertices onto its current ones, slerped about the centre of its vertices (which moves in a
+// straight line); what is left, the change of its shape seen from it, is blended vertex by vertex.
+// Blended vertex by vertex alone, a mesh that turned by an angle shrank to cos(angle / 2) of its
+// size half-way. Both frames are reproduced exactly.
+struct VertexTurn
+{
+  // The whole rotation (x, y, z, w; w >= 0: the short way round) and the centres it turns about.
+  std::array<float, 4> q{};
+  std::array<float, 3> from_centre{};
+  std::array<float, 3> to_centre{};
+  float angle = 0.0f;
+  float inv_sin = 0.0f;
+};
+// The turn of a mesh (3 floats a vertex, as many in both: before in the current view space) when
+// it turned more than 8 degrees and that turn explains its motion: what is left at most a quarter
+// of its half size (root mean square). Nothing for a mesh that only moved (its vertices' steps
+// spread less than sin 4 degrees of its half size) or did not keep its shape.
+std::optional<VertexTurn> FitVertexTurn(std::span<const float> before, std::span<const float> now);
+// A turn at a weight, prepared once for a mesh's vertices.
+struct VertexTurnAt
+{
+  // The part of the rotation done, and the whole rotation's inverse.
+  std::array<std::array<float, 3>, 3> part{};
+  std::array<std::array<float, 3>, 3> whole_inverse{};
+  std::array<float, 3> centre{};
+  float weight = 0.0f;
+};
+VertexTurnAt EvaluateVertexTurn(const VertexTurn& turn, float weight);
+// A vertex (position, then normal) between the frames: where it was about the previous centre and
+// where it is now turned back by the whole rotation, blended, then turned by the part done.
+std::array<float, 3> TurnPosition(const VertexTurn& turn, const VertexTurnAt& at,
+                                  const std::array<float, 3>& before,
+                                  const std::array<float, 3>& now);
+std::array<float, 3> TurnNormal(const VertexTurnAt& at, const std::array<float, 3>& before,
+                                const std::array<float, 3>& now);
+
 // The camera between two frames, applied to a draw's transform in the current frame's view space:
 // at weight 0 the inverse of the motion (the previous camera), at 1 identity. The camera turns
 // like a rigid body (slerp) and moves on a straight line in the world, so every draw moves with
