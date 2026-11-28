@@ -320,6 +320,11 @@ struct Frame
   // stretch last (AffinePair::left).
   u32 vertex_turns = 0;
   u32 left_splits = 0;
+  // Vertex blends refused because the mesh's shape changed (ShapeChanged); layers of an effect,
+  // and those moved in one piece by what they surround (FollowBlendedMeshes).
+  u32 shape_changes = 0;
+  u32 layers = 0;
+  u32 settled_layers = 0;
   // Meshes whose vertices were matched by place (particle systems).
   u32 particle_blends = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
@@ -384,6 +389,9 @@ struct Frame
     followers = 0;
     vertex_turns = 0;
     left_splits = 0;
+    shape_changes = 0;
+    layers = 0;
+    settled_layers = 0;
     particle_blends = 0;
     sprite_meshes = 0;
     jumps = 0;
@@ -651,6 +659,9 @@ struct Stats
   u64 followers = 0;
   u64 vertex_turns = 0;
   u64 left_splits = 0;
+  u64 shape_changes = 0;
+  u64 layers = 0;
+  u64 settled_layers = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -955,7 +966,7 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
-        "stretch last={} followers={:.1f} "
+        "stretch last={} shape changed={} followers={:.1f} layers={:.1f} settled={:.1f} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -974,7 +985,8 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.followers / frames,
+        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
+        st.followers / frames, st.layers / frames, st.settled_layers / frames,
         st.sprite_meshes / frames, st.particle_blends / frames, st.jumps, st.every_other_frame,
         st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
         st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
@@ -2562,6 +2574,13 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
     }
     if (!SettleJumpedVertices(now, previous.positions))
       return false;
+    // Its shape changed (SA2B VR: a shield built anew in another shape each frame): blended vertex
+    // by vertex it was torn apart; it follows what it surrounds instead.
+    if (ShapeChanged(now, previous.positions))
+    {
+      ++frame.shape_changes;
+      return false;
+    }
     previous.turn = FitVertexTurn(previous.positions, now);
     frame.vertex_turns += previous.turn ? 1 : 0;
   }
@@ -2641,13 +2660,87 @@ bool PrepareParticleBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& 
 // stayed where the camera put them while the character around them was drawn between its two
 // frames: in Sonic Adventure 2 the head came through the face (the muzzle), and the shoes' flame
 // ran ahead of Shadow at speed. placed: the draws a pair blended or found still in the world.
-void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
+//
+// Layers (SA2B VR's MarkLayers): three to 64 small meshes of one shape (pipeline state, vertex
+// count, topology) at one place, each with two others centred within three quarters of its size: a
+// shield's bands, which the game moves round the dome from frame to frame, so a band's partner is
+// often the band that was elsewhere, and its own blend swept it across the dome. They lead nothing,
+// and keep their own blend only when it takes the step of what they surround (within a quarter of
+// their size); else they move in one piece by that step, or by that of the nearest layer of their
+// group that has one. Only meshes as small as followers (2 m across): level pieces side by side
+// (SA2's Hidden Base sand, Crazy Gadget's walls) took the step of a mech's jet flame or a spin
+// ball.
+void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float upm)
 {
   // A follower's vertices against the blended vertices near it, at most (about 2 ms), and all the
   // followers' in a frame: Sonic Adventure 2's Chaos fights have a hundred followers, whose search
   // took 7 ms a frame, on the game's own thread in single core.
   constexpr u64 MAX_FOLLOW_TESTS = 1u << 21;
+  constexpr size_t MIN_LAYERS = 3;
+  constexpr size_t MAX_LAYERS = 64;
+  constexpr float LAYER_REACH = 0.75f;
+  constexpr float LAYER_STEP = 0.25f;
   u64 tests_left = 1u << 21;
+  // Followers are a character's parts: at most a meter in half-size (SA2B VR: 40 units). Without a
+  // known scale, no limit.
+  const float max_radius = upm > 1.0f ? upm : 0.0f;
+
+  struct Layer
+  {
+    u64 shape = 0;
+    std::array<float, 3> centre{};
+    float size = 0.0f;
+    std::optional<std::array<float, 3>> step;
+  };
+  std::unordered_map<u32, Layer> layers;
+  if (max_radius > 0.0f)
+  {
+    std::unordered_map<u64, std::vector<u32>> by_shape;
+    std::unordered_map<u32, Layer> candidates;
+    for (u32 i = 0; i < frame.draws.size(); ++i)
+    {
+      const RetainedDraw& d = frame.draws[i];
+      if (!d.interpolable || d.sprites || d.proxy_scale > 0.0f || d.shape_id == 0 ||
+          d.vertex_count < 8 || !IsViewSpaceMesh(d) || !HasPositions(d))
+      {
+        continue;
+      }
+      std::array<float, 3> low, high;
+      float radius;
+      MeshBox(PositionsOf(d), &low, &high, &radius);
+      if (!(radius <= max_radius))
+        continue;
+      Layer layer;
+      layer.shape = d.shape_id;
+      layer.size = 2.0f * radius;
+      for (size_t c = 0; c < 3; ++c)
+        layer.centre[c] = 0.5f * (low[c] + high[c]);
+      candidates.emplace(i, layer);
+      by_shape[d.shape_id].push_back(i);
+    }
+    for (const auto& [shape, members] : by_shape)
+    {
+      if (members.size() < MIN_LAYERS || members.size() > MAX_LAYERS)
+        continue;
+      for (const u32 a : members)
+      {
+        const Layer& la = candidates[a];
+        u32 neighbours = 0;
+        for (const u32 b : members)
+        {
+          const Layer& lb = candidates[b];
+          float d2 = 0.0f;
+          for (size_t c = 0; c < 3; ++c)
+            d2 += (la.centre[c] - lb.centre[c]) * (la.centre[c] - lb.centre[c]);
+          const float reach = LAYER_REACH * la.size;
+          neighbours += b != a && d2 <= reach * reach ? 1 : 0;
+        }
+        if (neighbours >= 2)
+          layers.emplace(a, la);
+      }
+    }
+  }
+
   std::vector<u32> leaders;
   for (u32 i = 0; i < frame.draws.size(); ++i)
   {
@@ -2655,7 +2748,8 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
     if (d.blend == Blend::Vertices && d.previous_vertices < frame.previous_vertices.size() &&
         HasPositions(d) &&
         frame.previous_vertices[d.previous_vertices].positions.size() ==
-            static_cast<size_t>(d.vertex_count) * 3)
+            static_cast<size_t>(d.vertex_count) * 3 &&
+        !layers.contains(i))
     {
       leaders.push_back(i);
     }
@@ -2674,23 +2768,107 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
     mesh.before = frame.previous_vertices[d.previous_vertices].positions;
     MeshBox(mesh.now, &mesh.low, &mesh.high, &mesh.radius);
   }
+  const auto step_of = [](std::span<const float> now, std::span<const float> before) {
+    return std::array<float, 3>{now[0] - before[0], now[1] - before[1], now[2] - before[2]};
+  };
   std::vector<std::pair<u32, std::vector<float>>> followers;
+  // Layers their own pair blended whose blend does not take the step of what they surround: moved
+  // in one piece by it.
+  std::vector<std::pair<u32, std::array<float, 3>>> settled;
   for (u32 i = 0; i < frame.draws.size(); ++i)
   {
     const RetainedDraw& d = frame.draws[i];
-    if (!d.interpolable || placed[i] || d.blend != Blend::None || d.proxy_scale > 0.0f ||
-        d.sprites || !IsViewSpaceMesh(d) || !HasPositions(d))
+    const auto layer = layers.find(i);
+    const bool own_blend = layer != layers.end() && placed[i] && d.blend == Blend::Vertices &&
+                           d.previous_vertices < frame.previous_vertices.size();
+    if (!own_blend &&
+        (!d.interpolable || placed[i] || d.blend != Blend::None || d.proxy_scale > 0.0f ||
+         d.sprites || !IsViewSpaceMesh(d) || !HasPositions(d)))
     {
       continue;
     }
+    const std::vector<float> now = PositionsOf(d);
     u64 tests = 0;
     std::optional<std::vector<float>> before = FollowNearestBlended(
-        PositionsOf(d), meshes, std::min(MAX_FOLLOW_TESTS, tests_left), &tests);
+        now, meshes, std::min(MAX_FOLLOW_TESTS, tests_left), &tests, max_radius);
     tests_left -= std::min(tests, tests_left);
-    if (before)
+    if (!before)
+      continue;
+    const std::array<float, 3> step = step_of(now, *before);
+    if (layer != layers.end())
+      layer->second.step = step;
+    if (!own_blend)
+    {
       followers.emplace_back(i, std::move(*before));
+      continue;
+    }
+    if (!(MedianStepOff(now, frame.previous_vertices[d.previous_vertices].positions, step) <=
+          LAYER_STEP * layer->second.size))
+    {
+      settled.emplace_back(i, step);
+    }
   }
-  // Added after the search: the meshes above point into frame.previous_vertices.
+  // A layer that found no step of its own takes that of the nearest layer of its group that has
+  // one, within its size.
+  for (auto& [i, layer] : layers)
+  {
+    const RetainedDraw& d = frame.draws[i];
+    const bool own_blend = placed[i] && d.blend == Blend::Vertices &&
+                           d.previous_vertices < frame.previous_vertices.size();
+    if (layer.step || (!own_blend && (placed[i] || d.blend != Blend::None)))
+      continue;
+    const Layer* nearest = nullptr;
+    float nearest_d2 = layer.size * layer.size;
+    for (const auto& [j, other] : layers)
+    {
+      if (j == i || other.shape != layer.shape || !other.step)
+        continue;
+      float d2 = 0.0f;
+      for (size_t c = 0; c < 3; ++c)
+        d2 += (layer.centre[c] - other.centre[c]) * (layer.centre[c] - other.centre[c]);
+      if (d2 <= nearest_d2)
+      {
+        nearest_d2 = d2;
+        nearest = &other;
+      }
+    }
+    if (!nearest)
+      continue;
+    const std::array<float, 3> step = *nearest->step;
+    const std::vector<float> now = PositionsOf(d);
+    if (own_blend)
+    {
+      if (!(MedianStepOff(now, frame.previous_vertices[d.previous_vertices].positions, step) <=
+            LAYER_STEP * layer.size))
+      {
+        settled.emplace_back(i, step);
+      }
+      continue;
+    }
+    std::vector<float> before(now.size());
+    for (size_t v = 0; v + 2 < now.size(); v += 3)
+    {
+      for (size_t c = 0; c < 3; ++c)
+        before[v + c] = now[v + c] - step[c];
+    }
+    followers.emplace_back(i, std::move(before));
+  }
+  // Applied after the search: the meshes above point into frame.previous_vertices.
+  for (const auto& [i, step] : settled)
+  {
+    const RetainedDraw& d = frame.draws[i];
+    PreviousVertices& previous = frame.previous_vertices[d.previous_vertices];
+    const std::vector<float> now = PositionsOf(d);
+    for (size_t v = 0; v + 2 < now.size(); v += 3)
+    {
+      for (size_t c = 0; c < 3; ++c)
+        previous.positions[v + c] = now[v + c] - step[c];
+    }
+    // In one piece: not turned, its normals the frame's.
+    previous.turn.reset();
+    previous.normals.clear();
+    ++frame.settled_layers;
+  }
   for (auto& [i, before] : followers)
   {
     RetainedDraw& d = frame.draws[i];
@@ -2701,6 +2879,7 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed)
     frame.previous_vertices.push_back(std::move(previous));
     ++frame.followers;
   }
+  frame.layers += static_cast<u32>(layers.size());
 }
 
 // Whether a matrix did not move between the frames once the camera is taken out (float noise
@@ -3208,7 +3387,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     remapped_blocks.push_back(synthesized);
   }
   if (options.vertex_blends)
-    FollowBlendedMeshes(frame, placed);
+    FollowBlendedMeshes(frame, placed, upm);
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
   // change from frame to frame pairs by its family, with another geometry id (0.75 chunks a frame
@@ -3860,6 +4039,9 @@ void CompleteMatch()
   st.followers += frame.followers;
   st.vertex_turns += frame.vertex_turns;
   st.left_splits += frame.left_splits;
+  st.shape_changes += frame.shape_changes;
+  st.layers += frame.layers;
+  st.settled_layers += frame.settled_layers;
   st.particle_blends += frame.particle_blends;
   st.sprite_meshes += frame.sprite_meshes;
   st.jumps += frame.jumps;

@@ -373,12 +373,27 @@ bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine&
 // touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in
 // one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its
 // vertices are on average further from those vertices than the meshes they would follow are wide,
-// or than twice its own size (a wall inside a background drawn around the camera), or when the
-// search would compare more than max_tests pairs of vertices (a large particle mesh). tests_done:
-// the pairs it compared.
+// or than twice its own size (a wall inside a background drawn around the camera), when it is more
+// than 3 times as large as the meshes it would follow, or than max_radius (0: no limit; SA2B VR:
+// followers are a character's parts), or when the search would compare more than max_tests pairs
+// of vertices (a large particle mesh). A mesh drawn around the camera (its box holds the view
+// space's origin: a sky, a starfield) leads nothing. tests_done: the pairs it compared.
 std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
                                                        std::span<const BlendedMesh> meshes,
-                                                       u64 max_tests, u64* tests_done = nullptr);
+                                                       u64 max_tests, u64* tests_done = nullptr,
+                                                       float max_radius = 0.0f);
+
+// Whether a mesh the game transforms itself changed its shape between the frames (SA2B VR's
+// ShapeChanged): the distances between 32 pairs of its vertices changed by more than a tenth of its
+// size (the median change). A shield the game builds anew in another shape each frame was torn
+// apart vertex by vertex; such a mesh follows what it surrounds instead. Meshes of fewer than 8
+// vertices never do. now, before: 3 floats a vertex, as many in both.
+bool ShapeChanged(std::span<const float> now, std::span<const float> before);
+
+// How far a mesh's own steps are from moving in one piece by `step`: the median over up to 16 of
+// its vertices of |(now - before) - step|.
+float MedianStepOff(std::span<const float> now, std::span<const float> before,
+                    const std::array<float, 3>& step);
 
 // Which moment of the game each replayed image shows. Adapted from Wiicompiled VR's aurora
 // (aurora-main/lib/stereo_interpolation.hpp, commit ba583c7, MIT licence, Copyright (c) 2022 Luke

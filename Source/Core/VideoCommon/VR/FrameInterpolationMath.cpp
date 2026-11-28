@@ -2258,7 +2258,8 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 
 std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> now,
                                                        std::span<const BlendedMesh> meshes,
-                                                       u64 max_tests, u64* tests_done)
+                                                       u64 max_tests, u64* tests_done,
+                                                       float max_radius)
 {
   if (tests_done)
     *tests_done = 0;
@@ -2268,6 +2269,8 @@ std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> no
   std::array<float, 3> low, high;
   float radius;
   MeshBox(now, &low, &high, &radius);
+  if (max_radius > 0.0f && !(radius <= max_radius))
+    return std::nullopt;
   // The meshes whose box, grown by its radius or twice this one's when that is less (what it can
   // touch, below), meets this one's.
   std::vector<const BlendedMesh*> candidates;
@@ -2276,6 +2279,13 @@ std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> no
   {
     if (mesh.now.size() < 3 || mesh.before.size() != mesh.now.size())
       continue;
+    // Drawn around the camera (Crazy Gadget's starfield, Sonic's spin ball in a close-up): its
+    // floor panels followed them and left holes onto space as he jumped.
+    if (mesh.low[0] <= 0.0f && mesh.high[0] >= 0.0f && mesh.low[1] <= 0.0f &&
+        mesh.high[1] >= 0.0f && mesh.low[2] <= 0.0f && mesh.high[2] >= 0.0f)
+    {
+      continue;
+    }
     const float reach = std::min(mesh.radius, 2.0f * radius);
     bool overlaps = true;
     for (size_t r = 0; r < 3 && overlaps; ++r)
@@ -2330,6 +2340,9 @@ std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> no
   // took the camera's step and went behind a layer drawn just in front of it.
   if (!(distance_sum <= radius_sum) || !(distance_sum <= 2.0 * radius * static_cast<double>(count)))
     return std::nullopt;
+  // A part of what it follows: at most 3 times its size (SA2B VR).
+  if (!(static_cast<double>(radius) * static_cast<double>(count) <= 3.0 * radius_sum))
+    return std::nullopt;
   // One step for the whole mesh, the median of its vertices': the corners of a sprite near a
   // particle that jumped (its slot given to a new particle), or between two meshes, would tear it
   // apart if each took its own (Sonic Adventure 2's explosions, Tails' shield).
@@ -2347,6 +2360,57 @@ std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> no
       before[v * 3 + r] = now[v * 3 + r] - step[r];
   }
   return before;
+}
+
+bool ShapeChanged(std::span<const float> now, std::span<const float> before)
+{
+  constexpr size_t PAIRS = 32;
+  const size_t count = now.size() / 3;
+  if (count < 8 || before.size() != now.size())
+    return false;
+  std::array<float, 3> low, high;
+  float radius;
+  MeshBox(now, &low, &high, &radius);
+  const auto distance = [](std::span<const float> p, size_t i, size_t j) {
+    float d2 = 0.0f;
+    for (size_t c = 0; c < 3; ++c)
+      d2 += (p[i * 3 + c] - p[j * 3 + c]) * (p[i * 3 + c] - p[j * 3 + c]);
+    return std::sqrt(d2);
+  };
+  std::array<float, PAIRS> change;
+  for (size_t k = 0; k < PAIRS; ++k)
+  {
+    const size_t i = k * count / PAIRS;
+    const size_t j = (i + count / 2 + k) % count;
+    change[k] = std::abs(distance(now, i, j) - distance(before, i, j));
+  }
+  std::nth_element(change.begin(), change.begin() + PAIRS / 2, change.end());
+  // The size is the box's diagonal. NaN changed.
+  return !(change[PAIRS / 2] <= 0.1f * 2.0f * radius);
+}
+
+float MedianStepOff(std::span<const float> now, std::span<const float> before,
+                    const std::array<float, 3>& step)
+{
+  constexpr size_t SAMPLES = 16;
+  const size_t count = now.size() / 3;
+  if (count == 0 || before.size() != now.size())
+    return std::numeric_limits<float>::infinity();
+  const size_t samples = std::min(count, SAMPLES);
+  std::vector<float> off(samples);
+  for (size_t k = 0; k < samples; ++k)
+  {
+    const size_t i = k * count / samples;
+    float d2 = 0.0f;
+    for (size_t c = 0; c < 3; ++c)
+    {
+      const float d = now[i * 3 + c] - before[i * 3 + c] - step[c];
+      d2 += d * d;
+    }
+    off[k] = std::sqrt(d2);
+  }
+  std::nth_element(off.begin(), off.begin() + samples / 2, off.end());
+  return off[samples / 2];
 }
 
 double PacerRate(int setting, double display_hz, double host_hz)

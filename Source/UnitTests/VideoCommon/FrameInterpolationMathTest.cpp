@@ -1429,6 +1429,62 @@ TEST(FrameInterpolationFollowers, NotABackgroundAroundTheCamera)
   EXPECT_FALSE(FollowNearestBlended(wall, meshes, 1u << 20).has_value());
 }
 
+// SA2B VR's limits. A mesh drawn around the camera (a spin ball in a close-up) leads nothing:
+// Crazy Gadget's floor panels followed it and left holes onto space. A follower is a part of what
+// it follows: at most 3 times its size, and at most max_radius.
+TEST(FrameInterpolationFollowers, OnlyPartsOfWhatTheyFollow)
+{
+  // A ball around the camera, and the same ball 20 units ahead.
+  const std::vector<float> around = Patch(-1.0f, -1.0f, 0.0f, 9);
+  std::vector<float> around_3d = around;
+  around_3d.insert(around_3d.end(), {0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f});
+  const std::array<BlendedMesh, 1> around_camera{Mesh(around_3d, Moved(around_3d, 0, 0, 2))};
+  const std::vector<float> ahead = Moved(around_3d, 0, 0, -20);
+  const std::array<BlendedMesh, 1> in_front{Mesh(ahead, Moved(ahead, 0, 0, 2))};
+  const std::vector<float> shoe = Patch(-0.5f, -0.5f, -0.2f, 3);
+  EXPECT_FALSE(FollowNearestBlended(shoe, around_camera, 1u << 20).has_value());
+  EXPECT_TRUE(FollowNearestBlended(Moved(shoe, 0, 0, -20), in_front, 1u << 20).has_value());
+
+  // A floor panel 6 units wide on a ball 2 units wide: not a part of it.
+  const std::vector<float> ball = Patch(0, 0, -40, 9);
+  const std::array<BlendedMesh, 1> spinning{Mesh(ball, Moved(ball, 1, 0, 0))};
+  std::vector<float> panel;
+  for (int i = 0; i < 4; ++i)
+    panel.insert(panel.end(), {(i & 1) ? 3.0f : -1.0f, (i & 2) ? 3.0f : -1.0f, -40.2f});
+  EXPECT_FALSE(FollowNearestBlended(panel, spinning, 1u << 20).has_value());
+  // A part of it, but larger than the limit given.
+  const std::vector<float> part = Patch(0.5f, 0.5f, -40.1f, 3);
+  EXPECT_TRUE(FollowNearestBlended(part, spinning, 1u << 20, nullptr, 40.0f).has_value());
+  EXPECT_FALSE(FollowNearestBlended(part, spinning, 1u << 20, nullptr, 0.2f).has_value());
+}
+
+// A shield built anew in another shape each frame changed its shape; a mesh that moved or turned
+// did not.
+TEST(FrameInterpolationShape, ChangedShapesAreToldFromMotion)
+{
+  const std::vector<float> band = Patch(0, 0, -50, 6);
+  EXPECT_FALSE(ShapeChanged(Moved(band, 4, -2, 1), band));
+  const std::vector<float> ball = Ball(0.0f, {0, 0, 0});
+  EXPECT_FALSE(ShapeChanged(Ball(120.0f, {5, 0, 0}), ball));
+  // The same vertices in another order: another shape, though in one place.
+  std::vector<float> reshaped = band;
+  for (size_t v = 0; v + 5 < reshaped.size(); v += 6)
+  {
+    for (size_t c = 0; c < 3; ++c)
+      std::swap(reshaped[v + c], reshaped[(v + 3 * 7 + c) % reshaped.size()]);
+  }
+  EXPECT_TRUE(ShapeChanged(reshaped, band));
+  // Too few vertices to tell.
+  EXPECT_FALSE(ShapeChanged(std::span(reshaped).first(21), std::span(band).first(21)));
+}
+
+TEST(FrameInterpolationShape, MedianStepOff)
+{
+  const std::vector<float> band = Patch(0, 0, -50, 6);
+  EXPECT_NEAR(MedianStepOff(Moved(band, 1, 2, 0), band, {1, 2, 0}), 0.0f, 1e-5f);
+  EXPECT_NEAR(MedianStepOff(Moved(band, 1, 2, 0), band, {1, 2, 3}), 3.0f, 1e-5f);
+}
+
 // A particle whose slot went to a new particle: its previous position follows the others' step;
 // the rest of the blend is unchanged.
 TEST(FrameInterpolationJumps, AFewJumpedVerticesTakeTheOthersStep)
