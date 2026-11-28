@@ -49,6 +49,7 @@
 #include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolationMath.h"
 #include "VideoCommon/VR/InterpolationCameraSource.h"
+#include "VideoCommon/VR/InterpolationScopes.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
@@ -166,6 +167,8 @@ struct RetainedDraw
   u32 previous_vertices = 0;
   // What the pairing compares: the transform, or for such a mesh the centre of its vertices.
   Affine match_transform{};
+  // The game object that drew it, when a VR patch tells (InterpolationScopes).
+  InterpolationScopes::Scope scope;
 };
 
 // A vertex-blended draw's partner in the previous frame: its positions and normals in the current
@@ -337,6 +340,11 @@ struct Frame
   // The previous frame's one-matrix draws in this frame's view space, sorted by their stable
   // identity: the next frame finds the draws shown every other frame from them.
   std::vector<EarlierDraw> earlier;
+  // The points the game objects of its draws carried (InterpolationScopes: a character's centre,
+  // a shield's point), world space; draws tagged by scope, and markers that did not nest.
+  std::vector<InterpolationScopes::Point> points;
+  u32 scoped_draws = 0;
+  u32 scopes_unbalanced = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -397,6 +405,9 @@ struct Frame
     jumps = 0;
     every_other_frame = 0;
     earlier.clear();
+    points.clear();
+    scoped_draws = 0;
+    scopes_unbalanced = 0;
     pieces = 0;
     mapped = 0;
   }
@@ -662,6 +673,9 @@ struct Stats
   u64 shape_changes = 0;
   u64 layers = 0;
   u64 settled_layers = 0;
+  u64 scoped_draws = 0;
+  u64 scope_points = 0;
+  u64 scopes_unbalanced = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -967,6 +981,7 @@ void LogStats()
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
         "stretch last={} shape changed={} followers={:.1f} layers={:.1f} settled={:.1f} "
+        "scoped={:.1f} points={:.1f} unbalanced scopes={} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -987,6 +1002,7 @@ void LogStats()
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
         st.followers / frames, st.layers / frames, st.settled_layers / frames,
+        st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced,
         st.sprite_meshes / frames, st.particle_blends / frames, st.jumps, st.every_other_frame,
         st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
         st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
@@ -3849,6 +3865,8 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   const auto& geometry_shader_manager = system.GetGeometryShaderManager();
   const u32 index = static_cast<u32>(frame.draws.size());
   RetainedDraw& draw = frame.draws.emplace_back();
+  draw.scope = InterpolationScopes::Current();
+  frame.scoped_draws += draw.scope.kind != InterpolationScopes::Kind::None ? 1 : 0;
   draw.pipeline = input.pipeline;
   draw.base_vertex = input.base_vertex;
   draw.base_index = input.base_index;
@@ -4040,6 +4058,9 @@ void CompleteMatch()
   st.vertex_turns += frame.vertex_turns;
   st.left_splits += frame.left_splits;
   st.shape_changes += frame.shape_changes;
+  st.scoped_draws += frame.scoped_draws;
+  st.scope_points += frame.points.size();
+  st.scopes_unbalanced += frame.scopes_unbalanced;
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.particle_blends += frame.particle_blends;
@@ -4074,6 +4095,10 @@ void WaitForMatch()
 void Seal()
 {
   State& s = s_state;
+  // The scopes of the frame copied end with it: their points are taken whatever becomes of it.
+  InterpolationScopes::EndFrame();
+  std::vector<InterpolationScopes::Point> scope_points = InterpolationScopes::TakePoints();
+  const u32 scopes_unbalanced = InterpolationScopes::TakeUnbalanced();
   UpdateActive();
   LogStats();
   if (!s.active)
@@ -4112,6 +4137,8 @@ void Seal()
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
   frame.sequence = ++s.sequence;
   frame.engine_views = InterpolationCameraSource::GetRecent();
+  frame.points = std::move(scope_points);
+  frame.scopes_unbalanced = scopes_unbalanced;
   // The frame sealed before: its match done (long ago, normally) before it is read again.
   WaitForMatch();
 
@@ -4181,6 +4208,8 @@ void Seal()
 void DropFrames(const char* why)
 {
   State& s = s_state;
+  // The scopes open belong to the stream dropped (a state load clears the FIFO).
+  InterpolationScopes::Reset();
   if (!s.recording && !s.sealed_valid)
     return;
   INFO_LOG_FMT(OPENXR, "VR frame interpolation: frames dropped ({}).", why);

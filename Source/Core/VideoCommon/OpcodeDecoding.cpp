@@ -30,6 +30,10 @@
 #include "VideoCommon/XFMemory.h"
 #include "VideoCommon/XFStateManager.h"
 
+#ifdef ENABLE_VR
+#include "VideoCommon/VR/InterpolationScopes.h"
+#endif
+
 namespace OpcodeDecoder
 {
 bool g_record_fifo_data = false;
@@ -45,6 +49,12 @@ public:
     if constexpr (!is_preprocess)
     {
       LoadXFReg(address, count, data);
+#ifdef ENABLE_VR
+      // A VR patch's marker of the game object drawing (frame interpolation's scopes), after the
+      // load flushed the batch drawn before it.
+      if (address == VR::InterpolationScopes::MARKER_ADDRESS) [[unlikely]]
+        VR::InterpolationScopes::OnMarkerLoad(count, data);
+#endif
 
       INCSTAT(g_stats.this_frame.num_xf_loads);
     }

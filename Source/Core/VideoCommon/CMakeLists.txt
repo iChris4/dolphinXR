@@ -256,6 +256,8 @@ add_library(videocommon
   VR/FrameInterpolationMath.h
   VR/InterpolationCameraSource.cpp
   VR/InterpolationCameraSource.h
+  VR/InterpolationScopes.cpp
+  VR/InterpolationScopes.h
   VR/OverrideSuppression.cpp
   VR/OverrideSuppression.h
   VR/PatchFlags.cpp

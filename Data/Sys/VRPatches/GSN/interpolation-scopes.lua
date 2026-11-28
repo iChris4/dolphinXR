@@ -1,0 +1,169 @@
+-- Copyright 2026 Dolphin Emulator Project
+-- SPDX-License-Identifier: GPL-2.0-or-later
+--
+-- Sonic Adventure 2: Battle (GSNE8P): tells frame interpolation which game object drew each draw
+-- (VR::InterpolationScopes), as SA2B VR's draw scopes do on the PC.
+--
+-- The game draws its objects from one task runner (around 80071300-80071A00): for each kind of
+-- displayer (disp, delayed, sorted, late, last, shadow) a loop over a task level and one over a
+-- task's children, each calling the task's displayer as
+--   lwz r12, off(r29|r30); ...; mtlr r12; addi r3, r29|r30, 0; blrl
+-- Each blrl is hooked: the cave sends a scope marker into the GPU's command stream (an XF load
+-- into XF memory nothing uses, see InterpolationScopes.h) with the task, calls the displayer, and
+-- sends the marker that ends the scope. The GPU ignores the markers; the decoder gives each draw
+-- the scope it is in.
+
+patch = {
+  title = "Interpolation: game objects",
+  author = "DolphinXR",
+  version = "0.1",
+  description = "Tells frame interpolation which game object drew each draw, so look-alike "
+    .. "objects (rings, enemies, lasers) are not paired with one another. Only used while Frame "
+    .. "Interpolation is on (in VR or on a monitor).",
+  games = {"GSNE8P"},
+  scratch = 0x180,
+}
+
+local KIND_OBJECT = 1
+local MARKER_ADDRESS = 0x04C0
+local MARKER_MAGIC = 0x56525343
+
+-- The blrl of each displayer loop, the instruction before it (addi r3, rN, 0), and the displayer
+-- kind (the scope's part).
+local HOOKS = {
+  {0x80071310, 0x387D0000, 5}, {0x800713B8, 0x387E0000, 5},  -- shadow
+  {0x80071450, 0x387D0000, 4}, {0x800714F8, 0x387E0000, 4},  -- last
+  {0x80071590, 0x387D0000, 3}, {0x80071638, 0x387E0000, 3},  -- late
+  {0x800716D0, 0x387D0000, 2}, {0x80071778, 0x387E0000, 2},  -- sorted
+  {0x80071810, 0x387D0000, 1}, {0x800718B8, 0x387E0000, 1},  -- delayed
+  {0x80071950, 0x387D0000, 0}, {0x800719F8, 0x387E0000, 0},  -- disp
+}
+local BLRL = 0x4E800021
+local MTLR_R12 = 0x7D8803A6
+
+local S = mem.scratch
+local CAVE = S
+
+local function is_this_game()
+  for _, hook in ipairs(HOOKS) do
+    if mem.u32(hook[1] - 8) ~= MTLR_R12 or mem.u32(hook[1] - 4) ~= hook[2] then
+      return false
+    end
+  end
+  return true
+end
+
+-- The start of a marker of `words` words: the XF load's command and header, and the magic. r5
+-- points 0x8000 past the write-gather pipe (0xCC008000), so that the stores reach it with a 16-bit
+-- displacement.
+local function marker(words)
+  return string.format([[
+lis r5, 0xCC01
+li r6, 0x10
+stb r6, -0x8000(r5)
+lis r6, %d
+ori r6, r6, 0x%X
+stw r6, -0x8000(r5)
+lis r6, 0x%X
+ori r6, r6, 0x%X
+stw r6, -0x8000(r5)
+]], words - 1, MARKER_ADDRESS, MARKER_MAGIC >> 16, MARKER_MAGIC & 0xFFFF)
+end
+
+-- One entry per hook (r4 = the marker's kind word; b common), then the common code: the scope's
+-- marker (kind, the task in r3, no owner), the displayer, the end's marker.
+local function cave_words()
+  local text = ""
+  for i, hook in ipairs(HOOKS) do
+    text = text .. string.format([[
+entry%d:
+lis r4, 0x%X
+ori r4, r4, %d
+b common
+]], i, KIND_OBJECT << 8, hook[3])
+  end
+  text = text .. [[
+common:
+stwu r1, -0x10(r1)
+mflr r0
+stw r0, 0x14(r1)
+]] .. marker(4) .. [[
+stw r4, -0x8000(r5)
+stw r3, -0x8000(r5)
+li r6, 0
+stw r6, -0x8000(r5)
+mtctr r12
+bctrl
+]] .. marker(2) .. [[
+li r6, 0
+stw r6, -0x8000(r5)
+lwz r0, 0x14(r1)
+mtlr r0
+addi r1, r1, 0x10
+blr
+]]
+  local words, err = asm.assemble(text, CAVE)
+  if not words then error("assembling the cave: " .. err) end
+  assert(CAVE + #words * 4 <= S + mem.scratch_size, "the cave does not fit in the scratch memory")
+  return words
+end
+
+-- Each hook's entry is three words: lis, ori, b.
+local function entry(i)
+  return CAVE + (i - 1) * 12
+end
+
+local function ours(hook, word)
+  if not word or word & 0xFC000003 ~= 0x48000001 then return false end
+  local offset = word & 0x03FFFFFC
+  if offset >= 0x02000000 then offset = offset - 0x04000000 end
+  local target = (hook + offset) & 0xFFFFFFFF
+  return target >= 0x80001800 and target < 0x80003000
+end
+
+local cave = nil
+
+local function install()
+  for _, hook in ipairs(HOOKS) do
+    local word = mem.u32(hook[1])
+    if word ~= BLRL and not ours(hook[1], word) then
+      return
+    end
+  end
+  cave = cave or cave_words()
+  mem.ensure_code(CAVE, cave)
+  local changed = false
+  for i, hook in ipairs(HOOKS) do
+    changed = mem.ensure_code(hook[1], asm.branch(hook[1], entry(i), true)) or changed
+  end
+  if changed then
+    log("hooks installed on the task runner's displayer calls, cave at", mem.hex(CAVE))
+  end
+end
+
+local function uninstall()
+  for _, hook in ipairs(HOOKS) do
+    if ours(hook[1], mem.u32(hook[1])) then
+      mem.write_code(hook[1], BLRL)
+    end
+  end
+end
+
+function on_load()
+  if is_this_game() then
+    install()
+  else
+    warn("unexpected code at the task runner's displayer calls (80071310...): is this Sonic "
+         .. "Adventure 2: Battle NTSC-U?")
+  end
+end
+
+function on_state_loaded()
+  if is_this_game() then
+    install()
+  end
+end
+
+function on_unload()
+  uninstall()
+end
