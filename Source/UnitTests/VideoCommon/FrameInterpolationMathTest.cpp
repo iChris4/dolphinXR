@@ -1559,6 +1559,9 @@ TEST(FrameInterpolationStillJumps, HalfAMeterOrTwoPercentOfTheDistance)
   EXPECT_TRUE(from_still(at(0, 0, -3000), at(272, 0, -3000), 40.0f));
   // No scale known (1 unit a meter): the distance's 2%.
   EXPECT_FALSE(from_still(at(0, 0, -1000), at(15, 0, -1000), 1.0f));
+  // A partner without a step of its own (it had just appeared) counts as still: Weapons Bed's ring
+  // shadows, brought in and dropped by the culling as the camera turned, paired 180 units apart.
+  EXPECT_TRUE(from_still(at(-60, -40, -400), at(120, -40, -400), 40.0f));
 }
 
 // Sonic Adventure 2's Mad Space: scan lines slide 2.2 units a frame, then one goes back to its

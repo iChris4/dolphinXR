@@ -3046,10 +3046,22 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // that looks the same (a barrier that came into view paired with one that left it: Sonic
       // Adventure 2's Radical Highway). One that slid steadily does not jump far off its course:
       // the game sent it back to its start, or gave its slot to another one (Mad Space's scan
-      // lines). Drawn as in the frame, without a prediction for the next one.
-      if (draw.camera >= 0 && partner.has_prediction &&
-          JumpedOffCourse(partner_transform, previous_predictions[match[i]], draw.transform, upm))
+      // lines). A partner without a step of its own (it had just appeared: brought in by the
+      // culling as the camera turned) counts as still (SA2B VR: Weapons Bed's ring shadows paired
+      // 180 units apart). Drawn as in the frame. Off course, without a prediction for the next
+      // one; from a partner that had just appeared, with this step as its prediction: a fast draw
+      // that just came into view blends from the next frame (without it, it had no step again
+      // then, and was refused every frame).
+      const Affine& partner_course =
+          partner.has_prediction ? previous_predictions[match[i]] : partner_transform;
+      if (draw.camera >= 0 &&
+          JumpedOffCourse(partner_transform, partner_course, draw.transform, upm))
       {
+        if (!partner.has_prediction)
+        {
+          draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
+          draw.has_prediction = true;
+        }
         ++frame.jumps;
         continue;
       }
