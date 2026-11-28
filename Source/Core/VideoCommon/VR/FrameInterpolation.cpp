@@ -30,6 +30,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/Thread.h"
 #include "Common/Timer.h"
+#include "Core/HW/VideoInterface.h"
 #include "Core/System.h"
 #include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/AbstractGfx.h"
@@ -540,6 +541,9 @@ public:
   // The replays asked for per second, and whether the display's own rate gave it.
   double GetRate() const { return m_rate_hz.load(std::memory_order_relaxed); }
   bool KnowsDisplay() const { return m_knows_display.load(std::memory_order_relaxed); }
+  // When the last tick was due (ns on its clock): the playback clock takes its steps as the
+  // display's (the video thread serves the request later, by a varying delay).
+  u64 GetTickNs() const { return m_tick_ns.load(std::memory_order_acquire); }
 
 private:
   void Loop()
@@ -568,6 +572,10 @@ private:
       if (next < now)
         next = now;
       timer.SleepUntil(next);
+      m_tick_ns.store(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           next.time_since_epoch())
+                                           .count()),
+                      std::memory_order_release);
       if (m_pending.exchange(true, std::memory_order_acq_rel))
         m_late.fetch_add(1, std::memory_order_relaxed);
       Core::System::GetInstance().GetFifo().WakeGpuThread();
@@ -580,6 +588,7 @@ private:
   std::atomic<u32> m_late{0};
   std::atomic<double> m_rate_hz{0.0};
   std::atomic<bool> m_knows_display{false};
+  std::atomic<u64> m_tick_ns{0};
   int m_setting = 0;
 };
 
@@ -642,12 +651,10 @@ struct Stats
   float weight_min = 1.0f;
   float weight_max = 0.0f;
   double match_us = 0.0;
-  // Timing diagnostics: time between seals, the seal's offset from its boundary (> 0: late), and
-  // replays that found the frame fully shown (weight clamped at 1).
+  // Timing diagnostics: time between seals, and replays that found the frame fully shown (weight
+  // clamped at 1).
   double seal_interval_min = 1e12;
   double seal_interval_max = 0.0;
-  double seal_offset_min = 1e12;
-  double seal_offset_max = -1e12;
   u32 held_at_one = 0;
   // Encode phases: the frame's draws, the XFB pass, the eye blit and submit (max over the window).
   double draws_us = 0.0, xfb_us = 0.0, submit_us = 0.0;
@@ -689,6 +696,10 @@ struct State
   u64 last_seal_us = 0;
   ReplayTargets targets;
   PlaybackClock clock;
+  // The game's own timeline (PlaybackClock): the newest frame's blend window starts at scene_ns;
+  // scene_seal_us is that frame's seal.
+  u64 scene_ns = 0;
+  u64 scene_seal_us = 0;
   Stats stats;
   // Families (RetainedDraw::family_id) of meshes the game builds itself whose vertex count changes
   // (particle systems), with the frame where it last changed.
@@ -833,6 +844,8 @@ void StopRecording()
   s.recording = false;
   ResetFrames();
   s.clock.Reset();
+  s.scene_ns = 0;
+  s.scene_seal_us = 0;
   // A new scene (a savestate, another game) gets its own chance: no GPU overload backoff.
   s.backoff_until_us = 0;
   s.backoff_us = 0;
@@ -908,8 +921,13 @@ void LogStats()
   if (now - st.window_start_us < LOG_INTERVAL_US)
     return;
 
+  const PlaybackClock::Diagnostics playback = s.clock.TakeDiagnostics();
   if (g_ActiveConfig.vr_frame_interpolation_log && s.active)
   {
+    // The clock's closest sample to each end of its blend window (none: 0).
+    const auto RoomMs = [](s64 ns) {
+      return ns == std::numeric_limits<s64>::max() ? 0.0 : static_cast<double>(ns) / 1e6;
+    };
     std::string unsafe_reasons;
     for (size_t i = 1; i < st.unsafe_reasons.size(); ++i)
     {
@@ -936,8 +954,9 @@ void LogStats()
         "{:.0f} at {:.0f}) "
         "match={:.3f}ms | "
         "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
-        "seal interval min={:.1f} max={:.1f}ms, seal-boundary min={:.1f} max={:.1f}ms, "
-        "period={:.2f}ms, held at 1={} | phases avg draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
+        "seal interval min={:.1f} max={:.1f}ms, frame={:.2f}ms, held at 1={} | playback room "
+        "start={:.2f} end={:.2f}ms, shifted={} snapped={} irregular={} horizon={} | phases avg "
+        "draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
         "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f} "
         "vertices={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
@@ -957,8 +976,10 @@ void LogStats()
         st.match_us / frames / 1000.0, st.replays ? st.encode_us / st.replays / 1000.0 : 0.0,
         st.encode_us_max / 1000.0, retained[0] / 1024, retained[1] / 1024, retained[2] / 1024,
         st.drops, st.seal_interval_min / 1000.0, st.seal_interval_max / 1000.0,
-        st.seal_offset_min / 1000.0, st.seal_offset_max / 1000.0, s.clock.GetPeriodUs() / 1000.0,
-        st.held_at_one, st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
+        static_cast<double>(s.clock.GetIntervalNs()) / 1e6, st.held_at_one,
+        RoomMs(playback.min_from_start), RoomMs(playback.min_to_end), playback.shifted,
+        playback.snapped, playback.display_irregular, playback.horizon_jumps,
+        st.replays ? st.draws_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.xfb_us / st.replays / 1000.0 : 0.0,
         st.replays ? st.submit_us / st.replays / 1000.0 : 0.0, st.draws_us_max / 1000.0,
         st.submit_us_max / 1000.0,
@@ -1500,9 +1521,28 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
   const bool headset = kind == ReplayKind::Headset && request;
   const OpenXRManager::ReplayViews views =
       headset ? g_openxr->PrepareReplayViews(request->views) : OpenXRManager::ReplayViews{};
-  // Where between the previous frame and this one the replay is (the self-test draws the frame).
-  float weight =
-      kind == ReplayKind::SelfTest ? 1.0f : s_state.clock.GetWeight(Common::Timer::NowUs());
+  // Where between the previous frame and this one the replay is (the self-test draws the frame):
+  // the scene time its image shows (PlaybackClock), from the display time of the headset frame or
+  // of the monitor pacer's tick.
+  float weight = 1.0f;
+  if (kind != ReplayKind::SelfTest)
+  {
+    u64 display_ns = 0, period_ns = 0;
+    if (headset)
+    {
+      display_ns = request->display_time > 0 ? static_cast<u64>(request->display_time) : 0;
+      period_ns = static_cast<u64>(g_openxr->GetNativeDisplayPeriodMs() * 1e6);
+    }
+    else if (kind == ReplayKind::Desktop && s_state.pacer.IsRunning())
+    {
+      display_ns = s_state.pacer.GetTickNs();
+      const double rate = s_state.pacer.GetRate();
+      period_ns = rate > 0.0 ? static_cast<u64>(1e9 / rate) : 0;
+    }
+    PlaybackClock& clock = s_state.clock;
+    const u64 scene = clock.SampleTime(display_ns, period_ns, Common::Timer::NowUs() * 1000);
+    weight = InterpolationWeight(scene, clock.GetBoundaryNs(), clock.GetIntervalNs());
+  }
   if (g_ActiveConfig.vr_frame_interpolation_debug_weight >= 0.0f)
     weight = std::min(g_ActiveConfig.vr_frame_interpolation_debug_weight, 1.0f);
   if (!frame.continuous)
@@ -3735,6 +3775,25 @@ void MarkFrameUnsafe(UnsafeReason reason)
 }
 
 // The sealed frame's match is done: its results into the clock and the stats (the video thread).
+// The sealed frame's blend window on the game's own timeline (PlaybackClock): its seal interval in
+// whole VI fields (one for a 60 fps game, two at 30 fps), so the seals' jitter does not move it.
+void BeginScene(State& s, u64 seal_us, bool continuous)
+{
+  const double field_rate = Core::System::GetInstance().GetVideoInterface().GetTargetRefreshRate();
+  const u64 field_ns = static_cast<u64>(1e9 / (field_rate > 1.0 ? field_rate : 60000.0 / 1001.0));
+  u64 interval_ns = field_ns;
+  if (continuous && s.scene_seal_us != 0 && seal_us > s.scene_seal_us)
+  {
+    const double fields =
+        static_cast<double>(seal_us - s.scene_seal_us) * 1000.0 / static_cast<double>(field_ns);
+    interval_ns = field_ns * static_cast<u64>(std::clamp<double>(std::round(fields), 1.0, 8.0));
+  }
+  // Scene time starts at a second, so that it is never 0 (none).
+  s.scene_ns = s.scene_ns == 0 ? 1'000'000'000 : s.scene_ns + interval_ns;
+  s.scene_seal_us = seal_us;
+  s.clock.BeginScene(s.scene_ns, interval_ns, seal_us * 1000, continuous);
+}
+
 void CompleteMatch()
 {
   State& s = s_state;
@@ -3747,7 +3806,7 @@ void CompleteMatch()
     ++st.camera_cuts;
   st.match_us += static_cast<double>(s.match_duration_us);
   s.overload_window_match_us += s.match_duration_us;
-  s.clock.OnSeal(s.match_seal_us, frame.continuous);
+  BeginScene(s, s.match_seal_us, frame.continuous);
   st.matched += frame.matched;
   st.blended += frame.blended;
   st.wrap_cuts += frame.wrap_cuts;
@@ -3819,9 +3878,6 @@ void Seal()
     const double interval = static_cast<double>(now - s.last_seal_us);
     st.seal_interval_min = std::min(st.seal_interval_min, interval);
     st.seal_interval_max = std::max(st.seal_interval_max, interval);
-    const double expected = static_cast<double>(s.clock.GetBoundaryUs()) + s.clock.GetPeriodUs();
-    st.seal_offset_min = std::min(st.seal_offset_min, static_cast<double>(now) - expected);
-    st.seal_offset_max = std::max(st.seal_offset_max, static_cast<double>(now) - expected);
   }
   s.last_seal_us = now;
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
@@ -3882,7 +3938,7 @@ void Seal()
   else
   {
     frame.continuous = false;
-    s.clock.OnSeal(now, false);
+    BeginScene(s, now, false);
   }
   BeginRecording();
   UpdateAvailability();
@@ -4048,6 +4104,8 @@ void Shutdown()
   s.self_test_pending = false;
   s.emulation_running = true;
   s.clock.Reset();
+  s.scene_ns = 0;
+  s.scene_seal_us = 0;
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
   s.replay_gpu_work = {};

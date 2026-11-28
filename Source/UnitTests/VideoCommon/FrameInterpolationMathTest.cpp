@@ -763,60 +763,157 @@ TEST(FrameInterpolationMatch, PalettesPairByTheirRows)
             (std::vector<s32>{-1}));
 }
 
-TEST(FrameInterpolationClock, SteadyFramesBlendOverOnePeriod)
+TEST(FrameInterpolationClock, WeightInTheNewestWindow)
 {
-  PlaybackClock clock;
-  u64 t = 1'000'000;
-  clock.OnSeal(t, false);
-  EXPECT_EQ(clock.GetWeight(t + 5000), 1.0f);  // no previous frame
-  for (int i = 0; i < 30; ++i)
-  {
-    t += 16667;
-    clock.OnSeal(t, true);
-  }
-  EXPECT_NEAR(clock.GetPeriodUs(), 16667.0, 50.0);
-  const u64 b = clock.GetBoundaryUs();
-  EXPECT_FLOAT_EQ(clock.GetWeight(b), 0.0f);
-  EXPECT_NEAR(clock.GetWeight(b + 8333), 0.5f, 0.01f);
-  EXPECT_FLOAT_EQ(clock.GetWeight(b + 40000), 1.0f);  // never extrapolated
-  EXPECT_FLOAT_EQ(clock.GetWeight(b - 3000), 0.0f);
+  const u64 boundary = 2'000'000'000, interval = 16'683'350;
+  EXPECT_FLOAT_EQ(InterpolationWeight(boundary - 1'000'000, boundary, interval), 0.0f);
+  EXPECT_FLOAT_EQ(InterpolationWeight(boundary, boundary, interval), 0.0f);
+  EXPECT_NEAR(InterpolationWeight(boundary + interval / 2, boundary, interval), 0.5f, 1e-6f);
+  // Never extrapolated.
+  EXPECT_FLOAT_EQ(InterpolationWeight(boundary + 2 * interval, boundary, interval), 1.0f);
+  // Nothing known: the frame as it is.
+  EXPECT_FLOAT_EQ(InterpolationWeight(0, boundary, interval), 1.0f);
+  EXPECT_FLOAT_EQ(InterpolationWeight(boundary, 0, interval), 1.0f);
 }
 
-TEST(FrameInterpolationClock, EachBlendStartsAtItsSeal)
+namespace
 {
+// A game at 59.94 fps (fields_per_frame fields a frame) whose frames are sealed up to 3 ms late,
+// later and later by seal_drift_ns_per_s, and a display at display_hz whose images are drawn up to
+// 2 ms after their tick. For each image, the moment of the game it shows (the newest window's
+// boundary plus its weight times the interval), with this clock and with the one before it (each
+// blend started at its seal and ran for the measured frame period: the render time sampled).
+struct PlaybackRun
+{
+  std::vector<double> shown_ms;
+  std::vector<double> before_ms;
+  double period_ms = 0.0;
+  PlaybackClock::Diagnostics diagnostics;
+};
+
+PlaybackRun RunPlayback(double display_hz, double seconds, u64 fields_per_frame = 1,
+                        s64 seal_drift_ns_per_s = 0)
+{
+  constexpr u64 FIELD_NS = 16'683'350;
   PlaybackClock clock;
-  u64 t = 1'000'000;
-  clock.OnSeal(t, false);
-  for (int i = 0; i < 30; ++i)
+  PlaybackRun run;
+  const u64 period = static_cast<u64>(1e9 / display_hz);
+  run.period_ms = static_cast<double>(period) / 1e6;
+  const u64 interval = FIELD_NS * fields_per_frame;
+  u64 state = 12345;
+  const auto jitter = [&state](u64 range) {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return (state >> 33) % (range + 1);
+  };
+  const u64 start = 1'000'000'000;
+  u64 next_frame = 0;
+  u64 boundary = 0, newest_seal = 0;
+  for (u64 display = start; display < start + static_cast<u64>(seconds * 1e9); display += period)
   {
-    t += 16667;
-    clock.OnSeal(t, true);
+    const u64 render = display + jitter(2'000'000);
+    // The frames sealed before this image is drawn.
+    while (true)
+    {
+      const u64 frame_time = start + next_frame * interval;
+      const s64 drift =
+          seal_drift_ns_per_s * static_cast<s64>((frame_time - start) / 1'000'000) / 1000;
+      const u64 seal = frame_time + jitter(3'000'000) + static_cast<u64>(std::max<s64>(drift, 0));
+      if (seal > render)
+        break;
+      boundary = boundary == 0 ? start : boundary + interval;
+      newest_seal = seal;
+      clock.BeginScene(boundary, interval, seal, next_frame != 0);
+      ++next_frame;
+    }
+    if (boundary == 0)
+      continue;
+    const u64 scene = clock.SampleTime(display, period, render);
+    const float weight = InterpolationWeight(scene, boundary, interval);
+    run.shown_ms.push_back((static_cast<double>(boundary) + weight * interval) / 1e6);
+    const double before_weight =
+        std::min(static_cast<double>(render - newest_seal) / static_cast<double>(interval), 1.0);
+    run.before_ms.push_back((static_cast<double>(boundary) + before_weight * interval) / 1e6);
+    const PlaybackClock::Diagnostics d = clock.TakeDiagnostics();
+    run.diagnostics.shifted += d.shifted;
+    run.diagnostics.snapped += d.snapped;
+    run.diagnostics.display_irregular += d.display_irregular;
+    run.diagnostics.horizon_jumps += d.horizon_jumps;
   }
-  // Seal jitter: a late seal starts its blend from the previous frame, where the last blend
-  // ended, instead of jumping ahead.
-  const u64 late = t + 16667 + 3000;
-  clock.OnSeal(late, true);
-  EXPECT_EQ(clock.GetBoundaryUs(), late);
-  EXPECT_FLOAT_EQ(clock.GetWeight(late), 0.0f);
-  // Jitter does not move the period much.
-  EXPECT_NEAR(clock.GetPeriodUs(), 16667.0, 300.0);
-  // A cut (not continuous) shows the frame at once.
-  clock.OnSeal(late + 16667, false);
-  EXPECT_FLOAT_EQ(clock.GetWeight(late + 16667 + 1000), 1.0f);
+  return run;
 }
 
-TEST(FrameInterpolationClock, ThirtyFpsGames)
+// How far the steps of what is shown are from the display's own, on average and at worst, after
+// the first two seconds.
+std::pair<double, double> StepErrors(const std::vector<double>& shown, double period_ms,
+                                     double display_hz)
+{
+  double sum = 0.0, worst = 0.0;
+  size_t count = 0;
+  for (size_t i = static_cast<size_t>(2.0 * display_hz); i < shown.size(); ++i)
+  {
+    const double error = std::abs(shown[i] - shown[i - 1] - period_ms);
+    sum += error;
+    worst = std::max(worst, error);
+    ++count;
+  }
+  return {count ? sum / count : 0.0, worst};
+}
+}  // namespace
+
+// The display at twice the game's field rate (no drift between them), and at a little more.
+constexpr double TWO_FIELDS_HZ = 2e9 / 16'683'350.0;
+
+// Before this clock, the scene shown moved by the render times' and the seals' jitter: steps of
+// 8.3 ms +-2-3 ms. Now each is the display's own, but for small recentring shifts and the rare
+// image whose frame is not sealed yet.
+TEST(FrameInterpolationClock, ShownStepsAreTheDisplaysOwn)
+{
+  for (const double hz : {TWO_FIELDS_HZ, TWO_FIELDS_HZ * 0.75})
+  {
+    const PlaybackRun run = RunPlayback(hz, 20.0);
+    const auto [mean, worst] = StepErrors(run.shown_ms, run.period_ms, hz);
+    const auto [before_mean, before_worst] = StepErrors(run.before_ms, run.period_ms, hz);
+    EXPECT_LT(mean, 0.1) << hz << " Hz";
+    EXPECT_LT(mean * 10.0, before_mean) << hz << " Hz";
+    EXPECT_LT(worst, before_worst) << hz << " Hz";
+    EXPECT_EQ(run.diagnostics.display_irregular, 0u);
+    EXPECT_EQ(run.diagnostics.horizon_jumps, 0u);
+  }
+  // A 30 fps game: four images a frame.
+  const PlaybackRun thirty = RunPlayback(TWO_FIELDS_HZ, 20.0, 2);
+  EXPECT_LT(StepErrors(thirty.shown_ms, thirty.period_ms, TWO_FIELDS_HZ).first, 0.1);
+}
+
+// Dolphin's game is not paced to the headset: a 120 Hz display runs 0.1% faster than a 59.94 fps
+// game (1 ms a second), and seals can move for good. Playback follows by recentring and snapping:
+// never backwards, and still steadier than before.
+TEST(FrameInterpolationClock, FollowsDrift)
+{
+  for (const PlaybackRun& run :
+       {RunPlayback(120.0, 30.0), RunPlayback(119.9, 30.0), RunPlayback(90.0, 30.0),
+        RunPlayback(TWO_FIELDS_HZ, 30.0, 1, 1'000'000)})
+  {
+    const double hz = 1000.0 / run.period_ms;
+    for (size_t i = 1; i < run.shown_ms.size(); ++i)
+      EXPECT_GE(run.shown_ms[i], run.shown_ms[i - 1]) << hz << " Hz, image " << i;
+    const auto [mean, worst] = StepErrors(run.shown_ms, run.period_ms, hz);
+    const auto [before_mean, before_worst] = StepErrors(run.before_ms, run.period_ms, hz);
+    EXPECT_LT(mean * 4.0, before_mean) << hz << " Hz";
+    EXPECT_GT(run.diagnostics.shifted + run.diagnostics.snapped, 0u) << hz << " Hz";
+  }
+}
+
+// A cut starts playback again from the frame's seal; an image drawn at the seal shows the
+// previous frame (weight 0), half a frame later half-way.
+TEST(FrameInterpolationClock, ACutStartsAgain)
 {
   PlaybackClock clock;
-  u64 t = 1'000'000;
-  clock.OnSeal(t, false);
-  for (int i = 0; i < 60; ++i)
-  {
-    t += 33333;
-    clock.OnSeal(t, true);
-  }
-  EXPECT_NEAR(clock.GetPeriodUs(), 33333.0, 500.0);
-  EXPECT_NEAR(clock.GetWeight(clock.GetBoundaryUs() + 16667), 0.5f, 0.02f);
+  const u64 interval = 16'683'350;
+  clock.BeginScene(5'000'000'000, interval, 7'000'000'000, false);
+  EXPECT_EQ(clock.SampleTime(0, 0, 7'000'000'000), 5'000'000'000u);
+  clock.BeginScene(9'000'000'000, interval, 8'000'000'000, false);
+  const u64 scene = clock.SampleTime(0, 0, 8'000'000'000 + interval / 2);
+  EXPECT_NEAR(InterpolationWeight(scene, 9'000'000'000, interval), 0.5f, 1e-3f);
 }
 
 // Auto is the display's exact rate; a cap at or above it too (120 on a 119.88 Hz monitor, so no

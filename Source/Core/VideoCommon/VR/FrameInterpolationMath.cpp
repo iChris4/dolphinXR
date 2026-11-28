@@ -1195,49 +1195,185 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
   return match;
 }
 
-void PlaybackClock::Reset()
+void PlaybackClock::BeginScene(u64 boundary_ns, u64 interval_ns, u64 seal_ns, bool continuous)
 {
-  *this = {};
-}
-
-void PlaybackClock::OnSeal(u64 now_us, bool continuous)
-{
-  constexpr double MIN_PERIOD_US = 6000.0;
-  constexpr double MAX_PERIOD_US = 100000.0;
-  constexpr double DEFAULT_PERIOD_US = 1'000'000.0 / 60.0;
-
-  if (m_period_us <= 0.0)
-    m_period_us = DEFAULT_PERIOD_US;
-
-  if (m_last_seal_us != 0 && now_us > m_last_seal_us && continuous)
+  if (!continuous || boundary_ns <= m_newest_boundary || seal_ns < m_seal_time)
   {
-    // The game's frame period: followed slowly through seal jitter, quickly through a change of
-    // frame rate (a 30 fps game settles on 33 ms).
-    const double interval = static_cast<double>(now_us - m_last_seal_us);
-    if (interval > 0.4 * m_period_us && interval < 3.0 * m_period_us)
+    m_anchored = false;
+    m_early_cycles = 0;
+    m_late_cycles = 0;
+  }
+  else
+  {
+    m_early_cycles = PushCycle(m_early_cycles, m_cycle_early);
+    m_late_cycles = PushCycle(m_late_cycles, m_cycle_late);
+    if (m_cycle_from_start != NONE)
     {
-      const double rate = std::abs(interval - m_period_us) > 0.25 * m_period_us ? 0.2 : 0.05;
-      m_period_us =
-          std::clamp((1.0 - rate) * m_period_us + rate * interval, MIN_PERIOD_US, MAX_PERIOD_US);
+      m_from_start.Add(m_cycle_from_start);
+      m_to_end.Add(m_cycle_to_end);
     }
   }
-  m_last_seal_us = now_us;
-
-  // Each frame's blend starts at its seal: the previous blend has then just reached its frame
-  // (when the seal interval matches the period), so the scene goes on from there. Keeping a
-  // fixed cadence instead held the frame (weight 1) whenever seals ran late of it, then jumped.
-  m_boundary_us = now_us;
-  m_continuous = continuous;
+  m_cycle_early = false;
+  m_cycle_late = false;
+  m_cycle_from_start = NONE;
+  m_cycle_to_end = NONE;
+  m_newest_boundary = boundary_ns;
+  m_interval = interval_ns;
+  m_seal_time = seal_ns;
 }
 
-float PlaybackClock::GetWeight(u64 now_us) const
+u64 PlaybackClock::SampleTime(u64 display_ns, u64 period_ns, u64 now_ns)
 {
-  if (!m_continuous || m_period_us <= 0.0 || m_boundary_us == 0)
+  if (m_newest_boundary == 0 || m_interval == 0)
+    return 0;
+  const s64 interval = static_cast<s64>(m_interval);
+  const s64 start = static_cast<s64>(m_newest_boundary);
+  const s64 render = static_cast<s64>(now_ns);
+  s64 scene;
+  if (!m_anchored || render < m_last_render)
+  {
+    scene = start + std::clamp<s64>(render - static_cast<s64>(m_seal_time), 0, interval);
+    m_anchored = true;
+    m_pending = 0;
+    StartWindow(render);
+  }
+  else
+  {
+    const s64 period = period_ns != 0 ? static_cast<s64>(period_ns) : DEFAULT_PERIOD_NS;
+    s64 step = render - m_last_render;
+    if (display_ns != 0 && m_last_display != 0)
+    {
+      const s64 display_step = static_cast<s64>(display_ns) - static_cast<s64>(m_last_display);
+      const s64 periods = display_step >= 0 ? (display_step + period / 2) / period : 0;
+      if (display_step == 0)
+      {
+        // The same display time again shows the same scene.
+        step = 0;
+      }
+      else if (display_step < 0 || std::llabs(display_step - periods * period) > period / 16)
+      {
+        ++m_diagnostics.display_irregular;
+      }
+      else if (std::llabs(display_step - step) > period * 3 / 4)
+      {
+        ++m_diagnostics.horizon_jumps;
+      }
+      else
+      {
+        step = display_step;
+      }
+    }
+    scene = m_scene + step;
+    if (m_pending != 0)
+    {
+      const s64 limit = period / 50;
+      const s64 shift = std::max(std::clamp(m_pending, -limit, limit), -step);
+      scene += shift;
+      m_pending -= shift;
+      ++m_diagnostics.shifted;
+      m_adjusted_in_window = true;
+    }
+    if (scene < start - interval)
+    {
+      // More than a whole frame behind (the game got faster): rejoin the newest blend.
+      scene = start;
+      m_pending = 0;
+      m_adjusted_in_window = true;
+    }
+    else if (scene < start - SNAP_NS)
+    {
+      m_cycle_early = true;
+      if (Persistent(m_early_cycles, m_late_cycles != 0 || m_cycle_late))
+        Snap(scene, start);
+    }
+    else if (scene > start + interval + SNAP_NS)
+    {
+      m_cycle_late = true;
+      if (Persistent(m_late_cycles, m_early_cycles != 0 || m_cycle_early))
+        Snap(scene, start + interval);
+    }
+  }
+  m_last_render = render;
+  m_last_display = display_ns;
+  m_scene = scene;
+
+  const s64 from_start = scene - start;
+  const s64 to_end = start + interval - scene;
+  m_cycle_from_start = std::min(m_cycle_from_start, from_start);
+  m_cycle_to_end = std::min(m_cycle_to_end, to_end);
+  m_diagnostics.min_from_start = std::min(m_diagnostics.min_from_start, from_start);
+  m_diagnostics.min_to_end = std::min(m_diagnostics.min_to_end, to_end);
+  if (render - m_window_start >= WINDOW_NS)
+  {
+    if (!m_adjusted_in_window && m_from_start.Full() && m_to_end.Full())
+    {
+      const s64 imbalance = (m_to_end.Value() - m_from_start.Value()) / 2;
+      if (std::llabs(imbalance) > DEADBAND_NS)
+        m_pending = imbalance;
+    }
+    StartWindow(render);
+  }
+  return static_cast<u64>(std::max<s64>(scene, 1));
+}
+
+PlaybackClock::Diagnostics PlaybackClock::TakeDiagnostics()
+{
+  const Diagnostics taken = m_diagnostics;
+  m_diagnostics = {};
+  return taken;
+}
+
+void PlaybackClock::SixthLowest::Add(s64 value)
+{
+  u32 at = std::min(count, RANK);
+  while (at > 0 && lowest[at - 1] > value)
+  {
+    if (at < RANK)
+      lowest[at] = lowest[at - 1];
+    --at;
+  }
+  if (at < RANK)
+    lowest[at] = value;
+  ++count;
+}
+
+u32 PlaybackClock::PushCycle(u32 history, bool clamped)
+{
+  return ((history << 1) | (clamped ? 1u : 0u)) & ((1u << SNAP_CYCLES) - 1);
+}
+
+bool PlaybackClock::Persistent(u32 history, bool other_side)
+{
+  u32 clamps = 1;
+  for (u32 bits = history & ((1u << (SNAP_CYCLES - 1)) - 1); bits != 0; bits &= bits - 1)
+    ++clamps;
+  return !other_side && clamps >= SNAP_CLAMPS;
+}
+
+void PlaybackClock::Snap(s64& scene, s64 to)
+{
+  scene = to;
+  m_pending = 0;
+  m_adjusted_in_window = true;
+  ++m_diagnostics.snapped;
+}
+
+void PlaybackClock::StartWindow(s64 render)
+{
+  m_window_start = render;
+  m_from_start = {};
+  m_to_end = {};
+  m_adjusted_in_window = false;
+}
+
+float InterpolationWeight(u64 sample_ns, u64 boundary_ns, u64 interval_ns)
+{
+  if (sample_ns == 0 || boundary_ns == 0 || interval_ns == 0)
     return 1.0f;
-  if (now_us <= m_boundary_us)
+  if (sample_ns <= boundary_ns)
     return 0.0f;
-  const double w = static_cast<double>(now_us - m_boundary_us) / m_period_us;
-  return static_cast<float>(std::min(w, 1.0));
+  return static_cast<float>(std::min(
+      static_cast<double>(sample_ns - boundary_ns) / static_cast<double>(interval_ns), 1.0));
 }
 
 bool SameView(const Affine& a, const Affine& b)

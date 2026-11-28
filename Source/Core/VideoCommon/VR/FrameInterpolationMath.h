@@ -194,9 +194,6 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                              std::span<const MatchEntry> current, const TranslationGate& gate,
                              MatchStats* stats = nullptr);
 
-// When the game frames are shown. From its seal, replays blend from the previous frame (weight 0)
-// to the sealed one (weight 1) over one frame period (the game's, measured): the scene is shown
-// one frame late, and never extrapolated.
 // Whether a draw's matrix is a view a patch read (the same rotation within 1e-4; the translation
 // within a ten-thousandth of its length plus 0.01: the game inverts its camera in single precision,
 // a patch in double).
@@ -342,22 +339,119 @@ std::optional<std::vector<float>> FollowNearestBlended(std::span<const float> no
                                                        std::span<const BlendedMesh> meshes,
                                                        u64 max_tests, u64* tests_done = nullptr);
 
+// Which moment of the game each replayed image shows. Adapted from Wiicompiled VR's aurora
+// (aurora-main/lib/stereo_interpolation.hpp, commit ba583c7, MIT licence, Copyright (c) 2022 Luke
+// Street and contributors), as SA2B VR and SADX VR use it.
+//
+// Scene time is the game's own: each sealed frame's blend window is [boundary, boundary +
+// interval], one window after the other. The image the display shows at display time d shows the
+// scene a playback delay earlier, so the scene advances exactly as the display does, however late
+// the video thread starts that image (its own wake time carried every step's scheduling jitter;
+// before this clock, each blend also started at its seal, so seal jitter changed the speed).
+//
+// Only the display time's steps are used, never its absolute value. A step that is not a whole
+// number of display periods, or that disagrees with the render step by more than three quarters of
+// one (the runtime moved its prediction horizon), is replaced by the render step.
+//
+// Only the newest pair of frames is kept, so an image can only show the window that is newest when
+// it is drawn: a sample before it shows the window's start (the previous frame, early) and one past
+// it its end (the newest frame, held). Playback starts as if each blend began at its seal; once a
+// window (about a second) has passed without a correction, it is moved, by at most 2% of a display
+// period per image, halfway towards whichever end had more room. Room is measured per seal cycle
+// (its closest sample to each end), and the sixth-closest cycle counts, so a few hitches do not
+// move it. When seals have moved for good (a clamp deeper than SNAP_NS in three of the last six
+// seal cycles, all on the same side), playback is set to the clamped end at once: the image shows
+// that end either way. A cut, or playback more than a whole frame behind, starts again; scene time
+// never moves backwards on screen, and a stalled game holds its newest frame, never extrapolated.
+//
+// Times are nanoseconds.
 class PlaybackClock
 {
 public:
-  void Reset();
-  // A frame was sealed at now_us. continuous: it follows the previous sealed frame.
-  void OnSeal(u64 now_us, bool continuous);
-  float GetWeight(u64 now_us) const;
-  double GetPeriodUs() const { return m_period_us; }
-  u64 GetBoundaryUs() const { return m_boundary_us; }
+  // Counters for the log, taken (and cleared) once per interval.
+  struct Diagnostics
+  {
+    // From a sample to the start and to the end of the blend window it fell in, lowest seen;
+    // negative when it was clamped to that end.
+    s64 min_from_start = std::numeric_limits<s64>::max();
+    s64 min_to_end = std::numeric_limits<s64>::max();
+    // Samples moved to recentre playback, and set to the clamped end after seals moved for good.
+    u32 shifted = 0;
+    u32 snapped = 0;
+    // Display steps that were not whole display periods, and that disagreed with the render step.
+    u32 display_irregular = 0;
+    u32 horizon_jumps = 0;
+  };
+
+  static constexpr s64 WINDOW_NS = 1'000'000'000;
+  // Smaller imbalances are left alone.
+  static constexpr s64 DEADBAND_NS = 250'000;
+  static constexpr s64 SNAP_NS = 2'000'000;
+  static constexpr u32 SNAP_CYCLES = 6;
+  static constexpr u32 SNAP_CLAMPS = 3;
+  // When the display period is unknown.
+  static constexpr s64 DEFAULT_PERIOD_NS = 11'111'111;
+
+  void Reset() { *this = {}; }
+  // A sealed frame: the samples blend into it over [boundary, boundary + interval] of scene time.
+  // seal_ns: when it was sealed, on the clock of SampleTime's now_ns. continuous: it follows the
+  // previous sealed frame.
+  void BeginScene(u64 boundary_ns, u64 interval_ns, u64 seal_ns, bool continuous);
+  // The scene time to show in an image displayed at display_ns (0 when unknown) on a display
+  // refreshing every period_ns (0 when unknown), drawn at now_ns. Zero before any frame.
+  u64 SampleTime(u64 display_ns, u64 period_ns, u64 now_ns);
+  Diagnostics TakeDiagnostics();
+  u64 GetBoundaryNs() const { return m_newest_boundary; }
+  u64 GetIntervalNs() const { return m_interval; }
 
 private:
-  double m_period_us = 0.0;
-  u64 m_boundary_us = 0;
-  u64 m_last_seal_us = 0;
-  bool m_continuous = false;
+  static constexpr s64 NONE = std::numeric_limits<s64>::max();
+
+  // The sixth-lowest of the seal cycles' room in a window: five hitched cycles do not count.
+  struct SixthLowest
+  {
+    static constexpr u32 RANK = 6;
+    std::array<s64, RANK> lowest{};
+    u32 count = 0;
+    void Add(s64 value);
+    bool Full() const { return count >= RANK; }
+    s64 Value() const { return lowest[RANK - 1]; }
+  };
+
+  // Seal-cycle history: one bit per cycle, the newest lowest.
+  static u32 PushCycle(u32 history, bool clamped);
+  // This cycle's deep clamp and those of the previous cycles of the history, when the other side
+  // had none.
+  static bool Persistent(u32 history, bool other_side);
+  void Snap(s64& scene, s64 to);
+  void StartWindow(s64 render);
+
+  u64 m_newest_boundary = 0;
+  u64 m_interval = 0;
+  u64 m_seal_time = 0;
+  bool m_anchored = false;
+  s64 m_scene = 0;
+  s64 m_last_render = 0;
+  u64 m_last_display = 0;
+  s64 m_pending = 0;
+  s64 m_window_start = 0;
+  SixthLowest m_from_start;
+  SixthLowest m_to_end;
+  // This seal cycle's closest sample to each end of its window.
+  s64 m_cycle_from_start = NONE;
+  s64 m_cycle_to_end = NONE;
+  bool m_adjusted_in_window = false;
+  // Per side, the recent seal cycles with a clamp deeper than SNAP_NS, and this cycle's.
+  u32 m_early_cycles = 0;
+  u32 m_late_cycles = 0;
+  bool m_cycle_early = false;
+  bool m_cycle_late = false;
+  Diagnostics m_diagnostics{};
 };
+
+// The weight of a sample of scene time in the newest frame's blend window: 0 = the previous frame,
+// 1 = the newest (also when the sample or the window is unknown).
+float InterpolationWeight(u64 sample_ns, u64 boundary_ns, u64 interval_ns);
 
 // On a monitor: the replays a second for [Enhancements] FrameInterpolationRate (setting: < 0 Auto,
 // else a cap in Hz) on a display refreshing at display_hz (0: unknown) whose host reports
