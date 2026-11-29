@@ -885,7 +885,8 @@ const char* ComputeInactiveReason(bool* self_test, bool* desktop)
       return "no XR pacing thread";
   }
   if (!g_vertex_manager || !g_vertex_manager->SupportsFrameRetention())
-    return "this video backend cannot keep frames (D3D12, or Vulkan without its recording worker)";
+    return "this video backend cannot keep frames (it needs D3D12, or Vulkan without its "
+           "recording worker)";
   if (!g_framebuffer_manager || g_framebuffer_manager->HasEFBCoverage())
     return "passthrough coverage is not replayed yet";
   if (g_framebuffer_manager->IsEFBMultisampled() &&
@@ -1049,28 +1050,21 @@ void LogStats()
     const double frames = std::max<u32>(st.sealed, 1);
     INFO_LOG_FMT(
         OPENXR,
-        "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
-        "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
-        "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
-        "stretch last={} shape changed={} reordered={} followers={:.1f} layers={:.1f} "
-        "settled={:.1f} "
-        "scoped={:.1f} points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} "
-        "characters={:.1f} parts={:.1f} part pairs kept={} unplaced={} stepped={} "
-        "anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
-        "pieces={:.1f} "
-        "same-matrix={:.1f} wrap cuts={} camera cuts={} "
-        "cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; none: {} estimate off, "
-        "{} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} "
-        "next "
-        "{:.0f} at {:.0f}) "
-        "match={:.3f}ms | "
-        "encode avg={:.2f}ms max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | "
-        "seal interval min={:.1f} max={:.1f}ms, frame={:.2f}ms, held at 1={} | playback room "
-        "start={:.2f} end={:.2f}ms, shifted={} snapped={} irregular={} horizon={} | phases avg "
-        "draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
-        "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f} "
-        "vertices={:.1f} textures={:.1f} blended={:.1f}{}",
+        "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
+        "avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} interpolable={:.0f} "
+        "matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} stretch last={} shape "
+        "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
+        "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
+        "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
+        "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} pieces={:.1f} "
+        "same-matrix={:.1f} wrap cuts={} camera cuts={} cameras={}/{} (game {}: estimate agreed "
+        "{} differed {}; far {}; none: {} estimate off, {} few pairs, {} split: pairs {:.0f} "
+        "best {:.0f} at {:.0f} next {:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms "
+        "max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | seal interval min={:.1f} "
+        "max={:.1f}ms, frame={:.2f}ms, held at 1={} | playback room start={:.2f} end={:.2f}ms, "
+        "shifted={} snapped={} irregular={} horizon={} | phases avg draws={:.2f} xfb={:.2f} "
+        "submit={:.2f}ms, max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} "
+        "gs={:.0f} vertices={:.1f} textures={:.1f} blended={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
@@ -1279,7 +1273,7 @@ void TransformNormalRows(const Affine& m, float4* rows)
 // What turns normal matrices with m: the inverse transpose of its 3x3 (identity when singular).
 Affine NormalTransform(const Affine& m)
 {
-  Affine n = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  Affine n = IDENTITY_AFFINE;
   if (const std::optional<Affine> inverse = InvertAffine(m))
   {
     for (size_t r = 0; r < 3; ++r)
@@ -1935,12 +1929,12 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
   g_vertex_manager->RestoreGXConstantBindings();
   return published || kind == ReplayKind::SelfTest;
 }
-}  // namespace
 
-namespace
-{
+// ---- Match ----
+
 // The frame being sealed against the frame sealed before it: which draw each draw continues, and
 // how it is blended (once per frame; replays only evaluate the prepared pairs).
+
 // A draw's viewport: the draws of one camera share it (split screen: one per player).
 u64 ViewportKey(const RetainedDraw& draw)
 {
@@ -1950,24 +1944,24 @@ u64 ViewportKey(const RetainedDraw& draw)
          q(vp.viewport_height) << 48;
 }
 
-// A draw whose vertices the game put in view space itself (an identity matrix): it moves with
-// whatever it is attached to, not necessarily with the world, and does not tell the camera's
-// motion.
-bool IsViewSpaceMesh(const RetainedDraw& d)
+bool IsIdentity(const Affine& m)
 {
-  if (d.rows_mask != 0)
-    return false;
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  for (size_t i = 0; i < IDENTITY.size(); ++i)
+  for (size_t i = 0; i < m.size(); ++i)
   {
-    if (!(std::abs(d.transform[i] - IDENTITY[i]) <= 1.0e-6f))
+    if (!(std::abs(m[i] - IDENTITY_AFFINE[i]) <= 1.0e-6f))
       return false;
   }
   return true;
 }
 
-// A draw's single position matrix (its own, or the only palette matrix its vertices use), or
-// nullopt for a palette of several.
+// A draw whose vertices the game put in view space itself (an identity matrix): it moves with
+// whatever it is attached to, not necessarily with the world, and does not tell the camera's
+// motion.
+bool IsViewSpaceMesh(const RetainedDraw& d)
+{
+  return d.rows_mask == 0 && IsIdentity(d.transform);
+}
+
 // Detect Skybox's verdict (GeometryShaderManager): the geometry shader drops the draw's
 // translations, its own and the eye rows' (the head's and the camera blend's), so the sky stays
 // around the camera.
@@ -1976,6 +1970,8 @@ bool IsSkybox(const RetainedDraw& d)
   return d.skybox;
 }
 
+// A draw's single position matrix (its own, or the only palette matrix its vertices use), or
+// nullopt for a palette of several.
 std::optional<Affine> SingleTransform(const Frame& f, const RetainedDraw& d)
 {
   if (d.rows_mask == 0)
@@ -2007,19 +2003,17 @@ ViewMesh ViewMeshOf(const RetainedDraw& d, u32 draw)
           .draw = draw};
 }
 
-// The game camera's motion per viewport, from the one-matrix draws (or palettes using one matrix)
-// that appear exactly once in both frames (static scenery agrees on it). Sets frame.cameras and
-// each interpolable draw's camera, and returns each previous draw's motion (nullptr: none).
-// A copied mesh's vertex positions (x, y, z a vertex).
-std::vector<float> CopiedPositions(const RetainedDraw& d)
+// The float3 positions of a mesh the game transforms itself (RetainedDraw::cpu_vertices): x, y, z
+// a vertex.
+std::vector<float> PositionsOf(const RetainedDraw& draw)
 {
-  std::vector<float> positions(static_cast<size_t>(d.vertex_count) * 3);
-  for (u32 v = 0; v < d.vertex_count; ++v)
+  std::vector<float> positions(static_cast<size_t>(draw.vertex_count) * 3);
+  for (u32 v = 0; v < draw.vertex_count; ++v)
   {
     std::memcpy(&positions[static_cast<size_t>(v) * 3],
-                d.cpu_vertices.data() + static_cast<size_t>(v) * d.vertex_stride +
-                    d.position_offset,
-                sizeof(float) * 3);
+                draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
+                    draw.position_offset,
+                3 * sizeof(float));
   }
   return positions;
 }
@@ -2147,6 +2141,9 @@ bool SameMotion(const Affine& a, const Affine& b, float translation_tolerance)
   return d2 <= limit * limit;
 }
 
+// The game camera's motion per viewport, from the one-matrix draws (or palettes using one matrix)
+// that appear exactly once in both frames (static scenery agrees on it). Sets frame.cameras and
+// each interpolable draw's camera, and returns each previous draw's motion (nullptr: none).
 // rotations: the motions without their translation, for skyboxes (IsSkybox): they move with the
 // camera, and the eye rows' translation that would take the camera's away is not applied to them.
 // cut: set when a viewport's camera cut (IsCameraCut). The game's camera, when a patch reads it
@@ -2299,11 +2296,11 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
         continue;
       const float* t = &d.match_transform[0];
       const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
-      const std::optional<Affine> fit = FitRigidMotion(CopiedPositions(*p), CopiedPositions(d),
-                                                       0.002f * upm + 1.0e-3f * distance);
+      const std::optional<Affine> fit =
+          FitRigidMotion(PositionsOf(*p), PositionsOf(d), 0.002f * upm + 1.0e-3f * distance);
       if (!fit)
         continue;
-      pair = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, *fit};
+      pair = {IDENTITY_AFFINE, *fit};
     }
     else
     {
@@ -2392,8 +2389,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
         if (HasPositions(previous.draws[i]))
           settled.push_back(ViewMeshOf(previous.draws[i], i));
       }
-      constexpr Affine STILL = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-      found = SharedMeshMotion(settled, meshes_now, previous.engine_step.value_or(STILL));
+      found = SharedMeshMotion(settled, meshes_now, previous.engine_step.value_or(IDENTITY_AFFINE));
       if (found)
         found->view = MultiplyAffine(found->motion, previous.engine_view->view);
     }
@@ -2585,9 +2581,6 @@ void RebasePrevious(Frame& previous, std::span<const Affine* const> motion,
   }
 }
 
-// A view-space mesh against its partner: the same vertices (count, stride, layout), the previous
-// ones taken into the current camera (motion, nullptr: none). Unmoved meshes are left to the
-// camera; false when it cannot be blended.
 // All the pieces' indices.
 u32 TotalIndices(const RetainedDraw& draw)
 {
@@ -2597,6 +2590,9 @@ u32 TotalIndices(const RetainedDraw& draw)
   return total;
 }
 
+// A view-space mesh against its partner: the same vertices (count, stride, layout), the previous
+// ones taken into the current camera (motion, nullptr: none). Unmoved meshes are left to the
+// camera; false when it cannot be blended.
 bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
                         const Affine* motion, float upm)
 {
@@ -2608,8 +2604,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   {
     return false;
   }
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  const Affine& m = motion ? *motion : IDENTITY;
+  const Affine& m = motion ? *motion : IDENTITY_AFFINE;
   const u32 stride = draw.vertex_stride;
   // Whether a vertex moved: float noise of the camera's motion grows with the distance (0.025 at
   // 1000 units). Most meshes stay where the camera puts them.
@@ -2664,15 +2659,10 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
         previous.normals[v * 3 + r] = n[r * 4] * a[0] + n[r * 4 + 1] * a[1] + n[r * 4 + 2] * a[2];
     }
   }
+  const std::vector<float> now = PositionsOf(draw);
   // The same vertices in another order, in place (Crazy Gadget's lit floor bars, which the game
   // lists anew as the lights cycle): still, drawn where the camera puts it.
   {
-    std::vector<float> now(previous.positions.size());
-    for (u32 v = 0; v < draw.vertex_count; ++v)
-    {
-      std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
-                  3 * sizeof(float));
-    }
     const float* t = &draw.match_transform[0];
     const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
     if (ReorderedInPlace(now, previous.positions,
@@ -2707,44 +2697,22 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   // Vertices that jumped: a particle's slot given to a new particle (its previous position put
   // where the others' step takes it), or a shape built anew every frame (Sonic Adventure 2's
   // shield: no blend, it then moves with what it touches).
+  if (!SettleJumpedVertices(now, previous.positions))
+    return false;
+  // Its shape changed (SA2B VR: a shield built anew in another shape each frame): blended vertex
+  // by vertex it was torn apart; it follows what it surrounds instead.
+  if (ShapeChanged(now, previous.positions))
   {
-    std::vector<float> now(previous.positions.size());
-    for (u32 v = 0; v < draw.vertex_count; ++v)
-    {
-      std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
-                  3 * sizeof(float));
-    }
-    if (!SettleJumpedVertices(now, previous.positions))
-      return false;
-    // Its shape changed (SA2B VR: a shield built anew in another shape each frame): blended vertex
-    // by vertex it was torn apart; it follows what it surrounds instead.
-    if (ShapeChanged(now, previous.positions))
-    {
-      ++frame.shape_changes;
-      return false;
-    }
-    previous.turn = FitVertexTurn(previous.positions, now);
-    frame.vertex_turns += previous.turn ? 1 : 0;
+    ++frame.shape_changes;
+    return false;
   }
+  previous.turn = FitVertexTurn(previous.positions, now);
+  frame.vertex_turns += previous.turn ? 1 : 0;
   draw.blend = Blend::Vertices;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
   frame.previous_vertices.push_back(std::move(previous));
   ++frame.vertex_blended;
   return true;
-}
-
-// The float3 positions of a mesh the game moved itself (RetainedDraw::cpu_vertices).
-std::vector<float> PositionsOf(const RetainedDraw& draw)
-{
-  std::vector<float> positions(static_cast<size_t>(draw.vertex_count) * 3);
-  for (u32 v = 0; v < draw.vertex_count; ++v)
-  {
-    std::memcpy(&positions[v * 3],
-                draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
-                    draw.position_offset,
-                3 * sizeof(float));
-  }
-  return positions;
 }
 
 // A mesh the game builds itself whose pair cannot be blended vertex by vertex (its count changes as
@@ -2822,7 +2790,7 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
   constexpr size_t MAX_LAYERS = 64;
   constexpr float LAYER_REACH = 0.75f;
   constexpr float LAYER_STEP = 0.25f;
-  u64 tests_left = 1u << 21;
+  u64 tests_left = MAX_FOLLOW_TESTS;
   // Followers are a character's parts: at most a meter in half-size (SA2B VR: 40 units). Without a
   // known scale, no limit.
   const float max_radius = upm > 1.0f ? upm : 0.0f;
@@ -2933,8 +2901,8 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
     }
     const std::vector<float> now = PositionsOf(d);
     u64 tests = 0;
-    std::optional<std::vector<float>> before = FollowNearestBlended(
-        now, meshes, std::min(MAX_FOLLOW_TESTS, tests_left), &tests, max_radius);
+    std::optional<std::vector<float>> before =
+        FollowNearestBlended(now, meshes, tests_left, &tests, max_radius);
     tests_left -= std::min(tests, tests_left);
     if (!before)
       continue;
@@ -3225,10 +3193,28 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         named_scopes.insert(key);
     }
   }
+  // The step of a game object's point (InterpolationScopes, world space) between the frames, in
+  // this frame's view space through the game's view (the interpolation camera: frame.engine_view,
+  // which the caller checks). Not past 1.6 m a 1/60 s (SA2B VR: 64 units), for a frame of up to
+  // two: a teleport.
+  const auto point_step =
+      [&frame, upm](const std::array<float, 3>& before,
+                    const std::array<float, 3>& now) -> std::optional<std::array<float, 3>> {
+    const Affine& view = frame.engine_view->view;
+    std::array<float, 3> step{};
+    float length2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      for (size_t k = 0; k < 3; ++k)
+        step[r] += view[r * 4 + k] * (now[k] - before[k]);
+      length2 += step[r] * step[r];
+    }
+    if (!(std::sqrt(length2) <= 2.0f * 1.6f * std::max(upm, 0.0001f)))
+      return std::nullopt;
+    return step;
+  };
   // The player characters (InterpolationScopes: the patch marks a player's own task with its
-  // position, and the tasks that descend from it with it as owner): their step between the frames
-  // in this frame's view space, through the game's view (the interpolation camera). Not past
-  // 1.6 m a 1/60 s (SA2B VR: 64 units), for a frame of up to two: a teleport.
+  // position, and the tasks that descend from it with it as owner), with their step.
   struct Character
   {
     u32 id = 0;
@@ -3237,7 +3223,6 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   std::vector<Character> characters;
   if (frame.engine_view)
   {
-    const Affine& view = frame.engine_view->view;
     for (const InterpolationScopes::Point& point : frame.points)
     {
       if (point.scope.kind != InterpolationScopes::Kind::Player ||
@@ -3251,17 +3236,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       });
       if (before == previous.points.end())
         continue;
-      Character c{.id = point.scope.id};
-      float length2 = 0.0f;
-      for (size_t r = 0; r < 3; ++r)
-      {
-        for (size_t k = 0; k < 3; ++k)
-          c.step[r] += view[r * 4 + k] * (point.position[k] - before->position[k]);
-        length2 += c.step[r] * c.step[r];
-      }
-      if (!(std::sqrt(length2) <= 2.0f * 1.6f * std::max(upm, 0.0001f)))
-        continue;
-      characters.push_back(c);
+      if (const auto step = point_step(before->position, point.position))
+        characters.push_back({point.scope.id, *step});
     }
   }
   frame.characters = static_cast<u32>(characters.size());
@@ -3318,8 +3294,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   const std::vector<MatchEntry> previous_entries =
       make_entries(previous, &previous_match, &previous_predictions);
   const std::vector<MatchEntry> current_entries = make_entries(frame, nullptr, nullptr);
-  MatchStats match_stats;
-  const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate, &match_stats);
+  const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate);
   for (size_t i = 0; i < current_entries.size(); ++i)
   {
     frame.named += current_entries[i].named ? 1 : 0;
@@ -3697,21 +3672,12 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         new_pieces.emplace_back(static_cast<u32>(i), now->position);
         continue;
       }
-      const Affine& view = frame.engine_view->view;
-      std::array<float, 3> step{};
-      for (size_t r = 0; r < 3; ++r)
-      {
-        for (size_t k = 0; k < 3; ++k)
-          step[r] += view[r * 4 + k] * (now->position[k] - before->position[k]);
-      }
-      if (!(std::sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) <=
-            2.0f * 1.6f * std::max(upm, 0.0001f)))
-      {
+      const auto step = point_step(before->position, now->position);
+      if (!step)
         continue;
-      }
-      known.emplace_back(now->position, step);
-      if (!tiny(step))
-        frame.anchors_moved += move_in_one_piece(d, step) ? 1 : 0;
+      known.emplace_back(now->position, *step);
+      if (!tiny(*step))
+        frame.anchors_moved += move_in_one_piece(d, *step) ? 1 : 0;
     }
     for (const auto& [i, point] : new_pieces)
     {
@@ -3891,8 +3857,6 @@ const char* GetUnsafeReasonName(UnsafeReason reason)
     return "none";
   case UnsafeReason::EFBPoke:
     return "efb_poke";
-  case UnsafeReason::EFBReinterpret:
-    return "efb_format_change";
   case UnsafeReason::BoundingBox:
     return "bounding_box";
   case UnsafeReason::CoveragePrepass:
@@ -3918,22 +3882,13 @@ bool IsRecording()
   return s_state.recording;
 }
 
+// ---- Recording ----
+
 namespace
 {
 // The vertices a frame may copy for vertex blends (read back from GPU upload memory: about 18 ns
 // a vertex with streaming loads; Sonic Adventure 2's scenes copy 25000).
 constexpr u32 MAX_COPIED_VERTICES = 65536;
-
-bool IsIdentity(const Affine& m)
-{
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  for (size_t i = 0; i < m.size(); ++i)
-  {
-    if (!(std::abs(m[i] - IDENTITY[i]) <= 1.0e-6f))
-      return false;
-  }
-  return true;
-}
 
 #if defined(_M_X86_64)
 FUNCTION_TARGET_SSR41
@@ -4360,7 +4315,10 @@ void MarkFrameUnsafe(UnsafeReason reason)
     MarkUnsafe(*s.recording_frame, reason);
 }
 
-// The sealed frame's match is done: its results into the clock and the stats (the video thread).
+// ---- Seals and replay requests ----
+
+namespace
+{
 // The sealed frame's blend window on the game's own timeline (PlaybackClock): its seal interval in
 // whole VI fields (one for a 60 fps game, two at 30 fps), so the seals' jitter does not move it.
 void BeginScene(State& s, u64 seal_us, bool continuous)
@@ -4380,6 +4338,7 @@ void BeginScene(State& s, u64 seal_us, bool continuous)
   s.clock.BeginScene(s.scene_ns, interval_ns, seal_us * 1000, continuous);
 }
 
+// The sealed frame's match is done: its results into the clock and the stats (the video thread).
 void CompleteMatch()
 {
   State& s = s_state;
@@ -4437,6 +4396,7 @@ void CompleteMatch()
   st.camera_split_runner_up_distance += frame.camera_split_runner_up_distance;
 }
 
+// The sealed frame's match waited for, before its frames are read or recorded over.
 void WaitForMatch()
 {
   State& s = s_state;
@@ -4445,6 +4405,46 @@ void WaitForMatch()
   s.matcher.Wait();
   CompleteMatch();
 }
+
+// A request answered with a replay of the sealed frame, when one can be drawn (can_replay) and
+// the GPU has drawn the replay before the last (State::replay_gpu_work).
+void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay)
+{
+  State& s = s_state;
+  Stats& st = s.stats;
+  if (can_replay)
+    ++s.overload_window_requests;
+  if (can_replay && s.replay_gpu_work[0] != 0 &&
+      !g_vertex_manager->IsGPUWorkDone(s.replay_gpu_work[0]))
+  {
+    ++st.gpu_busy;
+    ++s.overload_window_busy;
+  }
+  else if (can_replay)
+  {
+    const u64 start_us = Common::Timer::NowUs();
+    if (EncodeReplay(*s.sealed_frame, kind, request))
+    {
+      s.replay_gpu_work = {s.replay_gpu_work[1], g_vertex_manager->GetLastSubmittedGPUWork()};
+      const u64 replay_us = Common::Timer::NowUs() - start_us;
+      s.overload_window_replay_us += replay_us;
+      const double encode_us = static_cast<double>(replay_us);
+      ++st.replays;
+      Core::System::GetInstance().GetPerfMetrics().CountInterpolatedFrame();
+      st.encode_us += encode_us;
+      st.encode_us_max = std::max(st.encode_us_max, encode_us);
+    }
+    else
+    {
+      ++st.replays_failed;
+    }
+  }
+  else
+  {
+    ++st.requests_unserved;
+  }
+}
+}  // namespace
 
 void Seal()
 {
@@ -4607,33 +4607,31 @@ bool IsActive()
   return s_state.active;
 }
 
-void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay);
-
 void ServiceReplayRequest()
 {
-  State& self = s_state;
+  State& s = s_state;
   // The sealed frame's match still running: the request stays in the mailbox for the next poll
   // (between FIFO chunks), and takes the views of the headset frames that come meanwhile.
   CompleteMatch();
-  if (self.match_pending)
+  if (s.match_pending)
     return;
-  if (self.self_test_pending) [[unlikely]]
+  if (s.self_test_pending) [[unlikely]]
   {
-    self.self_test_pending = false;
-    if (self.active && self.self_test && self.sealed_valid)
+    s.self_test_pending = false;
+    if (s.active && s.self_test && s.sealed_valid)
     {
-      if (EncodeReplay(*self.sealed_frame, ReplayKind::SelfTest, nullptr))
-        ++self.stats.replays;
+      if (EncodeReplay(*s.sealed_frame, ReplayKind::SelfTest, nullptr))
+        ++s.stats.replays;
       else
-        ++self.stats.replays_failed;
+        ++s.stats.replays_failed;
     }
   }
   // On a monitor: the pacer's request. Not during a backoff: the game's present shows the window.
-  if (self.desktop && self.pacer.TakeRequest())
+  if (s.desktop && s.pacer.TakeRequest())
   {
     ServeReplay(ReplayKind::Desktop, nullptr,
-                self.active && self.sealed_valid && self.emulation_running &&
-                    Common::Timer::NowUs() >= self.backoff_until_us);
+                s.active && s.sealed_valid && s.emulation_running &&
+                    Common::Timer::NowUs() >= s.backoff_until_us);
   }
   if (!g_openxr || !g_openxr->HasPendingReplayRequest())
     return;
@@ -4641,49 +4639,11 @@ void ServiceReplayRequest()
   if (!request)
     return;
 
-  State& s = s_state;
   const bool can_replay = s.active && !s.desktop && s.sealed_valid && s.emulation_running &&
                           g_openxr->IsSessionRunning() && g_openxr->GetSwapchain() &&
                           request->swapchain_generation == g_openxr->GetSwapchainGeneration();
   ServeReplay(ReplayKind::Headset, &*request, can_replay);
   g_openxr->AnswerReplayRequest(request->serial);
-}
-
-void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay)
-{
-  State& s = s_state;
-  Stats& st = s.stats;
-  if (can_replay)
-    ++s.overload_window_requests;
-  if (can_replay && s.replay_gpu_work[0] != 0 &&
-      !g_vertex_manager->IsGPUWorkDone(s.replay_gpu_work[0]))
-  {
-    ++st.gpu_busy;
-    ++s.overload_window_busy;
-  }
-  else if (can_replay)
-  {
-    const u64 start_us = Common::Timer::NowUs();
-    if (EncodeReplay(*s.sealed_frame, kind, request))
-    {
-      s.replay_gpu_work = {s.replay_gpu_work[1], g_vertex_manager->GetLastSubmittedGPUWork()};
-      const u64 replay_us = Common::Timer::NowUs() - start_us;
-      s.overload_window_replay_us += replay_us;
-      const double encode_us = static_cast<double>(replay_us);
-      ++st.replays;
-      Core::System::GetInstance().GetPerfMetrics().CountInterpolatedFrame();
-      st.encode_us += encode_us;
-      st.encode_us_max = std::max(st.encode_us_max, encode_us);
-    }
-    else
-    {
-      ++st.replays_failed;
-    }
-  }
-  else
-  {
-    ++st.requests_unserved;
-  }
 }
 
 bool ReplacesWindowPresent()
@@ -4718,6 +4678,8 @@ void Shutdown()
   s.clock.Reset();
   s.scene_ns = 0;
   s.scene_seal_us = 0;
+  s.unstable_families.clear();
+  s.camera_travel.clear();
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
   s.replay_gpu_work = {};

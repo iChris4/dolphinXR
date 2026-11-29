@@ -12,20 +12,19 @@
 class AbstractPipeline;
 class AbstractTexture;
 enum class EFBReinterpretType;
+struct PortableVertexDeclaration;
 struct SamplerState;
 struct TCacheEntry;
 using RcTcacheEntry = std::shared_ptr<TCacheEntry>;
-enum class PrimitiveType : u32;
 
 // VR frame interpolation: headsets run at 72, 90 or 120 Hz while games draw 60 (or 30) frames a
 // second. Each game frame is recorded as it is drawn (its draws with their resolved state, the EFB
 // clears and its XFB copy), sealed at the XFB copy, and drawn again for every headset frame from
 // that frame's head pose ("replay"), on the video thread between chunks of the next game frame.
 // The game's own render still feeds EFB copies, readbacks and the desktop window. A frame that
-// cannot be drawn again (pixels poked by the CPU, an EFB format change, bounding box) falls back to
-// the game's own frame. Design: docs/VR/Frame-Interpolation.md.
-struct PortableVertexDeclaration;
-
+// cannot be drawn again (pixels poked by the CPU, bounding box, a passthrough coverage prepass)
+// falls back to the game's own frame. On a monitor (no headset) the replays are presented in the
+// window at the display's rate instead. Design: docs/VR/Frame-Interpolation.md.
 namespace VR::FrameInterpolation
 {
 // Why a recorded frame cannot be drawn again.
@@ -33,7 +32,6 @@ enum class UnsafeReason : u8
 {
   None,
   EFBPoke,
-  EFBReinterpret,
   BoundingBox,
   CoveragePrepass,
   DebugDraw,
@@ -48,7 +46,6 @@ const char* GetUnsafeReasonName(UnsafeReason reason);
 // Video thread. Whether draws are being recorded: checked on the hot path of every draw.
 bool IsRecording();
 
-// What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.
 // A draw's identity across frames (VR::FrameInterpolation::MatchEntry) and, for a matrix palette
 // draw, the matrices its vertices use.
 struct DrawIdentity
@@ -64,10 +61,10 @@ struct DrawIdentity
   u64 shape = 0;
 };
 
+// What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.
 struct DrawRecordInput
 {
   const AbstractPipeline* pipeline = nullptr;
-  PrimitiveType primitive{};
   u32 base_vertex = 0;
   u32 base_index = 0;
   u32 num_indices = 0;

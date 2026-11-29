@@ -20,6 +20,7 @@ namespace VR::FrameInterpolation
 // A 3x4 row-major affine transform: the rows of a GX position matrix (x' = row0 . (x, y, z, 1)).
 using Affine = std::array<float, 12>;
 using Row = std::array<float, 4>;
+inline constexpr Affine IDENTITY_AFFINE = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
 // How far a draw may move in one game frame before it is a cut (a teleport, a camera cut) drawn
 // without blending: the base distance, or a share of its distance from the camera, whichever is
@@ -230,22 +231,17 @@ struct MatchEntry
   bool named = false;
 };
 
-struct MatchStats
-{
-  u32 candidates = 0;
-  u32 matched = 0;
-};
-
-// For each current entry, the previous entry it continues, or -1. Four passes: the same draw
-// (combined), the same mesh (geometry), the same material (stable, where draws are also paired in
-// submission order when there are too many to compare), then for one-matrix draws the same family
-// whatever the mesh's size, by their transforms only (within the gate). The four passes run first
-// within a sixth of the gate (close partners, whatever their identity), then within the gate.
-// Within a group of look-alike draws the closest transforms pair first, or the submission order
-// when there are as many in both frames and it pairs them closer in total.
+// For each current entry, the previous entry it continues, or -1. Five passes: the same draw
+// (combined), the same mesh (geometry), the same material (stable), then for one-matrix draws the
+// same family whatever the mesh's size, and the same shape whatever the textures (close partners
+// only, or a named draw within its object), by their transforms. The passes run first within a
+// sixth of the gate (close partners, whatever their identity), then within the gate for the draws
+// that had no close candidate. Within a group of look-alike draws: two to four, as many in both
+// frames, are assigned as a whole (the closest in total with the most even steps); else the
+// closest transforms pair first (a large group through a grid), or the submission order when there
+// are as many in both frames and it pairs them closer in total.
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
-                             std::span<const MatchEntry> current, const TranslationGate& gate,
-                             MatchStats* stats = nullptr);
+                             std::span<const MatchEntry> current, const TranslationGate& gate);
 
 // Whether a draw's matrix is a view a patch read (the same rotation within 1e-4; the translation
 // within a ten-thousandth of its length plus 0.01: the game inverts its camera in single precision,

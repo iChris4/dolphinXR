@@ -682,10 +682,7 @@ TEST(FrameInterpolationMatch, SameDrawsPairByIdentity)
   const std::vector<MatchEntry> current = {Entry(2, 20, 200, Make(0, 1, {3, 1, -5})),
                                            Entry(1, 10, 100, Make(0, 1, {0, 1, -5})),
                                            Entry(3, 30, 300, Make(0, 1, {0, 0, 0}))};
-  MatchStats stats;
-  const std::vector<s32> match = MatchFrames(previous, current, {}, &stats);
-  EXPECT_EQ(match, (std::vector<s32>{1, 0, -1}));
-  EXPECT_EQ(stats.matched, 2u);
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{1, 0, -1}));
 }
 
 TEST(FrameInterpolationMatch, RepeatedDrawsPairByTransformNotOrder)

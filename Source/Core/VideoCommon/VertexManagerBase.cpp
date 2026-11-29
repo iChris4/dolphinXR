@@ -3204,7 +3204,6 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
                    continued_draw.indices, continued_draw.vertices);
       const VR::FrameInterpolation::RecordedDraw recorded = VR::FrameInterpolation::RecordDraw({
           .pipeline = current_pipeline,
-          .primitive = primitive_type,
           .base_vertex = base_vertex,
           .base_index = base_index,
           .num_indices = num_indices,

@@ -643,8 +643,7 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
 // Not in metres: many games have no units per meter set.
 bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
 {
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  const Affine& before = last ? *last : IDENTITY;
+  const Affine& before = last ? *last : IDENTITY_AFFINE;
   constexpr float MAX_DEGREES = 20.0f;
   float step2 = 0.0f, last_step2 = 0.0f;
   for (size_t r = 0; r < 3; ++r)
@@ -672,8 +671,8 @@ std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current
   const std::optional<Affine> inverse = InvertAffine(current);
   if (!inverse)
     return std::nullopt;
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  Affine motion = MultiplyAffine(MultiplyAffine(camera ? *camera : IDENTITY, matrix), *inverse);
+  Affine motion =
+      MultiplyAffine(MultiplyAffine(camera ? *camera : IDENTITY_AFFINE, matrix), *inverse);
   for (size_t r = 0; r < 3; ++r)
     motion[r * 4 + 3] *= scale;
   const Affine result = MultiplyAffine(motion, current);
@@ -1000,20 +999,18 @@ bool CameraBlend::Prepare(const Affine& motion)
   const std::optional<Affine> inverse = InvertAffine(motion);
   if (!inverse)
     return false;
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   m_translation = Translation(motion);
-  return PrepareAffinePair(*inverse, IDENTITY, {}, false, &m_pair);
+  return PrepareAffinePair(*inverse, IDENTITY_AFFINE, {}, false, &m_pair);
 }
 
 Affine CameraBlend::Evaluate(float weight) const
 {
-  constexpr Affine IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   if (weight >= 1.0f)
-    return IDENTITY;
+    return IDENTITY_AFFINE;
   // The view at w is [L(w) | -(1 - w) L(w) t] relative to the current one, with L the blended
   // inverse turn and t the motion's translation: the camera's position moves on the segment
   // between its two positions in the world while it turns.
-  Affine k = EvaluateAffinePair(m_pair, IDENTITY, weight);
+  Affine k = EvaluateAffinePair(m_pair, IDENTITY_AFFINE, weight);
   const float w = std::max(weight, 0.0f);
   for (size_t r = 0; r < 3; ++r)
   {
@@ -1268,10 +1265,8 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
     keep_nearest();
   }
 }
-}  // namespace
+constexpr size_t MAX_ASSIGNED = 4;
 
-namespace
-{
 // Two to four look-alikes, as many in both frames (SA2B VR's Group): the permutation of the
 // previous draws (group_previous[order[k]] pairs with group_current[k]) whose pairs are the
 // closest in total plus the least spread of their steps about their mean, every pair within the
@@ -1280,7 +1275,6 @@ namespace
 // ties. A pair's distance is the transforms' (EntryDistance: pieces of one model often share their
 // matrix's origin and differ by rotation; by their positions alone they all tied, and Crazy
 // Gadget's wall panels opened seams); a step runs from the previous draw's predicted place.
-constexpr size_t MAX_ASSIGNED = 4;
 std::optional<std::array<u32, MAX_ASSIGNED>> BestAssignment(std::span<const MatchEntry> previous,
                                                             std::span<const MatchEntry> current,
                                                             std::span<const u32> group_previous,
@@ -1341,8 +1335,7 @@ std::optional<std::array<u32, MAX_ASSIGNED>> BestAssignment(std::span<const Matc
 }  // namespace
 
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
-                             std::span<const MatchEntry> current, const TranslationGate& gate,
-                             MatchStats* stats)
+                             std::span<const MatchEntry> current, const TranslationGate& gate)
 {
   std::vector<s32> match(current.size(), -1);
   std::vector<bool> previous_taken(previous.size(), false);
@@ -1454,73 +1447,71 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
           continue;
         }
 
+        // Look-alike draws (crowds, item boxes, speed lines, grass): the closest transforms pair
+        // first; in a large group, each with those around it.
+        edges.clear();
+        if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
         {
-          // Look-alike draws (crowds, item boxes, speed lines, grass): the closest transforms pair
-          // first; in a large group, each with those around it.
-          edges.clear();
-          if (group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+          for (const u32 c : group.current)
           {
-            for (const u32 c : group.current)
+            for (const u32 p : group.previous)
             {
-              for (const u32 p : group.previous)
-              {
-                const double d = EntryDistance(previous[p], current[c], phase_gate);
-                if (std::isfinite(d))
-                  edges.push_back({d, p, c});
-              }
+              const double d = EntryDistance(previous[p], current[c], phase_gate);
+              if (std::isfinite(d))
+                edges.push_back({d, p, c});
             }
           }
-          else
-          {
-            NearbyEdges(previous, current, group.previous, group.current, phase_gate, &edges);
-          }
-          if (close_phase)
-          {
-            for (const Edge& e : edges)
-              had_close[e.current] = true;
-          }
-          std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
-            return a.distance < b.distance ||
-                   (a.distance == b.distance &&
-                    (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
-          });
-          std::vector<std::pair<u32, u32>> closest;
-          double closest_cost = 0.0;
+        }
+        else
+        {
+          NearbyEdges(previous, current, group.previous, group.current, phase_gate, &edges);
+        }
+        if (close_phase)
+        {
           for (const Edge& e : edges)
+            had_close[e.current] = true;
+        }
+        std::ranges::sort(edges, [](const Edge& a, const Edge& b) {
+          return a.distance < b.distance ||
+                 (a.distance == b.distance &&
+                  (a.current < b.current || (a.current == b.current && a.previous < b.previous)));
+        });
+        std::vector<std::pair<u32, u32>> closest;
+        double closest_cost = 0.0;
+        for (const Edge& e : edges)
+        {
+          if (match[e.current] >= 0 || previous_taken[e.previous])
+            continue;
+          match[e.current] = static_cast<s32>(e.previous);
+          previous_taken[e.previous] = true;
+          closest.emplace_back(e.previous, e.current);
+          closest_cost += e.distance;
+        }
+        // As many in both frames: the game may draw them in the same order (a character's two
+        // shoes, whose closest pairs cross as the feet pass each other). That order, when it
+        // pairs them all closer in total. Not in a large group: draws leaving and entering the
+        // view shift the order (grass).
+        if (group.previous.size() == group.current.size() &&
+            group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+        {
+          double ordered_cost = 0.0;
+          for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
           {
-            if (match[e.current] >= 0 || previous_taken[e.previous])
-              continue;
-            match[e.current] = static_cast<s32>(e.previous);
-            previous_taken[e.previous] = true;
-            closest.emplace_back(e.previous, e.current);
-            closest_cost += e.distance;
+            ordered_cost +=
+                EntryDistance(previous[group.previous[i]], current[group.current[i]], phase_gate);
           }
-          // As many in both frames: the game may draw them in the same order (a character's two
-          // shoes, whose closest pairs cross as the feet pass each other). That order, when it
-          // pairs them all closer in total. Not in a large group: draws leaving and entering the
-          // view shift the order (grass).
-          if (group.previous.size() == group.current.size() &&
-              group.previous.size() * group.current.size() <= MAX_GROUP_EDGES)
+          if (std::isfinite(ordered_cost) &&
+              (closest.size() < group.current.size() || ordered_cost <= closest_cost))
           {
-            double ordered_cost = 0.0;
-            for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
+            for (const auto& [p, c] : closest)
             {
-              ordered_cost +=
-                  EntryDistance(previous[group.previous[i]], current[group.current[i]], phase_gate);
+              match[c] = -1;
+              previous_taken[p] = false;
             }
-            if (std::isfinite(ordered_cost) &&
-                (closest.size() < group.current.size() || ordered_cost <= closest_cost))
+            for (size_t i = 0; i < group.current.size(); ++i)
             {
-              for (const auto& [p, c] : closest)
-              {
-                match[c] = -1;
-                previous_taken[p] = false;
-              }
-              for (size_t i = 0; i < group.current.size(); ++i)
-              {
-                match[group.current[i]] = static_cast<s32>(group.previous[i]);
-                previous_taken[group.previous[i]] = true;
-              }
+              match[group.current[i]] = static_cast<s32>(group.previous[i]);
+              previous_taken[group.previous[i]] = true;
             }
           }
         }
@@ -1528,11 +1519,6 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     }
   }
 
-  if (stats)
-  {
-    stats->candidates = static_cast<u32>(current.size());
-    stats->matched = static_cast<u32>(std::ranges::count_if(match, [](s32 m) { return m >= 0; }));
-  }
   return match;
 }
 
@@ -1850,15 +1836,15 @@ std::optional<ViewsMotion> MotionBetweenViews(std::span<const Affine> views,
   }
   if (!views.empty())
   {
-    constexpr Affine STILL = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     std::vector<u64> viewports;
     std::vector<u32> draws;
-    moved_by(STILL, &draws, &viewports);
+    moved_by(IDENTITY_AFFINE, &draws, &viewports);
     const u32 support = static_cast<u32>(draws.size());
     if (support >= MIN_SUPPORT && support * 2 > pairs.size() + meshes_checked &&
         (!best || support > best->support))
     {
-      best = ViewsMotion{STILL, views.back(), std::move(viewports), std::move(draws), support};
+      best = ViewsMotion{IDENTITY_AFFINE, views.back(), std::move(viewports), std::move(draws),
+                         support};
     }
   }
   return best;
