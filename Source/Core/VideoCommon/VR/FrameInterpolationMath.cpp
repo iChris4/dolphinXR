@@ -284,6 +284,35 @@ Row LerpRow(const Row& previous, const Row& current, float weight)
   return r;
 }
 
+u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
+                         float weight)
+{
+  if (previous.size() != current.size())
+    return 0;
+  const float w = std::clamp(weight, 0.0f, 1.0f);
+  u32 blended = 0;
+  for (size_t m = 0; m + 3 <= current.size(); m += 3)
+  {
+    if (((projective >> (m / 3)) & 1) == 0)
+      continue;
+    bool usable = true, changed = false;
+    for (size_t r = m; r < m + 3 && usable; ++r)
+    {
+      for (size_t c = 0; c < 4; ++c)
+      {
+        usable = usable && std::isfinite(previous[r][c]) && std::isfinite(current[r][c]);
+        changed = changed || previous[r][c] != current[r][c];
+      }
+    }
+    if (!usable || !changed)
+      continue;
+    for (size_t r = m; r < m + 3; ++r)
+      current[r] = LerpRow(previous[r], current[r], w);
+    ++blended;
+  }
+  return blended;
+}
+
 Affine ExtrapolateAffine(const Affine& previous, const Affine& current)
 {
   Affine r;

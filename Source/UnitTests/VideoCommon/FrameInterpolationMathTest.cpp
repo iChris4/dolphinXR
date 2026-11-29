@@ -524,6 +524,39 @@ TEST(FrameInterpolationMatch, NamedDrawsPairByShapeWithinTheGate)
             (std::vector<s32>{-1}));
 }
 
+// A drop shadow projected by a texture matrix moves with its caster halfway; plain texture
+// matrices keep the frame's (a flipbook through an atlas steps a cell a frame).
+TEST(FrameInterpolationTextures, ProjectedShadowsMoveHalfway)
+{
+  using Rows = std::vector<std::array<float, 4>>;
+  // Sonic Adventure 2's drop shadow (texture generation 1): a projection from above in world
+  // units, s, t and q moving by 2.7 and 5.4 a frame. Texture generation 0: an atlas cell a frame.
+  const Rows previous = {{0.25f, 0, 0, 0.25f},
+                         {0, 0.25f, 0, 0},
+                         {0, 0, 1, 0},
+                         {-138.8889f, -0.5f, 0, -8994.69f},
+                         {0, -0.5f, -138.8889f, -10661.36f},
+                         {0, -1, 0, 10066.17f}};
+  Rows current = {{0.25f, 0, 0, 0.50f},
+                  {0, 0.25f, 0, 0},
+                  {0, 0, 1, 0},
+                  {-138.8889f, -0.5f, 0, -8997.37f},
+                  {0, -0.5f, -138.8889f, -10664.03f},
+                  {0, -1, 0, 10060.82f}};
+  EXPECT_EQ(BlendTextureMatrices(previous, current, 0b10, 0.5f), 1u);
+  EXPECT_FLOAT_EQ(current[0][3], 0.50f);
+  EXPECT_NEAR(current[3][3], -8996.03f, 0.01f);
+  EXPECT_NEAR(current[5][3], 10063.495f, 0.01f);
+
+  // Unchanged, or not finite: nothing blended.
+  Rows same = previous;
+  EXPECT_EQ(BlendTextureMatrices(previous, same, 0b11, 0.5f), 0u);
+  Rows nan = previous;
+  nan[4][3] = 1.0f;
+  nan[5][0] = std::nanf("");
+  EXPECT_EQ(BlendTextureMatrices(previous, nan, 0b10, 0.5f), 0u);
+}
+
 TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
 {
   const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});

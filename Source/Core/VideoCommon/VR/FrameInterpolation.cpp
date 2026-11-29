@@ -170,6 +170,8 @@ struct RetainedDraw
   Affine match_transform{};
   // The game object that drew it, when a VR patch tells (InterpolationScopes).
   InterpolationScopes::Scope scope;
+  // Texture coordinates the vertex shader generates (XF numTexGen): the texture matrices in use.
+  u8 tex_gens = 0;
 };
 
 // Two keys in one (never 0: 0 means unknown).
@@ -749,6 +751,10 @@ struct Stats
   double draws_us = 0.0, xfb_us = 0.0, submit_us = 0.0;
   double draws_us_max = 0.0, submit_us_max = 0.0;
   u64 vs_uploads = 0, gs_uploads = 0, vertex_uploads = 0;
+  // Draws drawn with texture matrices that changed in use, and the matrices blended
+  // (BlendTextureMatrices).
+  u64 texture_blends = 0;
+  u64 texture_matrices = 0;
 };
 
 struct State
@@ -1050,7 +1056,7 @@ void LogStats()
         "start={:.2f} end={:.2f}ms, shifted={} snapped={} irregular={} horizon={} | phases avg "
         "draws={:.2f} xfb={:.2f} submit={:.2f}ms, "
         "max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} gs={:.0f} "
-        "vertices={:.1f}{}",
+        "vertices={:.1f} textures={:.1f} blended={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
@@ -1082,6 +1088,8 @@ void LogStats()
         st.replays ? static_cast<double>(st.vs_uploads) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.gs_uploads) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0,
+        st.replays ? static_cast<double>(st.texture_blends) / st.replays : 0.0,
+        st.replays ? static_cast<double>(st.texture_matrices) / st.replays : 0.0,
         s.desktop ?
             fmt::format(" | monitor {:.3f} Hz ({}{}), V-Sync {}, late ticks={}", s.pacer.GetRate(),
                         s.pacer.KnowsDisplay() ? "the display's rate" : "no display rate",
@@ -1364,6 +1372,7 @@ struct UploadCache
   // (monitor).
   const Affine* vs_camera = nullptr;
   s32 vs_projection_partner = -1;
+  s32 vs_texture_partner = -1;
   u64 vs_address = 0;
   GeometryShaderConstants gs{};
   u64 gs_address = 0;
@@ -1485,17 +1494,37 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
       draw.blend != Blend::None && draw.blend != Blend::Vertices && weight < 1.0f;
   const Affine* const block_camera = weight < 1.0f ? projection_camera : nullptr;
   const VSBlock* const partner_block =
-      desktop && weight < 1.0f && draw.interpolable && draw.partner_vs_block >= 0 &&
+      weight < 1.0f && draw.interpolable && draw.partner_vs_block >= 0 &&
               static_cast<size_t>(draw.partner_vs_block) < frame.previous_vs_blocks.size() ?
           &frame.previous_vs_blocks[draw.partner_vs_block] :
           nullptr;
+  const VSBlock& own_block = frame.vs_blocks[draw.vs_block];
   const bool blended_projection =
-      partner_block && partner_block->projection != frame.vs_blocks[draw.vs_block].projection;
+      desktop && partner_block && partner_block->projection != own_block.projection;
+  // Texture matrices that changed: a drop shadow projected onto the ground moves with its caster
+  // (Sonic Adventure 2's: the road kept its frame's projection while the character was drawn
+  // halfway). Projections only (BlendTextureMatrices): the texture generations in use whose
+  // TexMtxInfo has the projection bit (STQ).
+  u32 projective = 0;
+  for (u32 g = 0; g < draw.tex_gens; ++g)
+    projective |= ((own_block.xfmem_pack1[g][0] >> 1) & 1) << g;
+  const size_t texture_rows = static_cast<size_t>(draw.tex_gens) * 3;
+  bool blended_textures = false;
+  for (u32 g = 0; g < draw.tex_gens && partner_block && !blended_textures; ++g)
+  {
+    blended_textures =
+        ((projective >> g) & 1) != 0 && !std::equal(own_block.texmatrices.begin() + g * 3,
+                                                    own_block.texmatrices.begin() + g * 3 + 3,
+                                                    partner_block->texmatrices.begin() + g * 3);
+  }
   const s32 projection_partner = blended_projection ? draw.partner_vs_block : -1;
-  if (blended_block || block_camera || blended_projection)
+  const s32 texture_partner = blended_textures ? draw.partner_vs_block : -1;
+  s_state.stats.texture_blends += blended_textures ? 1 : 0;
+  if (blended_block || block_camera || blended_projection || blended_textures)
   {
     if (cache.vs_draw && cache.vs_address != 0 && cache.vs_camera == block_camera &&
-        cache.vs_projection_partner == projection_partner && SameVertexBlend(*cache.vs_draw, draw))
+        cache.vs_projection_partner == projection_partner &&
+        cache.vs_texture_partner == texture_partner && SameVertexBlend(*cache.vs_draw, draw))
     {
       g_vertex_manager->BindRetainedConstants(1, cache.vs_address);
       vertex_block_bound = true;
@@ -1519,6 +1548,12 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
           }
         }
       }
+      if (blended_textures)
+      {
+        s_state.stats.texture_matrices += BlendTextureMatrices(
+            std::span(partner_block->texmatrices).first(texture_rows),
+            std::span(block.texmatrices).first(texture_rows), projective, weight);
+      }
       if (block_camera)
         ApplyCameraToProjection(&block, *block_camera);
       const u64 address = g_vertex_manager->UploadRetainedConstants(1, &block, sizeof(block));
@@ -1526,6 +1561,7 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
       cache.vs_draw = &draw;
       cache.vs_camera = block_camera;
       cache.vs_projection_partner = projection_partner;
+      cache.vs_texture_partner = texture_partner;
       cache.vs_address = address;
       ++s_state.stats.vs_uploads;
     }
@@ -4069,6 +4105,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.scope = InterpolationScopes::Current();
   frame.scoped_draws += draw.scope.kind != InterpolationScopes::Kind::None ? 1 : 0;
   draw.pipeline = input.pipeline;
+  draw.tex_gens = static_cast<u8>(std::min<u32>(xfmem.numTexGen.numTexGens, 8));
   draw.base_vertex = input.base_vertex;
   draw.base_index = input.base_index;
   draw.num_indices = input.num_indices;

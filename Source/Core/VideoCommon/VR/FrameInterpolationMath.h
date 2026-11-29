@@ -63,6 +63,15 @@ bool CanLerpMatrixRows(std::span<const Row> previous, std::span<const Row> curre
                        const TranslationGate& gate);
 Row LerpRow(const Row& previous, const Row& current, float weight);
 
+// The projections among texture matrices (three rows each: VertexShaderConstants::texmatrices)
+// between a draw's two frames, at the weight, into current: a projected shadow moves with its
+// caster (Sonic Adventure 2's drop shadows: a projection from above, its rows in world units).
+// projective: bit i set when matrix i is a projection (STQ). Plain matrices (ST) stay the current
+// frame's: a flipbook through a texture atlas steps a cell a frame, and a scrolling texture wraps.
+// So does a matrix that is not finite. Returns the matrices blended.
+u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
+                         float weight);
+
 // The constant-velocity guess of the next frame's transform (matching only, never drawn).
 Affine ExtrapolateAffine(const Affine& previous, const Affine& current);
 // A looping animation that went back to its start (an escalator's steps): a jump far larger than
