@@ -379,6 +379,8 @@ struct Frame
   // Draws of objects that drew in both frames (paired within their object), and those paired.
   u32 named = 0;
   u32 named_paired = 0;
+  // Meshes the game transforms itself listed anew in place (ReorderedInPlace): kept still.
+  u32 reordered = 0;
   // Characters followed (InterpolationScopes' players with a point in both frames), the draws of
   // their parts, pairs of parts an off-course or every-other-frame refusal would have left out, and
   // parts nothing placed while their character moved, and of those, moved by its step.
@@ -452,6 +454,7 @@ struct Frame
     scopes_unbalanced = 0;
     named = 0;
     named_paired = 0;
+    reordered = 0;
     characters = 0;
     character_parts = 0;
     character_pairs = 0;
@@ -727,6 +730,7 @@ struct Stats
   u64 scopes_unbalanced = 0;
   u64 named = 0;
   u64 named_paired = 0;
+  u64 reordered = 0;
   u64 characters = 0;
   u64 character_parts = 0;
   u64 character_pairs = 0;
@@ -1040,7 +1044,8 @@ void LogStats()
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | "
         "weight avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} "
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
-        "stretch last={} shape changed={} followers={:.1f} layers={:.1f} settled={:.1f} "
+        "stretch last={} shape changed={} reordered={} followers={:.1f} layers={:.1f} "
+        "settled={:.1f} "
         "scoped={:.1f} points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} "
         "characters={:.1f} parts={:.1f} part pairs kept={} unplaced={} stepped={} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
@@ -1062,7 +1067,7 @@ void LogStats()
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
         st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
-        st.followers / frames, st.layers / frames, st.settled_layers / frames,
+        st.reordered, st.followers / frames, st.layers / frames, st.settled_layers / frames,
         st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
         st.named_paired / frames, st.characters / frames, st.character_parts / frames,
         st.character_pairs, st.character_unplaced, st.character_steps, st.sprite_meshes / frames,
@@ -2583,7 +2588,7 @@ u32 TotalIndices(const RetainedDraw& draw)
 }
 
 bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
-                        const Affine* motion)
+                        const Affine* motion, float upm)
 {
   if (partner.cpu_vertices.size() != draw.cpu_vertices.size() ||
       partner.vertex_count != draw.vertex_count || partner.vertex_stride != draw.vertex_stride ||
@@ -2647,6 +2652,24 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       std::memcpy(a, partner.cpu_vertices.data() + v * stride + draw.normal_offset, sizeof(a));
       for (int r = 0; r < 3; ++r)
         previous.normals[v * 3 + r] = n[r * 4] * a[0] + n[r * 4 + 1] * a[1] + n[r * 4 + 2] * a[2];
+    }
+  }
+  // The same vertices in another order, in place (Crazy Gadget's lit floor bars, which the game
+  // lists anew as the lights cycle): still, drawn where the camera puts it.
+  {
+    std::vector<float> now(previous.positions.size());
+    for (u32 v = 0; v < draw.vertex_count; ++v)
+    {
+      std::memcpy(&now[v * 3], draw.cpu_vertices.data() + v * stride + draw.position_offset,
+                  3 * sizeof(float));
+    }
+    const float* t = &draw.match_transform[0];
+    const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
+    if (ReorderedInPlace(now, previous.positions,
+                         0.002f * std::max(upm, 1.0f) + 2.0e-4f * distance + 1.0e-3f))
+    {
+      ++frame.reordered;
+      return true;
     }
   }
   // Vertices that went further than the mesh is wide around its centre (the centre's own step
@@ -3389,7 +3412,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       }
       if (options.vertex_blends && !draw.cpu_vertices.empty() &&
           !s_state.unstable_families.contains(draw.family_id) &&
-          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]]))
+          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], upm))
       {
         ++blended;
         placed[i] = true;
@@ -4300,6 +4323,7 @@ void CompleteMatch()
   st.scope_points += frame.points.size();
   st.scopes_unbalanced += frame.scopes_unbalanced;
   st.named += frame.named;
+  st.reordered += frame.reordered;
   st.named_paired += frame.named_paired;
   st.characters += frame.characters;
   st.character_parts += frame.character_parts;

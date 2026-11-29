@@ -1806,3 +1806,46 @@ TEST(FrameInterpolationSprites, QuadsAtOneDepthAreSprites)
   }
   EXPECT_TRUE(is_sprites(interleaved, 20));
 }
+
+// Crazy Gadget's lit floor bars: one mesh the game lists anew each frame as the lights cycle. The
+// same quads in another order, a few of them changed, are still; a mesh that moved is not.
+TEST(FrameInterpolationVertices, ReorderedInPlace)
+{
+  // 32 bars of 4 vertices, 20 units apart.
+  std::vector<float> before;
+  for (int b = 0; b < 32; ++b)
+  {
+    for (int v = 0; v < 4; ++v)
+    {
+      before.push_back(static_cast<float>(b % 8) * 20.0f + (v & 1) * 8.0f);
+      before.push_back(static_cast<float>(b / 8) * 20.0f + (v >> 1) * 2.0f);
+      before.push_back(-300.0f);
+    }
+  }
+  const auto bar_moved_to = [&before](int shift, int changed) {
+    std::vector<float> now(before.size());
+    for (int b = 0; b < 32; ++b)
+    {
+      const int from = (b + shift) % 32;
+      for (int k = 0; k < 12; ++k)
+        now[b * 12 + k] = before[from * 12 + k];
+      if (b < changed)
+      {
+        for (int v = 0; v < 4; ++v)
+          now[b * 12 + v * 3 + 2] = -260.0f;
+      }
+    }
+    return now;
+  };
+  // Listed from another bar: in place.
+  EXPECT_TRUE(ReorderedInPlace(bar_moved_to(3, 0), before, 0.05f));
+  // A quarter of the bars elsewhere (lights that came on): still in place.
+  EXPECT_TRUE(ReorderedInPlace(bar_moved_to(3, 8), before, 0.05f));
+  // Unchanged: nothing moved.
+  EXPECT_FALSE(ReorderedInPlace(before, before, 0.05f));
+  // The whole mesh moved by 0.3: a motion.
+  std::vector<float> moved = before;
+  for (size_t i = 0; i < moved.size(); i += 3)
+    moved[i] += 0.3f;
+  EXPECT_FALSE(ReorderedInPlace(moved, before, 0.05f));
+}

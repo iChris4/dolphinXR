@@ -2227,6 +2227,51 @@ bool IsSpriteMesh(const u8* positions, size_t count, size_t stride)
   return true;
 }
 
+bool ReorderedInPlace(std::span<const float> now, std::span<const float> before, float tolerance)
+{
+  const size_t count = now.size() / 3;
+  if (count == 0 || before.size() != now.size() || !(tolerance > 0.0f))
+    return false;
+  const float tolerance2 = tolerance * tolerance;
+  const auto distance2 = [](const float* a, const float* b) {
+    return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
+           (a[2] - b[2]) * (a[2] - b[2]);
+  };
+  std::vector<u32> moved;
+  for (size_t v = 0; v < count; ++v)
+  {
+    if (!(distance2(&now[v * 3], &before[v * 3]) <= tolerance2))
+      moved.push_back(static_cast<u32>(v));
+  }
+  if (moved.empty())
+    return false;
+  // The partner's vertices sorted by x: a sample's candidates are those within tolerance in x.
+  std::vector<u32> by_x(count);
+  for (u32 v = 0; v < count; ++v)
+    by_x[v] = v;
+  std::ranges::sort(by_x, [&before](u32 a, u32 b) { return before[a * 3] < before[b * 3]; });
+  constexpr size_t SAMPLES = 64;
+  const size_t samples = std::min(SAMPLES, moved.size());
+  size_t found = 0;
+  for (size_t k = 0; k < samples; ++k)
+  {
+    const float* p = &now[static_cast<size_t>(moved[k * moved.size() / samples]) * 3];
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]))
+      return false;
+    auto it = std::ranges::lower_bound(by_x, p[0] - tolerance, {},
+                                       [&before](u32 v) { return before[v * 3]; });
+    for (; it != by_x.end() && before[*it * 3] <= p[0] + tolerance; ++it)
+    {
+      if (distance2(p, &before[*it * 3]) <= tolerance2)
+      {
+        ++found;
+        break;
+      }
+    }
+  }
+  return found * 2 >= samples;
+}
+
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 {
   const size_t count = now.size() / 3;

@@ -357,6 +357,14 @@ NearestVertexCorrespondence(std::span<const float> now, std::span<const float> b
 // current ones less the median step of the others, and true. now, before: 3 floats a vertex.
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
 
+// Whether a mesh's vertices that moved by their index are the partner's vertices listed in another
+// order, in place: up to 64 of them sampled, half or more lie within tolerance of some vertex of
+// before (the others: pieces that came or went). Sonic Adventure 2 lists Crazy Gadget's lit floor
+// bars anew each frame as the lights cycle (meshes of thousands of vertices): blended by index, the
+// bars slid across the room. Such a mesh is still: drawn where the camera puts it. False when no
+// vertex moved. now, before: 3 floats a vertex, as many in both (before in now's space).
+bool ReorderedInPlace(std::span<const float> now, std::span<const float> before, float tolerance);
+
 // Whether a mesh the game transformed itself is made of sprites facing the camera: its vertices
 // in groups of four at one view depth. A particle's quad is built around its centre in view
 // space, so its corners' depths are equal to the bit; an eye or a mouth on a face, four vertices
