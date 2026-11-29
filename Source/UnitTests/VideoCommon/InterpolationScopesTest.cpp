@@ -173,3 +173,34 @@ TEST(InterpolationScopes, ResetForgetsTheStream)
   EXPECT_TRUE(t.TakePoints().empty());
   EXPECT_EQ(t.TakeUnbalanced(), 0u);
 }
+
+// An effect that copies the character's point into its work as it draws (Sonic Adventure 2's
+// invincibility stars): the point comes with the end of its scope.
+TEST(InterpolationScopes, EndsCarryTheirScopesPoint)
+{
+  const std::array<u32, 7> words = {MARKER_MAGIC,
+                                    0x80000000u,
+                                    0,
+                                    0,
+                                    std::bit_cast<u32>(4.0f),
+                                    std::bit_cast<u32>(-5.0f),
+                                    std::bit_cast<u32>(6.0f)};
+  const std::optional<Marker> end = DecodeMarker(words);
+  ASSERT_TRUE(end);
+  EXPECT_EQ(end->scope.kind, Kind::None);
+  ASSERT_TRUE(end->point);
+
+  Tracker t;
+  t.Apply(Begin(0x100, 7, 0x50, Kind::Anchor));
+  t.Apply(*end);
+  EXPECT_EQ(t.Current().kind, Kind::None);
+  const std::vector<Point> points = t.TakePoints();
+  ASSERT_EQ(points.size(), 1u);
+  EXPECT_EQ(points[0].scope.id, 0x100u);
+  EXPECT_EQ(points[0].scope.part, 7);
+  EXPECT_EQ(points[0].position[1], -5.0f);
+  // Without a scope open: counted, no point.
+  t.Apply(*end);
+  EXPECT_TRUE(t.TakePoints().empty());
+  EXPECT_EQ(t.TakeUnbalanced(), 1u);
+}

@@ -3655,49 +3655,71 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   };
 
   // Effects drawn around a point of their own (InterpolationScopes anchors: Sonic Adventure 2's
-  // shield bands, which stay where they were spawned for their few frames, and the invincibility
-  // stars, which fly out): not paired (their rings turn every frame, so no blend of their vertices
-  // holds, and pieces of one effect look alike), moved in one piece by their point's step, the
-  // same piece's in the previous frame (its part is its age: a task the game reuses for a new piece
-  // is not the same piece). Without a step (a new piece, no game view), where the camera puts them.
-  // Placed either way: a character's rules and followers left them a fraction of a step off their
-  // place, which they took back each frame (the shields shook).
-  for (size_t i = 0; i < frame.draws.size(); ++i)
+  // shield bands, drawn at the shield's point that follows Sonic, or kept where they were spawned
+  // for their few frames on Tails' mech; the invincibility stars): not paired (their rings turn
+  // every frame, so no blend of their vertices holds, and pieces of one effect look alike), moved
+  // in one piece by their point's step, the same piece's in the previous frame (its part is its
+  // age: a task the game reuses for a new piece is not the same piece). A piece that just appeared
+  // takes the step of one seen before at the same point (Sonic's bands share the shield's): drawn
+  // as in its frame, it would be a fraction of a step ahead of them. Otherwise (no game view) where
+  // the camera puts them. Placed either way: a character's rules and followers left them a fraction
+  // of a step off their place, which they took back each frame (the shields shook).
   {
-    RetainedDraw& d = frame.draws[i];
-    if (!d.interpolable || d.scope.kind != InterpolationScopes::Kind::Anchor || d.camera < 0)
-      continue;
-    ++frame.anchors;
-    placed[i] = true;
-    if (!frame.engine_view)
-      continue;
-    const auto now = std::ranges::find_if(
-        frame.points, [&d](const InterpolationScopes::Point& p) { return p.scope == d.scope; });
-    if (now == frame.points.end())
-      continue;
-    const auto before =
-        std::ranges::find_if(previous.points, [&d](const InterpolationScopes::Point& p) {
-          const u16 age = static_cast<u16>(d.scope.part - p.scope.part);
-          return p.scope.kind == InterpolationScopes::Kind::Anchor && p.scope.id == d.scope.id &&
-                 (age == 1 || age == 2);
-        });
-    if (before == previous.points.end())
-      continue;
-    const Affine& view = frame.engine_view->view;
-    std::array<float, 3> step{};
-    float length2 = 0.0f;
-    for (size_t r = 0; r < 3; ++r)
+    const auto tiny = [upm](const std::array<float, 3>& step) {
+      return !(step[0] * step[0] + step[1] * step[1] + step[2] * step[2] >=
+               1e-8f * std::max(upm * upm, 1e-8f));
+    };
+    // The steps of the pieces seen in the previous frame, by their point now; the pieces that
+    // just appeared, with their point.
+    std::vector<std::pair<std::array<float, 3>, std::array<float, 3>>> known;
+    std::vector<std::pair<u32, std::array<float, 3>>> new_pieces;
+    for (size_t i = 0; i < frame.draws.size(); ++i)
     {
-      for (size_t k = 0; k < 3; ++k)
-        step[r] += view[r * 4 + k] * (now->position[k] - before->position[k]);
-      length2 += step[r] * step[r];
+      RetainedDraw& d = frame.draws[i];
+      if (!d.interpolable || d.scope.kind != InterpolationScopes::Kind::Anchor || d.camera < 0)
+        continue;
+      ++frame.anchors;
+      placed[i] = true;
+      if (!frame.engine_view)
+        continue;
+      const auto now = std::ranges::find_if(
+          frame.points, [&d](const InterpolationScopes::Point& p) { return p.scope == d.scope; });
+      if (now == frame.points.end())
+        continue;
+      const auto before =
+          std::ranges::find_if(previous.points, [&d](const InterpolationScopes::Point& p) {
+            const u16 age = static_cast<u16>(d.scope.part - p.scope.part);
+            return p.scope.kind == InterpolationScopes::Kind::Anchor && p.scope.id == d.scope.id &&
+                   (age == 1 || age == 2);
+          });
+      if (before == previous.points.end())
+      {
+        new_pieces.emplace_back(static_cast<u32>(i), now->position);
+        continue;
+      }
+      const Affine& view = frame.engine_view->view;
+      std::array<float, 3> step{};
+      for (size_t r = 0; r < 3; ++r)
+      {
+        for (size_t k = 0; k < 3; ++k)
+          step[r] += view[r * 4 + k] * (now->position[k] - before->position[k]);
+      }
+      if (!(std::sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]) <=
+            2.0f * 1.6f * std::max(upm, 0.0001f)))
+      {
+        continue;
+      }
+      known.emplace_back(now->position, step);
+      if (!tiny(step))
+        frame.anchors_moved += move_in_one_piece(d, step) ? 1 : 0;
     }
-    if (!(length2 >= 1e-8f * std::max(upm * upm, 1e-8f)) ||
-        !(std::sqrt(length2) <= 2.0f * 1.6f * std::max(upm, 0.0001f)))
+    for (const auto& [i, point] : new_pieces)
     {
-      continue;
+      const auto it =
+          std::ranges::find_if(known, [&point](const auto& k) { return k.first == point; });
+      if (it != known.end() && !tiny(it->second))
+        frame.anchors_moved += move_in_one_piece(frame.draws[i], it->second) ? 1 : 0;
     }
-    frame.anchors_moved += move_in_one_piece(d, step) ? 1 : 0;
   }
 
   if (options.vertex_blends)

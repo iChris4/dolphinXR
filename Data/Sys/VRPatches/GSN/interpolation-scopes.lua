@@ -19,10 +19,18 @@
 -- parts with it.
 --
 -- Effects drawn around a point of their own (anchors, SA2B VR's shield anchors): each piece of a
--- shield is a task of its own, spawned every frame at the character's point and kept there for a
--- few frames, its rings turning; each star of invincibility flies out from it. The cave knows them
--- by the displayer it calls: an anchor marker carries the piece's point and its age (the scope's
--- part), and frame interpolation keeps them out of the pairing and moves each by its own point.
+-- shield (a band, whose rings turn) or of invincibility (a star) is a task of its own. The cave
+-- knows them by the displayer it calls: the anchor's start marker carries the piece's age (the
+-- scope's part), its end marker the point the piece was drawn at, read after the displayer (the
+-- stars copy the character's point into their work as they draw). Frame interpolation keeps them
+-- out of the pairing and moves each by its point's step.
+-- Sonic and the other walkers (GetBarrierP 800374E0, GetThunderBarrierP 800375FC,
+-- GetInvincibleBodyForAMomentP 800373B8 create a task at level 2 whose children are the pieces):
+--   800BD5C0  a band of the shield: drawn at its parent's point (taskwk +0x14), age taskwk +0x2
+--   800BDD88  a band of the magnetic shield: the same
+--   800BD120  a star of invincibility: point taskwk +0x14 (copied as it draws), age taskwk +0x2
+-- Tails' and Eggman's mechs (their pieces are children of the player, spawned every frame and kept
+-- where they were spawned for a few frames):
 --   800B8E58  a band of the shield (exec 800B8D64): point taskwk +0x14, age taskwk +0x6
 --   800B8968  a band of the magnetic shield (exec 800B88E8): point anywk +0x10, age anywk +0x2
 --   800B9BB4  a star of invincibility (exec 800B9AF4): point anywk +0x10, age anywk +0x2
@@ -30,25 +38,30 @@
 patch = {
   title = "Interpolation: game objects",
   author = "DolphinXR",
-  version = "0.3",
+  version = "0.4",
   description = "Tells frame interpolation which game object drew each draw, so look-alike "
     .. "objects (rings, enemies, lasers) are not paired with one another, a character's parts "
     .. "move with it and shields stay steady. Only used while Frame Interpolation is on (in VR or "
     .. "on a monitor).",
   games = {"GSNE8P"},
-  scratch = 0x280,
+  scratch = 0x400,
 }
 
 local KIND_OBJECT = 1
 local KIND_PLAYER = 2
 local KIND_ANCHOR = 3
--- Effects drawn around a point of their own: the displayer, and where its task keeps its data
--- (0x34 taskwk, 0x40 anywk), its point and its age in it.
+-- Effects drawn around a point of their own: the displayer; where its point is ("twp": the task's
+-- taskwk, "awp": its anywk, "parent": its parent's taskwk) and at which offset; where its age is
+-- and at which offset (16 bits).
 local ANCHORS = {
-  {0x800B8E58, 0x34, 0x14, 0x6},  -- a band of the shield
-  {0x800B8968, 0x40, 0x10, 0x2},  -- a band of the magnetic shield
-  {0x800B9BB4, 0x40, 0x10, 0x2},  -- a star of invincibility
+  {0x800BD5C0, "parent", 0x14, "twp", 0x2},  -- a band of the shield
+  {0x800BDD88, "parent", 0x14, "twp", 0x2},  -- a band of the magnetic shield
+  {0x800BD120, "twp", 0x14, "twp", 0x2},     -- a star of invincibility
+  {0x800B8E58, "twp", 0x14, "twp", 0x6},     -- a band of a mech's shield
+  {0x800B8968, "awp", 0x10, "awp", 0x2},     -- a band of a mech's magnetic shield
+  {0x800B9BB4, "awp", 0x10, "awp", 0x2},     -- a star of a mech's invincibility
 }
+local WORK = {twp = 0x34, awp = 0x40}
 local PLAYERTP = 0x801E7788
 local MARKER_ADDRESS = 0x04C0
 local MARKER_MAGIC = 0x56525343
@@ -96,8 +109,9 @@ stw r6, -0x8000(r5)
 end
 
 -- One entry per hook (r4 = the marker's kind word; b common), then the common code: the owner
--- (the player the task is or descends from), the scope's marker (an anchor's with its point and
--- age, a player's with its position, or an object's), the displayer, the end's marker.
+-- (the player the task is or descends from), the scope's marker (an anchor's with its age, a
+-- player's with its position, or an object's), the displayer, the end's marker (an anchor's with
+-- its point).
 local function cave_words()
   local text = ""
   for i, hook in ipairs(HOOKS) do
@@ -115,6 +129,8 @@ mflr r0
 stw r0, 0x24(r1)
 stw r3, 0x8(r1)
 stw r12, 0xC(r1)
+li r0, 0
+stw r0, 0x10(r1)
 lis r5, 0x%X
 lwz r6, 0x%X(r5)
 lwz r7, 0x%X(r5)
@@ -157,16 +173,25 @@ oris r4, r4, 0x%X
 b point
 ]], 0x8000 | (KIND_PLAYER << 8))
   for i, a in ipairs(ANCHORS) do
+    text = text .. string.format("anchor%d:\n", i)
+    if a[2] == "parent" then
+      text = text .. "lwz r11, 0x8(r3)\ncmpwi r11, 0\nbeq object\nlwz r11, 0x34(r11)\n"
+    else
+      text = text .. string.format("lwz r11, 0x%X(r3)\n", WORK[a[2]])
+    end
+    -- The point's address kept for the end marker; the start marker: an anchor with its age.
     text = text .. string.format([[
-anchor%d:
-lwz r11, 0x%X(r3)
 cmpwi r11, 0
 beq object
-lhz r4, 0x%X(r11)
+lwz r10, 0x%X(r3)
+cmpwi r10, 0
+beq object
+lhz r4, 0x%X(r10)
 addi r11, r11, 0x%X
+stw r11, 0x10(r1)
 oris r4, r4, 0x%X
-b point
-]], i, a[2], a[4], a[3], 0x8000 | (KIND_ANCHOR << 8))
+b object
+]], WORK[a[4]], a[5], a[3], KIND_ANCHOR << 8)
   end
   -- A scope with a point (r4 its kind word, r11 the point, r9 the owner).
   text = text .. "point:\n" .. marker(7) .. [[
@@ -190,9 +215,27 @@ lwz r3, 0x8(r1)
 lwz r12, 0xC(r1)
 mtctr r12
 bctrl
+lwz r11, 0x10(r1)
+cmpwi r11, 0
+beq plain_end
+]] .. marker(7) .. [[
+lis r6, 0x8000
+stw r6, -0x8000(r5)
+li r6, 0
+stw r6, -0x8000(r5)
+stw r6, -0x8000(r5)
+lwz r6, 0(r11)
+stw r6, -0x8000(r5)
+lwz r6, 4(r11)
+stw r6, -0x8000(r5)
+lwz r6, 8(r11)
+stw r6, -0x8000(r5)
+b done
+plain_end:
 ]] .. marker(2) .. [[
 li r6, 0
 stw r6, -0x8000(r5)
+done:
 lwz r0, 0x24(r1)
 mtlr r0
 addi r1, r1, 0x20

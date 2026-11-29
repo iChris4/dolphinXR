@@ -24,8 +24,10 @@
 //   2 id: the game object (its task)
 //   3 owner: the player it belongs to (its task), or 0
 //   4 point x, y, z (floats, world space)
-// 2 words end a scope, 4 begin one, 7 begin one with a point. Scopes nest (a shield drawn by the
-// character's displayer): an end goes back to the scope around it.
+// 2 words end a scope, 4 begin one, 7 begin one with a point. An end may carry a point too (7
+// words, ids 0): the point of the scope it ends, read after its draws (an effect that copies the
+// character's point into its work as it draws). Scopes nest (a shield drawn by the character's
+// displayer): an end goes back to the scope around it.
 namespace VR::InterpolationScopes
 {
 enum class Kind : u8

@@ -25,9 +25,9 @@ std::optional<Marker> DecodeMarker(std::span<const u32> words)
   if (kind > static_cast<u32>(Kind::Anchor))
     return std::nullopt;
   Marker m;
-  if (kind == static_cast<u32>(Kind::None))
-    return m;
   const bool has_point = (words[1] & 0x80000000u) != 0;
+  if (kind == static_cast<u32>(Kind::None) && !has_point)
+    return m;
   if (words.size() < (has_point ? 7u : 4u))
     return std::nullopt;
   m.scope.kind = static_cast<Kind>(kind);
@@ -50,9 +50,14 @@ void Tracker::Apply(const Marker& marker)
   if (marker.scope.kind == Kind::None)
   {
     if (m_depth == 0)
+    {
       ++m_unbalanced;
-    else
-      --m_depth;
+      return;
+    }
+    // The point of the scope it ends.
+    if (marker.point)
+      m_points.push_back({m_stack[m_depth - 1], *marker.point});
+    --m_depth;
     return;
   }
   if (m_depth == MAX_DEPTH)
