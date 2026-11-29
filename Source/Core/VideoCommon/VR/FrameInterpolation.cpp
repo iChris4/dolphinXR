@@ -381,6 +381,10 @@ struct Frame
   u32 named_paired = 0;
   // Meshes the game transforms itself listed anew in place (ReorderedInPlace): kept still.
   u32 reordered = 0;
+  // Draws of effects drawn around a point of their own (InterpolationScopes anchors), and of those
+  // moved by its step.
+  u32 anchors = 0;
+  u32 anchors_moved = 0;
   // Characters followed (InterpolationScopes' players with a point in both frames), the draws of
   // their parts, pairs of parts an off-course or every-other-frame refusal would have left out, and
   // parts nothing placed while their character moved, and of those, moved by its step.
@@ -455,6 +459,8 @@ struct Frame
     named = 0;
     named_paired = 0;
     reordered = 0;
+    anchors = 0;
+    anchors_moved = 0;
     characters = 0;
     character_parts = 0;
     character_pairs = 0;
@@ -731,6 +737,8 @@ struct Stats
   u64 named = 0;
   u64 named_paired = 0;
   u64 reordered = 0;
+  u64 anchors = 0;
+  u64 anchors_moved = 0;
   u64 characters = 0;
   u64 character_parts = 0;
   u64 character_pairs = 0;
@@ -1048,6 +1056,7 @@ void LogStats()
         "settled={:.1f} "
         "scoped={:.1f} points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} "
         "characters={:.1f} parts={:.1f} part pairs kept={} unplaced={} stepped={} "
+        "anchors={:.1f} moved={:.1f} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -1070,11 +1079,12 @@ void LogStats()
         st.reordered, st.followers / frames, st.layers / frames, st.settled_layers / frames,
         st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
         st.named_paired / frames, st.characters / frames, st.character_parts / frames,
-        st.character_pairs, st.character_unplaced, st.character_steps, st.sprite_meshes / frames,
-        st.particle_blends / frames, st.jumps, st.every_other_frame, st.pieces / frames,
-        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
-        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
-        st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
+        st.anchors_moved / frames, st.sprite_meshes / frames, st.particle_blends / frames, st.jumps,
+        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -3273,7 +3283,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     {
       const RetainedDraw& d = f.draws[i];
       MatchEntry& e = entries[i];
-      if (!d.interpolable)
+      // Effects drawn around a point of their own: placed by it, never paired.
+      if (!d.interpolable || d.scope.kind == InterpolationScopes::Kind::Anchor)
         continue;
       e.combined = d.combined_id;
       e.geometry = d.geometry_id;
@@ -3612,6 +3623,83 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
     remapped_blocks.push_back(synthesized);
   }
+  // A draw moved in one piece by a step (view space): a mesh the game transforms itself through
+  // previous vertices, a one-matrix draw as its matrix translated back.
+  const auto move_in_one_piece = [&](RetainedDraw& d, const std::array<float, 3>& step) {
+    if (IsViewSpaceMesh(d))
+    {
+      if (!options.vertex_blends || !HasPositions(d))
+        return false;
+      PreviousVertices before;
+      before.positions = PositionsOf(d);
+      for (size_t v = 0; v + 2 < before.positions.size(); v += 3)
+      {
+        for (size_t k = 0; k < 3; ++k)
+          before.positions[v + k] -= step[k];
+      }
+      d.blend = Blend::Vertices;
+      d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
+      frame.previous_vertices.push_back(std::move(before));
+      return true;
+    }
+    if (d.rows_mask != 0)
+      return false;
+    Affine before = d.transform;
+    for (size_t k = 0; k < 3; ++k)
+      before[k * 4 + 3] -= step[k];
+    if (!PrepareAffinePair(before, d.transform, gate, true, &d.position_pair))
+      return false;
+    d.blend = Blend::Rigid;
+    d.normal_blend = false;
+    return true;
+  };
+
+  // Effects drawn around a point of their own (InterpolationScopes anchors: Sonic Adventure 2's
+  // shield bands, which stay where they were spawned for their few frames, and the invincibility
+  // stars, which fly out): not paired (their rings turn every frame, so no blend of their vertices
+  // holds, and pieces of one effect look alike), moved in one piece by their point's step, the
+  // same piece's in the previous frame (its part is its age: a task the game reuses for a new piece
+  // is not the same piece). Without a step (a new piece, no game view), where the camera puts them.
+  // Placed either way: a character's rules and followers left them a fraction of a step off their
+  // place, which they took back each frame (the shields shook).
+  for (size_t i = 0; i < frame.draws.size(); ++i)
+  {
+    RetainedDraw& d = frame.draws[i];
+    if (!d.interpolable || d.scope.kind != InterpolationScopes::Kind::Anchor || d.camera < 0)
+      continue;
+    ++frame.anchors;
+    placed[i] = true;
+    if (!frame.engine_view)
+      continue;
+    const auto now = std::ranges::find_if(
+        frame.points, [&d](const InterpolationScopes::Point& p) { return p.scope == d.scope; });
+    if (now == frame.points.end())
+      continue;
+    const auto before =
+        std::ranges::find_if(previous.points, [&d](const InterpolationScopes::Point& p) {
+          const u16 age = static_cast<u16>(d.scope.part - p.scope.part);
+          return p.scope.kind == InterpolationScopes::Kind::Anchor && p.scope.id == d.scope.id &&
+                 (age == 1 || age == 2);
+        });
+    if (before == previous.points.end())
+      continue;
+    const Affine& view = frame.engine_view->view;
+    std::array<float, 3> step{};
+    float length2 = 0.0f;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      for (size_t k = 0; k < 3; ++k)
+        step[r] += view[r * 4 + k] * (now->position[k] - before->position[k]);
+      length2 += step[r] * step[r];
+    }
+    if (!(length2 >= 1e-8f * std::max(upm * upm, 1e-8f)) ||
+        !(std::sqrt(length2) <= 2.0f * 1.6f * std::max(upm, 0.0001f)))
+    {
+      continue;
+    }
+    frame.anchors_moved += move_in_one_piece(d, step) ? 1 : 0;
+  }
+
   if (options.vertex_blends)
     FollowBlendedMeshes(frame, placed, upm);
   // A character's parts that nothing placed (a refused vertex blend, a part that just appeared or
@@ -3635,34 +3723,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       ++frame.character_unplaced;
     if (!(length >= 1e-4f * std::max(upm, 0.0001f)))
       continue;
-    if (IsViewSpaceMesh(d))
-    {
-      if (!options.vertex_blends || !HasPositions(d))
-        continue;
-      PreviousVertices before;
-      before.positions = PositionsOf(d);
-      for (size_t v = 0; v + 2 < before.positions.size(); v += 3)
-      {
-        for (size_t k = 0; k < 3; ++k)
-          before.positions[v + k] -= c->step[k];
-      }
-      d.blend = Blend::Vertices;
-      d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
-      frame.previous_vertices.push_back(std::move(before));
-    }
-    else
-    {
-      if (d.rows_mask != 0)
-        continue;
-      Affine before = d.transform;
-      for (size_t k = 0; k < 3; ++k)
-        before[k * 4 + 3] -= c->step[k];
-      if (!PrepareAffinePair(before, d.transform, gate, true, &d.position_pair))
-        continue;
-      d.blend = Blend::Rigid;
-      d.normal_blend = false;
-    }
-    ++frame.character_steps;
+    frame.character_steps += move_in_one_piece(d, c->step) ? 1 : 0;
   }
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
@@ -4324,6 +4385,8 @@ void CompleteMatch()
   st.scopes_unbalanced += frame.scopes_unbalanced;
   st.named += frame.named;
   st.reordered += frame.reordered;
+  st.anchors += frame.anchors;
+  st.anchors_moved += frame.anchors_moved;
   st.named_paired += frame.named_paired;
   st.characters += frame.characters;
   st.character_parts += frame.character_parts;

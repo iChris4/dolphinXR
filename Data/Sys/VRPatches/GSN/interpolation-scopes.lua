@@ -17,20 +17,38 @@
 -- position (its taskwk's, task +0x34, pos at +0x14), and a task that descends from one (up to 4
 -- parents, task +0x8) carries that player as its owner: frame interpolation moves a character's
 -- parts with it.
+--
+-- Effects drawn around a point of their own (anchors, SA2B VR's shield anchors): each piece of a
+-- shield is a task of its own, spawned every frame at the character's point and kept there for a
+-- few frames, its rings turning; each star of invincibility flies out from it. The cave knows them
+-- by the displayer it calls: an anchor marker carries the piece's point and its age (the scope's
+-- part), and frame interpolation keeps them out of the pairing and moves each by its own point.
+--   800B8E58  a band of the shield (exec 800B8D64): point taskwk +0x14, age taskwk +0x6
+--   800B8968  a band of the magnetic shield (exec 800B88E8): point anywk +0x10, age anywk +0x2
+--   800B9BB4  a star of invincibility (exec 800B9AF4): point anywk +0x10, age anywk +0x2
 
 patch = {
   title = "Interpolation: game objects",
   author = "DolphinXR",
-  version = "0.2",
+  version = "0.3",
   description = "Tells frame interpolation which game object drew each draw, so look-alike "
-    .. "objects (rings, enemies, lasers) are not paired with one another. Only used while Frame "
-    .. "Interpolation is on (in VR or on a monitor).",
+    .. "objects (rings, enemies, lasers) are not paired with one another, a character's parts "
+    .. "move with it and shields stay steady. Only used while Frame Interpolation is on (in VR or "
+    .. "on a monitor).",
   games = {"GSNE8P"},
-  scratch = 0x200,
+  scratch = 0x280,
 }
 
 local KIND_OBJECT = 1
 local KIND_PLAYER = 2
+local KIND_ANCHOR = 3
+-- Effects drawn around a point of their own: the displayer, and where its task keeps its data
+-- (0x34 taskwk, 0x40 anywk), its point and its age in it.
+local ANCHORS = {
+  {0x800B8E58, 0x34, 0x14, 0x6},  -- a band of the shield
+  {0x800B8968, 0x40, 0x10, 0x2},  -- a band of the magnetic shield
+  {0x800B9BB4, 0x40, 0x10, 0x2},  -- a star of invincibility
+}
 local PLAYERTP = 0x801E7788
 local MARKER_ADDRESS = 0x04C0
 local MARKER_MAGIC = 0x56525343
@@ -78,8 +96,8 @@ stw r6, -0x8000(r5)
 end
 
 -- One entry per hook (r4 = the marker's kind word; b common), then the common code: the owner
--- (the player the task is or descends from), the scope's marker (a player's with its position, or
--- an object's with its owner), the displayer, the end's marker.
+-- (the player the task is or descends from), the scope's marker (an anchor's with its point and
+-- age, a player's with its position, or an object's), the displayer, the end's marker.
 local function cave_words()
   local text = ""
   for i, hook in ipairs(HOOKS) do
@@ -116,23 +134,50 @@ bne find
 none:
 li r9, 0
 found:
+]], PLAYERTP >> 16, PLAYERTP & 0xFFFF, (PLAYERTP + 4) & 0xFFFF)
+  -- The anchors: the function about to be called (r12) against each displayer.
+  for i, a in ipairs(ANCHORS) do
+    text = text .. string.format([[
+lis r6, 0x%X
+ori r6, r6, 0x%X
+cmplw r12, r6
+beq anchor%d
+]], a[1] >> 16, a[1] & 0xFFFF, i)
+  end
+  -- A player: its position (taskwk +0x14), the owner itself.
+  text = text .. string.format([[
 cmplw r9, r3
 bne object
 lwz r11, 0x34(r3)
 cmpwi r11, 0
 beq object
+addi r11, r11, 0x14
 rlwinm r4, r4, 0, 16, 31
 oris r4, r4, 0x%X
-]], PLAYERTP >> 16, PLAYERTP & 0xFFFF, (PLAYERTP + 4) & 0xFFFF, 0x8000 | (KIND_PLAYER << 8))
-    .. marker(7) .. [[
+b point
+]], 0x8000 | (KIND_PLAYER << 8))
+  for i, a in ipairs(ANCHORS) do
+    text = text .. string.format([[
+anchor%d:
+lwz r11, 0x%X(r3)
+cmpwi r11, 0
+beq object
+lhz r4, 0x%X(r11)
+addi r11, r11, 0x%X
+oris r4, r4, 0x%X
+b point
+]], i, a[2], a[4], a[3], 0x8000 | (KIND_ANCHOR << 8))
+  end
+  -- A scope with a point (r4 its kind word, r11 the point, r9 the owner).
+  text = text .. "point:\n" .. marker(7) .. [[
 stw r4, -0x8000(r5)
 stw r3, -0x8000(r5)
-stw r3, -0x8000(r5)
-lwz r6, 0x14(r11)
+stw r9, -0x8000(r5)
+lwz r6, 0(r11)
 stw r6, -0x8000(r5)
-lwz r6, 0x18(r11)
+lwz r6, 4(r11)
 stw r6, -0x8000(r5)
-lwz r6, 0x1C(r11)
+lwz r6, 8(r11)
 stw r6, -0x8000(r5)
 b call
 object:
