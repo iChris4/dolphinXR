@@ -424,14 +424,14 @@ struct VideoConfig final
   bool vr_perf_counters = false;  // Sample per-draw CPU timing into the backend VKPERF counters
   bool vr_eager_heartbeat = false;  // Fill every HMD slot (standalone) vs pace to game (PC SSW/ASW)
   // VR frame interpolation: replays of the last game frame for every headset frame (see
-  // VR::FrameInterpolation), with its debug weight (< 0 = live), log line and replay dump.
+  // VR::FrameInterpolation), with its debug weight (< 0 = live), log line and replay dump, and the
+  // matcher's two diagnostics (no UI).
   bool vr_frame_interpolation = false;
   float vr_frame_interpolation_debug_weight = -1.0f;
   bool vr_frame_interpolation_log = false;
   bool vr_frame_interpolation_dump = false;
   bool vr_frame_interpolation_camera_estimate = true;
   bool vr_frame_interpolation_vertex_blends = true;
-  bool vr_frame_interpolation_match_particles = false;
   bool vr_remove_bars = true;       // Expand scissor/viewport to remove cinematic letterbox bars
   bool vr_frame_size_from_xfb = true;  // Frame size from the XFB copy rect (off = legacy clears)
   bool vr_panes_on_screen = true;   // Route sub-screen 3D viewports (menu panes) to the screen

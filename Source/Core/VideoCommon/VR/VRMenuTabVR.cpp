@@ -318,28 +318,6 @@ private:
         "Costs one more drawing of the scene per refresh. The Stats tab displays its images per "
         "second (IFPS). D3D12 and Vulkan (PC), without passthrough.",
         Config::GFX_VR_FRAME_INTERPOLATION, touched);
-    MenuWidgets::Checkbox(
-        "Interpolation: Estimate Camera",
-        "Frame Interpolation finds the game camera's motion between two frames from the scenery "
-        "that did not move, and moves every draw with it. Off: each draw blends its own matrices "
-        "(for a scene that is mostly one vehicle, or a game where the estimate picks the wrong "
-        "motion). A VR patch that reads the game's camera (Sonic Heroes) gives it exactly, "
-        "whatever this setting.",
-        Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE, touched);
-    MenuWidgets::Checkbox(
-        "Interpolation: Blend Vertices",
-        "Meshes the game moves with the CPU (the characters' bodies in Sonic games) are blended "
-        "vertex by vertex. Off: they are drawn as in the game's frame, with the camera's motion "
-        "only (for meshes whose pieces come apart).",
-        Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS, touched);
-    MenuWidgets::Checkbox(
-        "Interpolation: Match Particles",
-        "Particles and glows the game draws as sprites facing the camera (smoke, sparks, spores) "
-        "keep the game's frame rate: Frame Interpolation shows them as in the game's last frame. "
-        "On: each sprite is matched with the nearest one of the previous frame and moved in "
-        "between. Smoother when the match is right; when it is wrong, sprites flicker or stretch "
-        "(Sonic Adventure 2's spores and explosions), and large clouds cost time.",
-        Config::GFX_VR_FRAME_INTERPOLATION_MATCH_PARTICLES, touched);
   }
 
   static void DrawRendering(MenuWidgets::TouchedKeys* touched)

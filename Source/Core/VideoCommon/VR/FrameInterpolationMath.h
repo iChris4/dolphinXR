@@ -333,19 +333,6 @@ struct BlendedMesh
 void MeshBox(std::span<const float> positions, std::array<float, 3>* low,
              std::array<float, 3>* high, float* radius);
 
-// A particle system's vertices matched by place, not by index (its count changes as particles
-// come and go, and a slot can go to another particle): for each vertex of `now`, the nearest vertex
-// of `before` when it is closer than half the way to the vertex's own nearest neighbour in `now`
-// (a sprite's corners keep their own corner), else the vertex itself (a new particle, shown where
-// it is). 3 floats a vertex. nullopt when fewer than 3/4 of the vertices found one, or more than
-// max_vertices on a side. With max_tests, also nullopt once the search has compared more pairs of
-// vertices than that (a dense cloud: its vertices crowd a few cells, and every vertex is compared
-// with all of them); *tests gets the pairs compared, so a caller can share a budget between meshes.
-std::optional<std::vector<float>>
-NearestVertexCorrespondence(std::span<const float> now, std::span<const float> before,
-                            size_t max_vertices, u64 max_tests = std::numeric_limits<u64>::max(),
-                            u64* tests = nullptr);
-
 // A vertex blend's vertices that jumped instead of moving: further than half the mesh is wide and
 // far further than its vertices' median step (a particle whose slot went to a new particle, a
 // shape the game builds anew every frame). false when a fifth of the vertices or more jumped: not

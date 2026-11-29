@@ -279,8 +279,6 @@ void VideoConfig::Refresh()
       Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_CAMERA_ESTIMATE);
   vr_frame_interpolation_vertex_blends =
       Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_VERTEX_BLENDS);
-  vr_frame_interpolation_match_particles =
-      Config::Get(Config::GFX_VR_FRAME_INTERPOLATION_MATCH_PARTICLES);
   if (!Config::GetAsString(Config::GFX_VR_REFERENCE_SPACE_MODE.GetLocation()) &&
       vr_use_openxr_play_space_center)
   {

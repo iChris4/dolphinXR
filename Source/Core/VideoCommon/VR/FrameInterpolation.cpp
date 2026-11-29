@@ -359,8 +359,6 @@ struct Frame
   u32 shape_changes = 0;
   u32 layers = 0;
   u32 settled_layers = 0;
-  // Meshes whose vertices were matched by place (particle systems).
-  u32 particle_blends = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
   u32 sprite_meshes = 0;
   // Pairs whose draw jumped off its partner's course (JumpedOffCourse: another piece that looks the
@@ -448,7 +446,6 @@ struct Frame
     shape_changes = 0;
     layers = 0;
     settled_layers = 0;
-    particle_blends = 0;
     sprite_meshes = 0;
     jumps = 0;
     every_other_frame = 0;
@@ -744,7 +741,6 @@ struct Stats
   u64 character_pairs = 0;
   u64 character_unplaced = 0;
   u64 character_steps = 0;
-  u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
   u64 every_other_frame = 0;
@@ -1056,13 +1052,13 @@ void LogStats()
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} pieces={:.1f} "
-        "same-matrix={:.1f} wrap cuts={} camera cuts={} cameras={}/{} (game {}: estimate agreed "
-        "{} differed {}; far {}; none: {} estimate off, {} few pairs, {} split: pairs {:.0f} "
-        "best {:.0f} at {:.0f} next {:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms "
-        "max={:.2f}ms | retained KiB vtx={} idx={} ubo={} | drops={} | seal interval min={:.1f} "
-        "max={:.1f}ms, frame={:.2f}ms, held at 1={} | playback room start={:.2f} end={:.2f}ms, "
-        "shifted={} snapped={} irregular={} horizon={} | phases avg draws={:.2f} xfb={:.2f} "
+        "sprites={:.1f} jumps={} every other frame={} pieces={:.1f} same-matrix={:.1f} wrap "
+        "cuts={} camera cuts={} cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; "
+        "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
+        "{:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms max={:.2f}ms | retained KiB "
+        "vtx={} idx={} ubo={} | drops={} | seal interval min={:.1f} max={:.1f}ms, "
+        "frame={:.2f}ms, held at 1={} | playback room start={:.2f} end={:.2f}ms, shifted={} "
+        "snapped={} irregular={} horizon={} | phases avg draws={:.2f} xfb={:.2f} "
         "submit={:.2f}ms, max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} "
         "gs={:.0f} vertices={:.1f} textures={:.1f} blended={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
@@ -1074,11 +1070,10 @@ void LogStats()
         st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
         st.named_paired / frames, st.characters / frames, st.character_parts / frames,
         st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
-        st.anchors_moved / frames, st.sprite_meshes / frames, st.particle_blends / frames, st.jumps,
-        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
-        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.anchors_moved / frames, st.sprite_meshes / frames, st.jumps, st.every_other_frame,
+        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
+        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
+        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2032,15 +2027,14 @@ struct MatchOptions
 {
   // The world's units per meter.
   float upm = 1.0f;
-  // [VR] FrameInterpolationCameraEstimate: the camera's motion estimated from the draws where the
-  // game's own (a patch's) is not known; off: those draws blend their own matrices.
+  // Diagnostics. [VR] FrameInterpolationCameraEstimate: the camera's motion estimated from the
+  // draws where the game's own (a patch's) is not known; off: those draws blend their own matrices.
   bool camera_estimate = true;
   // [VR] FrameInterpolationVertexBlends: meshes the game transforms itself are blended vertex by
   // vertex; off: they are drawn as in the frame.
   bool vertex_blends = true;
-  // [VR] FrameInterpolationMatchParticles: particles (RetainedDraw::sprites) are matched by place
-  // with the previous frame's and blended; off: they keep the game's frame.
-  bool match_particles = false;
+  // [VR] FrameInterpolationLog: the counters only the XRInterp line shows are worked out.
+  bool log = false;
 };
 
 // Adds a draw's matrix to the views found, grouped by matrix.
@@ -2423,7 +2417,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       // The game's camera. What the estimate finds from the draws, for the log.
       estimate = CameraMotion{*engine_motion, 0};
       ++frame.camera_engine;
-      if (options.camera_estimate)
+      if (options.camera_estimate && options.log)
       {
         const std::optional<CameraMotion> guess =
             EstimateCameraMotion(pairs[g], tolerance, nullptr, distances[g]);
@@ -2708,55 +2702,6 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   }
   previous.turn = FitVertexTurn(previous.positions, now);
   frame.vertex_turns += previous.turn ? 1 : 0;
-  draw.blend = Blend::Vertices;
-  draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
-  frame.previous_vertices.push_back(std::move(previous));
-  ++frame.vertex_blended;
-  return true;
-}
-
-// A mesh the game builds itself whose pair cannot be blended vertex by vertex (its count changes as
-// particles come and go, a slot went to another particle): its vertices matched by place with the
-// partner's, which the camera's motion puts in this frame's view space
-// (NearestVertexCorrespondence: Sonic Adventure 2's glowing spores in Green Forest, one mesh of
-// ~4300 vertices whose count changes every frame). tests_left: the frame's budget of vertex pairs
-// compared, shared by its particle meshes.
-bool PrepareParticleBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
-                          const Affine* motion, u64& tests_left)
-{
-  constexpr size_t MAX_PARTICLE_VERTICES = 16384;
-  // A mesh compares at most this many pairs of vertices (about half a millisecond): a dense cloud
-  // whose vertices crowd a few cells compares each vertex with all of them (Sonic Adventure 2's
-  // Metal Harbor rocket ride: 15 ms a frame, more than the game's frame, so the headset's replays
-  // waited for matches that never ended in time).
-  constexpr u64 MAX_MESH_TESTS = 1u << 19;
-  if (!HasPositions(draw) || !HasPositions(partner) || draw.vertex_count > MAX_PARTICLE_VERTICES ||
-      partner.vertex_count > MAX_PARTICLE_VERTICES)
-  {
-    return false;
-  }
-  const std::vector<float> now = PositionsOf(draw);
-  std::vector<float> before = PositionsOf(partner);
-  if (motion)
-  {
-    const Affine& m = *motion;
-    for (size_t v = 0; v + 2 < before.size(); v += 3)
-    {
-      const float p[3] = {before[v], before[v + 1], before[v + 2]};
-      for (int r = 0; r < 3; ++r)
-        before[v + r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
-    }
-  }
-  if (tests_left == 0)
-    return false;
-  u64 tests = 0;
-  std::optional<std::vector<float>> previous_positions = NearestVertexCorrespondence(
-      now, before, MAX_PARTICLE_VERTICES, std::min(tests_left, MAX_MESH_TESTS), &tests);
-  tests_left -= std::min(tests, tests_left);
-  if (!previous_positions)
-    return false;
-  PreviousVertices previous;
-  previous.positions = std::move(*previous_positions);
   draw.blend = Blend::Vertices;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
   frame.previous_vertices.push_back(std::move(previous));
@@ -3358,9 +3303,6 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   std::vector<bool> in_world(frame.draws.size(), false);
   // The draws their own pair left where they were in the world.
   std::vector<bool> still(frame.draws.size(), false);
-  // The particle meshes' vertex pairs compared by place, at most (about 2 ms a frame): the rest
-  // are drawn as in their frame.
-  u64 particle_tests_left = 1u << 21;
   // Earlier draws compared to find those shown every other frame, at most.
   u32 earlier_tests_left = 1u << 16;
   for (size_t i = 0; i < frame.draws.size(); ++i)
@@ -3383,19 +3325,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // to the next, even when their count holds (a slot goes to another particle), and nothing
       // tells which is which: Sonic Adventure 2's spores and explosions were blended by index in
       // one frame, matched by place in the next and followed a character in the third, each
-      // putting them elsewhere in between. Matched by place when the setting asks for it.
+      // putting them elsewhere in between. (Matching each sprite with the nearest one of the
+      // previous frame was an option until 2026-11-29: it flickered or stretched them where the
+      // match was wrong.)
       if (draw.sprites)
-      {
-        if (options.vertex_blends && options.match_particles &&
-            PrepareParticleBlend(frame, draw, partner, previous_motion[match[i]],
-                                 particle_tests_left))
-        {
-          ++blended;
-          placed[i] = true;
-          ++frame.particle_blends;
-        }
         continue;
-      }
       if (options.vertex_blends && !draw.cpu_vertices.empty() &&
           !s_state.unstable_families.contains(draw.family_id) &&
           PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], upm))
@@ -4376,7 +4310,6 @@ void CompleteMatch()
   st.character_steps += frame.character_steps;
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
-  st.particle_blends += frame.particle_blends;
   st.sprite_meshes += frame.sprite_meshes;
   st.jumps += frame.jumps;
   st.every_other_frame += frame.every_other_frame;
@@ -4531,7 +4464,7 @@ void Seal()
         .upm = g_openxr ? g_openxr->GetEffectiveUnitsPerMeter() : g_ActiveConfig.vr_units_per_meter,
         .camera_estimate = g_ActiveConfig.vr_frame_interpolation_camera_estimate,
         .vertex_blends = g_ActiveConfig.vr_frame_interpolation_vertex_blends,
-        .match_particles = g_ActiveConfig.vr_frame_interpolation_match_particles};
+        .log = g_ActiveConfig.vr_frame_interpolation_log};
     s.match_pending = true;
     s.match_seal_us = now;
     Frame* const sealed = &frame;
