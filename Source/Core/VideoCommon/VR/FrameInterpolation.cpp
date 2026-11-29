@@ -377,6 +377,14 @@ struct Frame
   // Draws of objects that drew in both frames (paired within their object), and those paired.
   u32 named = 0;
   u32 named_paired = 0;
+  // Characters followed (InterpolationScopes' players with a point in both frames), the draws of
+  // their parts, pairs of parts an off-course or every-other-frame refusal would have left out, and
+  // parts nothing placed while their character moved, and of those, moved by its step.
+  u32 characters = 0;
+  u32 character_parts = 0;
+  u32 character_pairs = 0;
+  u32 character_unplaced = 0;
+  u32 character_steps = 0;
   // Batches Dolphin cut that were recorded as pieces of the draw before them.
   u32 pieces = 0;
   // Draws that moved with another draw of the same matrix (MatrixMotions).
@@ -442,6 +450,11 @@ struct Frame
     scopes_unbalanced = 0;
     named = 0;
     named_paired = 0;
+    characters = 0;
+    character_parts = 0;
+    character_pairs = 0;
+    character_unplaced = 0;
+    character_steps = 0;
     pieces = 0;
     mapped = 0;
   }
@@ -712,6 +725,11 @@ struct Stats
   u64 scopes_unbalanced = 0;
   u64 named = 0;
   u64 named_paired = 0;
+  u64 characters = 0;
+  u64 character_parts = 0;
+  u64 character_pairs = 0;
+  u64 character_unplaced = 0;
+  u64 character_steps = 0;
   u64 particle_blends = 0;
   u64 sprite_meshes = 0;
   u64 jumps = 0;
@@ -1018,6 +1036,7 @@ void LogStats()
         "interpolable={:.0f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
         "stretch last={} shape changed={} followers={:.1f} layers={:.1f} settled={:.1f} "
         "scoped={:.1f} points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} "
+        "characters={:.1f} parts={:.1f} part pairs kept={} unplaced={} stepped={} "
         "sprites={:.1f} matched by place={:.1f} jumps={} every other frame={} "
         "pieces={:.1f} "
         "same-matrix={:.1f} wrap cuts={} camera cuts={} "
@@ -1039,11 +1058,12 @@ void LogStats()
         st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
         st.followers / frames, st.layers / frames, st.settled_layers / frames,
         st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
-        st.named_paired / frames, st.sprite_meshes / frames, st.particle_blends / frames, st.jumps,
-        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
-        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.named_paired / frames, st.characters / frames, st.character_parts / frames,
+        st.character_pairs, st.character_unplaced, st.character_steps, st.sprite_meshes / frames,
+        st.particle_blends / frames, st.jumps, st.every_other_frame, st.pieces / frames,
+        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
+        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
+        st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -3136,6 +3156,57 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         named_scopes.insert(key);
     }
   }
+  // The player characters (InterpolationScopes: the patch marks a player's own task with its
+  // position, and the tasks that descend from it with it as owner): their step between the frames
+  // in this frame's view space, through the game's view (the interpolation camera). Not past
+  // 1.6 m a 1/60 s (SA2B VR: 64 units), for a frame of up to two: a teleport.
+  struct Character
+  {
+    u32 id = 0;
+    std::array<float, 3> step{};
+  };
+  std::vector<Character> characters;
+  if (frame.engine_view)
+  {
+    const Affine& view = frame.engine_view->view;
+    for (const InterpolationScopes::Point& point : frame.points)
+    {
+      if (point.scope.kind != InterpolationScopes::Kind::Player ||
+          std::ranges::any_of(characters,
+                              [&](const Character& c) { return c.id == point.scope.id; }))
+      {
+        continue;
+      }
+      const auto before = std::ranges::find_if(previous.points, [&](const auto& p) {
+        return p.scope.kind == InterpolationScopes::Kind::Player && p.scope.id == point.scope.id;
+      });
+      if (before == previous.points.end())
+        continue;
+      Character c{.id = point.scope.id};
+      float length2 = 0.0f;
+      for (size_t r = 0; r < 3; ++r)
+      {
+        for (size_t k = 0; k < 3; ++k)
+          c.step[r] += view[r * 4 + k] * (point.position[k] - before->position[k]);
+        length2 += c.step[r] * c.step[r];
+      }
+      if (!(std::sqrt(length2) <= 2.0f * 1.6f * std::max(upm, 0.0001f)))
+        continue;
+      characters.push_back(c);
+    }
+  }
+  frame.characters = static_cast<u32>(characters.size());
+  // The character a draw is a part of: drawn by its task or one that descends from it.
+  const auto character_of = [&characters](const RetainedDraw& d) -> const Character* {
+    if (d.scope.owner == 0)
+      return nullptr;
+    const auto it =
+        std::ranges::find_if(characters, [&](const Character& c) { return c.id == d.scope.owner; });
+    return it != characters.end() ? &*it : nullptr;
+  };
+  for (const RetainedDraw& d : frame.draws)
+    frame.character_parts += d.interpolable && character_of(d) ? 1 : 0;
+
   const auto make_entries = [&named_scopes](const Frame& f, const std::vector<Affine>* transforms,
                                             const std::vector<Affine>* predictions) {
     std::vector<MatchEntry> entries(f.draws.size());
@@ -3323,8 +3394,14 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // then, and was refused every frame).
       const Affine& partner_course =
           partner.has_prediction ? previous_predictions[match[i]] : partner_transform;
-      if (draw.camera >= 0 &&
-          JumpedOffCourse(partner_transform, partner_course, draw.transform, upm))
+      // A character's part paired within its object (InterpolationScopes): its own part in both
+      // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
+      // two frames ago).
+      const bool part = current_entries[i].named && character_of(draw) != nullptr;
+      const bool off_course = draw.camera >= 0 && JumpedOffCourse(partner_transform, partner_course,
+                                                                  draw.transform, upm);
+      frame.character_pairs += off_course && part ? 1 : 0;
+      if (off_course && !part)
       {
         if (!partner.has_prediction)
         {
@@ -3337,7 +3414,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // Back where a draw that looks the same was two frames ago: the game draws it every other
       // frame, and its partner is another one (Security Hall's lasers, half of them a frame: the
       // blend swept each across the room). Drawn as in the frame, as the game shows it.
-      if (draw.camera >= 0 &&
+      if (draw.camera >= 0 && !part &&
           ShownEveryOtherFrame(previous, draw, partner_transform, previous_motion[match[i]], upm,
                                earlier_tests_left))
       {
@@ -3478,6 +3555,56 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   }
   if (options.vertex_blends)
     FollowBlendedMeshes(frame, placed, upm);
+  // A character's parts that nothing placed (a refused vertex blend, a part that just appeared or
+  // that no follower took: the spin-dash ball and body drawn in turns, a shield's leftovers) move
+  // in one piece by its step (SA2B VR's GiveCharacterSteps). Drawn as in their frame they would
+  // stay a fraction of a step ahead of the character.
+  for (size_t i = 0; i < frame.draws.size() && !characters.empty(); ++i)
+  {
+    RetainedDraw& d = frame.draws[i];
+    if (!d.interpolable || placed[i] || d.blend != Blend::None || d.camera < 0 ||
+        d.proxy_scale > 0.0f)
+    {
+      continue;
+    }
+    const Character* c = character_of(d);
+    if (!c)
+      continue;
+    const float length =
+        std::sqrt(c->step[0] * c->step[0] + c->step[1] * c->step[1] + c->step[2] * c->step[2]);
+    if (length > 0.0125f * std::max(upm, 0.0001f))
+      ++frame.character_unplaced;
+    if (!(length >= 1e-4f * std::max(upm, 0.0001f)))
+      continue;
+    if (IsViewSpaceMesh(d))
+    {
+      if (!options.vertex_blends || !HasPositions(d))
+        continue;
+      PreviousVertices before;
+      before.positions = PositionsOf(d);
+      for (size_t v = 0; v + 2 < before.positions.size(); v += 3)
+      {
+        for (size_t k = 0; k < 3; ++k)
+          before.positions[v + k] -= c->step[k];
+      }
+      d.blend = Blend::Vertices;
+      d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
+      frame.previous_vertices.push_back(std::move(before));
+    }
+    else
+    {
+      if (d.rows_mask != 0)
+        continue;
+      Affine before = d.transform;
+      for (size_t k = 0; k < 3; ++k)
+        before[k * 4 + 3] -= c->step[k];
+      if (!PrepareAffinePair(before, d.transform, gate, true, &d.position_pair))
+        continue;
+      d.blend = Blend::Rigid;
+      d.normal_blend = false;
+    }
+    ++frame.character_steps;
+  }
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
   // change from frame to frame pairs by its family, with another geometry id (0.75 chunks a frame
@@ -4137,6 +4264,11 @@ void CompleteMatch()
   st.scopes_unbalanced += frame.scopes_unbalanced;
   st.named += frame.named;
   st.named_paired += frame.named_paired;
+  st.characters += frame.characters;
+  st.character_parts += frame.character_parts;
+  st.character_pairs += frame.character_pairs;
+  st.character_unplaced += frame.character_unplaced;
+  st.character_steps += frame.character_steps;
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.particle_blends += frame.particle_blends;

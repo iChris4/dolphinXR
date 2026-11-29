@@ -12,19 +12,26 @@
 -- into XF memory nothing uses, see InterpolationScopes.h) with the task, calls the displayer, and
 -- sends the marker that ends the scope. The GPU ignores the markers; the decoder gives each draw
 -- the scope it is in.
+--
+-- Characters: a player's own task (playertp, 801E7788, two players) is marked as a player with its
+-- position (its taskwk's, task +0x34, pos at +0x14), and a task that descends from one (up to 4
+-- parents, task +0x8) carries that player as its owner: frame interpolation moves a character's
+-- parts with it.
 
 patch = {
   title = "Interpolation: game objects",
   author = "DolphinXR",
-  version = "0.1",
+  version = "0.2",
   description = "Tells frame interpolation which game object drew each draw, so look-alike "
     .. "objects (rings, enemies, lasers) are not paired with one another. Only used while Frame "
     .. "Interpolation is on (in VR or on a monitor).",
   games = {"GSNE8P"},
-  scratch = 0x180,
+  scratch = 0x200,
 }
 
 local KIND_OBJECT = 1
+local KIND_PLAYER = 2
+local PLAYERTP = 0x801E7788
 local MARKER_ADDRESS = 0x04C0
 local MARKER_MAGIC = 0x56525343
 
@@ -70,8 +77,9 @@ stw r6, -0x8000(r5)
 ]], words - 1, MARKER_ADDRESS, MARKER_MAGIC >> 16, MARKER_MAGIC & 0xFFFF)
 end
 
--- One entry per hook (r4 = the marker's kind word; b common), then the common code: the scope's
--- marker (kind, the task in r3, no owner), the displayer, the end's marker.
+-- One entry per hook (r4 = the marker's kind word; b common), then the common code: the owner
+-- (the player the task is or descends from), the scope's marker (a player's with its position, or
+-- an object's with its owner), the displayer, the end's marker.
 local function cave_words()
   local text = ""
   for i, hook in ipairs(HOOKS) do
@@ -82,24 +90,67 @@ ori r4, r4, %d
 b common
 ]], i, KIND_OBJECT << 8, hook[3])
   end
-  text = text .. [[
+  text = text .. string.format([[
 common:
-stwu r1, -0x10(r1)
+stwu r1, -0x20(r1)
 mflr r0
-stw r0, 0x14(r1)
+stw r0, 0x24(r1)
+stw r3, 0x8(r1)
+stw r12, 0xC(r1)
+lis r5, 0x%X
+lwz r6, 0x%X(r5)
+lwz r7, 0x%X(r5)
+mr r9, r3
+li r10, 5
+find:
+cmpwi r9, 0
+beq none
+cmplw r9, r6
+beq found
+cmplw r9, r7
+beq found
+lwz r9, 0x8(r9)
+addi r10, r10, -1
+cmpwi r10, 0
+bne find
+none:
+li r9, 0
+found:
+cmplw r9, r3
+bne object
+lwz r11, 0x34(r3)
+cmpwi r11, 0
+beq object
+rlwinm r4, r4, 0, 16, 31
+oris r4, r4, 0x%X
+]], PLAYERTP >> 16, PLAYERTP & 0xFFFF, (PLAYERTP + 4) & 0xFFFF, 0x8000 | (KIND_PLAYER << 8))
+    .. marker(7) .. [[
+stw r4, -0x8000(r5)
+stw r3, -0x8000(r5)
+stw r3, -0x8000(r5)
+lwz r6, 0x14(r11)
+stw r6, -0x8000(r5)
+lwz r6, 0x18(r11)
+stw r6, -0x8000(r5)
+lwz r6, 0x1C(r11)
+stw r6, -0x8000(r5)
+b call
+object:
 ]] .. marker(4) .. [[
 stw r4, -0x8000(r5)
 stw r3, -0x8000(r5)
-li r6, 0
-stw r6, -0x8000(r5)
+stw r9, -0x8000(r5)
+call:
+lwz r3, 0x8(r1)
+lwz r12, 0xC(r1)
 mtctr r12
 bctrl
 ]] .. marker(2) .. [[
 li r6, 0
 stw r6, -0x8000(r5)
-lwz r0, 0x14(r1)
+lwz r0, 0x24(r1)
 mtlr r0
-addi r1, r1, 0x10
+addi r1, r1, 0x20
 blr
 ]]
   local words, err = asm.assemble(text, CAVE)
