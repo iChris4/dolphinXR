@@ -4397,7 +4397,7 @@ void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, b
 }
 }  // namespace
 
-void Seal(bool ends_frame, bool previous_unfinished)
+void Seal(bool ends_frame)
 {
   State& s = s_state;
   if (!ends_frame)
@@ -4430,8 +4430,6 @@ void Seal(bool ends_frame, bool previous_unfinished)
   }
 
   Frame& frame = *s.recording_frame;
-  if (previous_unfinished)
-    MarkUnsafe(frame, UnsafeReason::MultipleXFBCopies);
   // (An unsafe frame stops recording its draws: it is sealed as unsafe.)
   if (frame.draws.empty() && frame.unsafe == UnsafeReason::None)
   {

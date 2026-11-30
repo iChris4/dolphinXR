@@ -394,12 +394,12 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
 
 #ifdef ENABLE_VR
         // Whether this copy ends the game frame, or the game goes on drawing the picture after
-        // it (Auto Modellista copies it after the sky, after the scene and after the HUD).
-        const VR::XFBCopyVerdict xfb_verdict = VR::GetXFBFrameTracker().OnCopy(
-            destAddr, !PE_copy.clear || bpmem.blendmode.color_update == 0);
+        // it (VR/XFBFrameTracker.h: Auto Modellista, Zack & Wiki).
+        const bool xfb_ends_frame =
+            VR::GetXFBFrameTracker().OnCopy(!PE_copy.clear || bpmem.blendmode.color_update == 0);
         // VR frame interpolation: the frame just copied is complete. Sealed before the frame-end
         // event, which commits the next frame's Camera Anchor.
-        VR::FrameInterpolation::Seal(xfb_verdict.ends_frame, xfb_verdict.previous_unfinished);
+        VR::FrameInterpolation::Seal(xfb_ends_frame);
 #endif
 
         // This is as closest as we have to an "end of the frame"
@@ -433,7 +433,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
             VR::g_openxr->IsSessionRunning())
         {
           VR::g_openxr->StampXFBPose(destAddr);
-          if (g_framebuffer_manager && xfb_verdict.ends_frame)
+          if (g_framebuffer_manager && xfb_ends_frame)
             g_framebuffer_manager->RequestVRClearEFB();
         }
   #endif
@@ -463,9 +463,11 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         // (vr.set_camera_pitch_source) is read here, once per game frame.
         // An intermediate copy (XFBFrameTracker) is inside the frame: the passes drawn after it
         // keep the pose of those before (Auto Modellista's sky, drawn before its first copy,
-        // trailed the head behind the scene drawn after it).
-        if (xfb_verdict.ends_frame && g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
-            VR::g_openxr && VR::g_openxr->IsSessionRunning() && VR::g_openxr->ShouldRender())
+        // trailed the head behind the scene drawn after it), and the XFB displayed is stamped
+        // with the pose its scene was drawn with (Zack & Wiki's was stamped with the pose taken
+        // at its first copy, a game frame newer).
+        if (xfb_ends_frame && g_ActiveConfig.stereo_mode == StereoMode::OpenXR && VR::g_openxr &&
+            VR::g_openxr->IsSessionRunning() && VR::g_openxr->ShouldRender())
         {
           // Debounce: some games emit multiple XFB copies per visual frame within
           // <1 ms. Only fire once per 5 ms so intra-frame bursts don't re-invalidate

@@ -3,28 +3,22 @@
 
 #include "VideoCommon/VR/XFBFrameTracker.h"
 
+#include <algorithm>
+
 namespace VR
 {
-XFBCopyVerdict XFBFrameTracker::OnCopy(u32 address, bool leaves_color)
+bool XFBFrameTracker::OnCopy(bool leaves_color)
 {
-  XFBCopyVerdict verdict;
-  if (m_run == 0 || address != m_address)
+  if (!leaves_color)
   {
-    if (m_run != 0)
-    {
-      // The frame before is over: its copies are known.
-      m_last_runs[0] = m_last_runs[1];
-      m_last_runs[1] = m_run;
-      verdict.previous_unfinished = m_last_intermediate;
-    }
-    m_address = address;
+    m_last_runs = {m_last_runs[1], m_run};
     m_run = 0;
+    return true;
   }
-  ++m_run;
-  const u32 expected = m_last_runs[0] == m_last_runs[1] ? m_last_runs[1] : 0;
-  verdict.ends_frame = !(leaves_color && expected >= 2 && m_run < expected);
-  m_last_intermediate = !verdict.ends_frame;
-  return verdict;
+  // (Counted one past the limit: a game that never clears the colour.)
+  m_run = std::min(m_run + 1, MAX_INTERMEDIATE + 1);
+  const u32 expected = std::min(m_last_runs[0], m_last_runs[1]);
+  return expected > MAX_INTERMEDIATE || m_run > expected;
 }
 
 void XFBFrameTracker::Reset()

@@ -118,9 +118,8 @@ void MarkFrameUnsafe(UnsafeReason reason);
 
 // An XFB copy (BPStructs), before the frame-end event. ends_frame: it ends the game frame, which
 // is sealed; else the game goes on drawing the picture (VR::XFBFrameTracker) and the frame goes on
-// too. previous_unfinished: the frame before never had its last copy, so this one holds more than
-// a frame and is not drawn again.
-void Seal(bool ends_frame, bool previous_unfinished);
+// too.
+void Seal(bool ends_frame);
 // Retained frames become invalid (EFB recreated, config change, savestate, session change).
 void DropFrames(const char* why);
 // A stream buffer had to overwrite retained data.
