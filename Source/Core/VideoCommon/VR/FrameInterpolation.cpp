@@ -509,6 +509,8 @@ struct EyeRowSet
   // Frame::cameras: the game camera's rows see the scene from the replay's camera (-1: the
   // frame's).
   s8 camera = -1;
+  // The draws' mirror the camera was turned into (DrawMirror).
+  u8 mirror = 0;
   std::array<std::array<float, 4>, 4> game_projection{};
   std::array<std::array<float, 4>, 2> game_z{};
   std::array<std::array<float, 4>, 4> tracked_projection{};
@@ -1109,18 +1111,30 @@ void LogStats()
 
 // ---- Replay ----
 
+// The axes a draw's view-space positions are flipped on before the eye rows (bit 0 X, bit 1 Y):
+// the signs of the game projection's X and Y (GeometryShaderManager's stereoparams.xy: I-Ninja's
+// and Mario Kart's mirror mode, Red Steel 2's Y-down view space).
+u8 DrawMirror(const GeometryShaderConstants& gs)
+{
+  return (gs.stereoparams[0] < 0.0f ? 1 : 0) | (gs.stereoparams[1] < 0.0f ? 2 : 0);
+}
+
 // camera: the game camera between the frames (Frame::cameras at the replay's weight, applied to a
-// draw's view-space positions), nullptr for the frame's own.
+// draw's view-space positions), nullptr for the frame's own. mirror: the draw's (DrawMirror).
 const EyeRowSet& GetEyeRows(std::vector<EyeRowSet>& cache, float units_per_meter,
                             const std::array<XREyeView, 2>& rendered,
                             const OpenXRManager::RigSnapshot& rig, s8 camera_index,
-                            const Affine* camera)
+                            const Affine* camera, u8 mirror)
 {
   if (!camera)
+  {
     camera_index = -1;
+    mirror = 0;
+  }
   for (const EyeRowSet& rows : cache)
   {
-    if (std::abs(rows.units_per_meter - units_per_meter) <= 0.0001f && rows.camera == camera_index)
+    if (std::abs(rows.units_per_meter - units_per_meter) <= 0.0001f &&
+        rows.camera == camera_index && rows.mirror == mirror)
     {
       return rows;
     }
@@ -1128,6 +1142,7 @@ const EyeRowSet& GetEyeRows(std::vector<EyeRowSet>& cache, float units_per_meter
   EyeRowSet& rows = cache.emplace_back();
   rows.units_per_meter = units_per_meter;
   rows.camera = camera_index;
+  rows.mirror = mirror;
   g_openxr->GetReplayEyeProjectionRows(rendered, rig, units_per_meter, true, rows.game_projection,
                                        rows.game_z);
   // As GeometryShaderManager::GetVREyeRows: Free Look moves the game camera's rows.
@@ -1148,10 +1163,13 @@ const EyeRowSet& GetEyeRows(std::vector<EyeRowSet>& cache, float units_per_meter
       transform(row);
   }
   // The camera between the frames, after the draw's view space (row * K): the scene is lit and
-  // fogged as in the frame, and seen from where the camera was at the replay's weight.
+  // fogged as in the frame, and seen from where the camera was at the replay's weight. The shader
+  // mirrors the position before the rows (row * S * v), and K is a motion of the game's view
+  // space: the rows take S * K * S (MirrorAffine). Without it a mirrored game's camera turned the
+  // other way: each replay a camera step off, the picture smeared between two frames (I-Ninja).
   if (camera)
   {
-    const Affine& k = *camera;
+    const Affine k = MirrorAffine(*camera, (mirror & 1) != 0, (mirror & 2) != 0);
     const auto transform = [&k](std::array<float, 4>& row) {
       const std::array<float, 4> src = row;
       for (int c = 0; c < 4; ++c)
@@ -1840,7 +1858,7 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
       DrawRetained(frame, draw,
                    headset ? &GetEyeRows(row_cache, draw.units_per_meter, views.rendered, rig,
                                          camera_in_rows ? draw.camera : -1,
-                                         camera_in_rows ? camera : nullptr) :
+                                         camera_in_rows ? camera : nullptr, DrawMirror(draw.gs)) :
                              nullptr,
                    weight, camera, kind == ReplayKind::Desktop, projection_camera, upload_cache,
                    substitutions);

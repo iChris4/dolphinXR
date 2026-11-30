@@ -402,6 +402,18 @@ std::optional<Affine> InvertAffine(const Affine& m)
   return r;
 }
 
+Affine MirrorAffine(const Affine& m, bool flip_x, bool flip_y)
+{
+  const std::array<float, 4> s = {flip_x ? -1.0f : 1.0f, flip_y ? -1.0f : 1.0f, 1.0f, 1.0f};
+  Affine r = m;
+  for (size_t row = 0; row < 3; ++row)
+  {
+    for (size_t col = 0; col < 4; ++col)
+      r[row * 4 + col] *= s[row] * s[col];
+  }
+  return r;
+}
+
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance,
                                                  CameraEstimateReport* report,

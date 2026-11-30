@@ -204,6 +204,26 @@ TEST(FrameInterpolationMath, AffineInverse)
   EXPECT_FALSE(InvertAffine({1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}));
 }
 
+// A camera motion of a mirrored game's view space, for eye rows that take the point flipped
+// (I-Ninja: the replays turned the camera the other way).
+TEST(FrameInterpolationMath, MirroredMotion)
+{
+  const Affine k = MakeRotY(12, {3, -1, -4});
+  for (const bool flip_x : {false, true})
+  {
+    for (const bool flip_y : {false, true})
+    {
+      const float sx = flip_x ? -1.0f : 1.0f, sy = flip_y ? -1.0f : 1.0f;
+      const Affine s = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0};
+      // Applied to the flipped point, it gives the moved point flipped.
+      ExpectNear(MultiplyAffine(MirrorAffine(k, flip_x, flip_y), s), MultiplyAffine(s, k));
+    }
+  }
+  ExpectNear(MirrorAffine(k, false, false), k);
+  // A yaw seen in a mirror turns the other way, and a sideways step goes the other side.
+  ExpectNear(MirrorAffine(k, true, false), MakeRotY(-12, {-3, -1, -4}));
+}
+
 namespace
 {
 // A camera's view (world -> view) looking with a yaw from a position.

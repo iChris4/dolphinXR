@@ -87,6 +87,11 @@ double AffineDistanceSquared(const Affine& a, const Affine& b);
 Affine MultiplyAffine(const Affine& a, const Affine& b);
 // nullopt for a singular or non-finite matrix.
 std::optional<Affine> InvertAffine(const Affine& m);
+// m seen through a flip of X and/or Y (S * m * S, S = diag(+-1, +-1, 1)): the same motion for
+// points flipped by S before it. The VR shaders flip a mirrored game's view-space positions
+// before the eye rows (the signs of its projection), so a motion of the game's view space goes
+// into the rows this way.
+Affine MirrorAffine(const Affine& m, bool flip_x, bool flip_y);
 
 // The game camera's motion from one frame to the next: the transform that takes the previous
 // frame's view space to the current one's. A draw that does not move in the world has
