@@ -764,16 +764,22 @@ void UpdateCameraAnchorSource(const VRInputFrame* input = nullptr)
 void UpdateInterpolationCameraSource()
 {
   std::optional<VR::InterpolationCameraSource::View> published;
+  VR::InterpolationCameraSource::CutRule published_cuts =
+      VR::InterpolationCameraSource::CutRule::Travel;
   for (const auto& patch : GetManager().patches)
   {
     if (!patch->script || patch->state != PatchState::Running)
       continue;
+    VR::InterpolationCameraSource::CutRule cuts = VR::InterpolationCameraSource::CutRule::Travel;
     const std::optional<VR::InterpolationCameraSource::View> view =
-        patch->script->TakeInterpolationCamera();
+        patch->script->TakeInterpolationCamera(&cuts);
     if (view && !published)
+    {
       published = view;
+      published_cuts = cuts;
+    }
   }
-  VR::InterpolationCameraSource::Publish(published);
+  VR::InterpolationCameraSource::Publish(published, published_cuts);
 }
 
 // Publishes the flags the running patches raise (vr.set_flag) for the override managers, and the

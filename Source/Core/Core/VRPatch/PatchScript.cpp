@@ -940,8 +940,11 @@ PatchScript::TakeCameraAnchor(std::optional<VR::CameraAnchorMath::FramePairs>* p
   return std::exchange(m_context->camera_anchor, std::nullopt);
 }
 
-std::optional<std::array<float, 12>> PatchScript::TakeInterpolationCamera()
+std::optional<std::array<float, 12>>
+PatchScript::TakeInterpolationCamera(VR::InterpolationCameraSource::CutRule* cuts)
 {
+  if (cuts)
+    *cuts = m_context->interpolation_camera_cuts;
   return std::exchange(m_context->interpolation_camera, std::nullopt);
 }
 

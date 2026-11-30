@@ -677,6 +677,17 @@ bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
   return !(step2 <= limit * limit) || !((trace - 1.0f) * 0.5f >= min_cos);
 }
 
+bool IsCameraJump(const Affine& motion, float scene_distance)
+{
+  constexpr float MAX_DEGREES = 60.0f;
+  const float step = std::hypot(motion[3], motion[7], motion[11]);
+  // trace(R) = 1 + 2 cos(angle).
+  const float cos_angle = (motion[0] + motion[5] + motion[10] - 1.0f) * 0.5f;
+  const float min_cos = std::cos(MAX_DEGREES * std::numbers::pi_v<float> / 180.0f);
+  // NaN: a jump.
+  return !(cos_angle >= min_cos) || (scene_distance > 0.0f && !(step <= scene_distance));
+}
+
 std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current,
                                      const Affine* camera, float scale)
 {

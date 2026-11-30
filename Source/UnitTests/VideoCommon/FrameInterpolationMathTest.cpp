@@ -677,6 +677,26 @@ TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
   EXPECT_TRUE(IsCameraCut(Make(0, 1, {std::nanf(""), 0, 0}), &slow, 100.0f));
 }
 
+// Skies of Arcadia's battle camera, from the game (its patch: "jumps"): a swoop that starts at a
+// 49 degree turn and halves it every frame, a sweep that starts from still, and a cut.
+TEST(FrameInterpolationMath, CameraJumps)
+{
+  // A turn about the vertical axis and a step (game units), the scene that far.
+  EXPECT_FALSE(IsCameraJump(MakeRotY(48.8f, {-12.9f, -5.5f, -15.9f}), 30.8f));
+  EXPECT_FALSE(IsCameraJump(MakeRotY(25.0f, {-7.6f, 0.1f, -19.8f}), 49.7f));
+  EXPECT_FALSE(IsCameraJump(MakeRotY(7.7f, {-14.2f, 9.6f, 4.7f}), 148.9f));
+  EXPECT_FALSE(IsCameraJump(IDENTITY_AFFINE, 50.0f));
+  // A cut: a turn of 125 degrees, or a step much longer than the scene's distance.
+  EXPECT_TRUE(IsCameraJump(MakeRotY(125.0f, {-110.6f, 150.2f, -150.2f}), 155.8f));
+  EXPECT_TRUE(IsCameraJump(MakeRotY(10.0f, {122.0f, 106.0f, 150.0f}), 24.1f));
+  // The scene's distance unknown: the turn alone.
+  EXPECT_FALSE(IsCameraJump(MakeRotY(10.0f, {500.0f, 0.0f, 0.0f}), 0.0f));
+  EXPECT_TRUE(IsCameraJump(MakeRotY(70.0f, {}), 0.0f));
+  // The travel rule takes the swoop's start and the sweep's for cuts.
+  EXPECT_TRUE(IsCameraCut(MakeRotY(48.8f, {-12.9f, -5.5f, -15.9f}), nullptr, 30.8f));
+  EXPECT_TRUE(IsCameraCut(MakeRotY(7.7f, {-14.2f, 9.6f, 4.7f}), nullptr, 148.9f));
+}
+
 TEST(FrameInterpolationCamera, ProxiesKeepTheirDirection)
 {
   const auto apply = [](const Affine& m, std::array<float, 3> p) {

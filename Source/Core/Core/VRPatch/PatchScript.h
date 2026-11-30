@@ -20,6 +20,7 @@
 #include "Common/CommonTypes.h"
 #include "Core/VRPatch/PatchTypes.h"
 #include "VideoCommon/VR/CameraAnchorMath.h"
+#include "VideoCommon/VR/InterpolationCameraSource.h"
 
 namespace VRPatch
 {
@@ -165,8 +166,9 @@ public:
   std::optional<VR::CameraAnchorMath::Anchor>
   TakeCameraAnchor(std::optional<VR::CameraAnchorMath::FramePairs>* pairs = nullptr);
   // The game camera's view the patch gave since the last call (vr.set_interpolation_camera), then
-  // none.
-  std::optional<std::array<float, 12>> TakeInterpolationCamera();
+  // none, and the rule for its cuts.
+  std::optional<std::array<float, 12>>
+  TakeInterpolationCamera(VR::InterpolationCameraSource::CutRule* cuts = nullptr);
 
   size_t GetMemoryUsed() const;
   // Microseconds the last call took.

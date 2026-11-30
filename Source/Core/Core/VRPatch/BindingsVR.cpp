@@ -734,17 +734,20 @@ int VRSetCameraAnchorMatrices(lua_State* L)
   return 1;
 }
 
-// vr.set_interpolation_camera(matrix [, kind]) -> bool: this field's game camera for frame
+// vr.set_interpolation_camera(matrix [, kind [, cuts]]) -> bool: this field's game camera for frame
 // interpolation (VR::InterpolationCameraSource), a GameCube Mtx at an address or a table of its 12
 // numbers (rows first): kind "view" (default: world -> view, what the game multiplies its models
-// by) or "world" (the camera's transform). False (one warning per load) when it is not readable or
-// not a transform.
+// by) or "world" (the camera's transform); cuts "travel" (default) or "jumps" (CutRule). False
+// (one warning per load) when it is not readable or not a transform.
 int VRSetInterpolationCamera(lua_State* L)
 {
   ScriptContext* context = GetContext(L);
   const std::optional<CAM::CameraKind> kind = CAM::ParseCameraKind(luaL_optstring(L, 2, "view"));
   if (!kind)
     return luaL_argerror(L, 2, "\"view\" (world -> view) or \"world\" (the camera's transform)");
+  const std::string_view cuts = luaL_optstring(L, 3, "travel");
+  if (cuts != "travel" && cuts != "jumps")
+    return luaL_argerror(L, 3, "\"travel\" or \"jumps\"");
   CAM::Mtx34 camera;
   std::string reason;
   bool ok = true;
@@ -795,6 +798,9 @@ int VRSetInterpolationCamera(lua_State* L)
     return 1;
   }
   context->interpolation_camera = *view;
+  context->interpolation_camera_cuts = cuts == "jumps" ?
+                                           VR::InterpolationCameraSource::CutRule::Jumps :
+                                           VR::InterpolationCameraSource::CutRule::Travel;
   lua_pushboolean(L, true);
   return 1;
 }

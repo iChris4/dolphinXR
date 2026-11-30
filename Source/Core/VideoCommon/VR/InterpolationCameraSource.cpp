@@ -19,12 +19,14 @@ std::array<View, KEPT> s_views{};
 size_t s_first = 0;
 size_t s_count = 0;
 std::atomic<bool> s_any{false};
+std::atomic<CutRule> s_cuts{CutRule::Travel};
 }  // namespace
 
-void Publish(const std::optional<View>& view)
+void Publish(const std::optional<View>& view, CutRule cuts)
 {
   if (!view && !s_any.load(std::memory_order_relaxed))
     return;
+  s_cuts.store(view ? cuts : CutRule::Travel, std::memory_order_relaxed);
   std::lock_guard lock(s_mutex);
   if (!view)
   {
@@ -56,5 +58,10 @@ std::vector<View> GetRecent()
   for (size_t i = 0; i < s_count; ++i)
     views.push_back(s_views[(s_first + i) % KEPT]);
   return views;
+}
+
+CutRule GetCutRule()
+{
+  return s_cuts.load(std::memory_order_relaxed);
 }
 }  // namespace VR::InterpolationCameraSource

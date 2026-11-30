@@ -238,7 +238,7 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
       every frame is drawn from its own camera whatever the CPU and GPU threads' lag. The Shadow
       first-person patch (GUP) is the model: 3 entries, with the pair's root for the weapon's
       hand too.
-  vr.set_interpolation_camera(matrix [, kind]) -> bool   -- this field's game camera for frame
+  vr.set_interpolation_camera(matrix [, kind [, cuts]]) -> bool   -- this field's game camera for frame
       interpolation: a GameCube Mtx address, or a table of its 12 numbers (rows first), kind
       "view" (default: world -> view, what the game multiplies its models by) or "world" (the
       camera's transform). Call it every field with the view of the frame drawn last. The
@@ -248,6 +248,9 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
       motion between two frames found so replaces the estimate from the draws (no need to know
       which field a frame is: the video thread lags the CPU). Build the view as the game does:
       the rotation must match the draws' to 1e-4. A frame without such draws gets the estimate.
+      cuts: which motions are cuts, not blended across: "travel" (default: the camera's travel
+      changed from the frame before) or "jumps" (only a turn over 60 degrees or a step longer than
+      the scene's distance: a camera that starts and stops abruptly, Skies of Arcadia's battles).
       False (one warning per load) when it is not readable or not a transform. Sonic Heroes'
       patch (G9S/interpolation-camera.lua) is the model.
   vr.camera_anchor_active() -> bool   -- the Camera Anchor setting is on and a VR session runs in

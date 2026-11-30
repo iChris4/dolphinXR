@@ -138,6 +138,11 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
 // tenth of the scene's distance (scene_distance: the median distance from the camera of the draws
 // the motion was found from). Not in metres: many games have no units per meter set.
 bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance);
+// Whether the game camera's exact motion between two frames is a jump to another shot, for a camera
+// that starts and stops abruptly (vr.set_interpolation_camera's "jumps"): a turn over 60 degrees,
+// or a step longer than the scene's distance (scene_distance as IsCameraCut's; 0: unknown, the
+// turn alone).
+bool IsCameraJump(const Affine& motion, float scene_distance);
 
 // A draw whose vertices the game put near the camera for its current matrix (a distant object's
 // glow scaled down towards the camera, scale: the vertices' distance over the matrix origin's):

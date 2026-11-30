@@ -22,10 +22,22 @@ namespace VR::InterpolationCameraSource
 {
 using View = std::array<float, 12>;
 
-// This field's view, or nothing (no patch gave one: the views kept are dropped). CPU thread, once
-// per field.
-void Publish(const std::optional<View>& view);
+// Which of the camera's motions are cuts (the game put it elsewhere), not blended across.
+enum class CutRule : u8
+{
+  // A change of its travel from the frame before (IsCameraCut): a camera that moves steadily.
+  Travel,
+  // Only a jump (IsCameraJump): a camera that starts and stops abruptly, whose travel changes from
+  // one frame to the next as it moves (Skies of Arcadia's battle camera).
+  Jumps,
+};
+
+// This field's view, or nothing (no patch gave one: the views kept are dropped), and the rule for
+// its cuts. CPU thread, once per field.
+void Publish(const std::optional<View>& view, CutRule cuts = CutRule::Travel);
 // The views of the last fields, oldest first, without a view repeated from the field before
 // (empty: none). Any thread.
 std::vector<View> GetRecent();
+// The cut rule given with the last view. Any thread.
+CutRule GetCutRule();
 }  // namespace VR::InterpolationCameraSource

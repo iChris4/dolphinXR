@@ -340,6 +340,7 @@ struct Frame
   // The game camera's views a VR patch read in the last fields when the frame was sealed
   // (VR::InterpolationCameraSource), and the frame's own (FindViewDraws).
   std::vector<Affine> engine_views;
+  InterpolationCameraSource::CutRule engine_cuts = InterpolationCameraSource::CutRule::Travel;
   std::optional<ViewDraws> engine_view;
   // Its draws' matrices before and now (one matrix, a partner in the previous frame): the next
   // frame finds the draws that stayed put in the world from them (FindCameraMotion).
@@ -445,6 +446,7 @@ struct Frame
     camera_split_distance = 0.0;
     camera_split_runner_up_distance = 0.0;
     engine_views.clear();
+    engine_cuts = InterpolationCameraSource::CutRule::Travel;
     engine_view.reset();
     view_pairs.clear();
     settled_meshes.clear();
@@ -2566,9 +2568,11 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     CameraEstimateReport report;
     std::optional<CameraMotion> estimate;
     const float tolerance = 0.02f * std::max(upm, 0.0001f);
+    bool from_engine = false;
     if (engine_motion && std::ranges::find(frame.engine_view->viewports, keys[g]) !=
                              frame.engine_view->viewports.end())
     {
+      from_engine = true;
       // The game's camera. What the estimate finds from the draws, for the log.
       estimate = CameraMotion{*engine_motion, 0};
       ++frame.camera_engine;
@@ -2621,6 +2625,27 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       scene_distance = d[d.size() / 2];
     }
     State::CameraTravel& travel = s_state.camera_travel[keys[g]];
+    // The game's camera, whose patch says it starts and stops abruptly: its motion is exact, and
+    // only a jump is a cut (Skies of Arcadia's battle camera swoops in, its turn halving every
+    // frame, or starts a sweep from still: the travel rule took three frames of each for cuts).
+    if (from_engine && frame.engine_cuts == InterpolationCameraSource::CutRule::Jumps)
+    {
+      travel.sequence = frame.sequence;
+      travel.motion = estimate->motion;
+      travel.cuts = 0;
+      if (IsCameraJump(estimate->motion, scene_distance))
+      {
+        *cut = true;
+        continue;
+      }
+      (*motions)[g] = estimate->motion;
+      Affine& rotation = (*rotations)[g];
+      rotation = estimate->motion;
+      rotation[3] = rotation[7] = rotation[11] = 0.0f;
+      camera_of_group[g] = static_cast<s8>(frame.cameras.size());
+      frame.cameras.push_back(blend);
+      continue;
+    }
     const bool known = travel.sequence != 0 && travel.sequence + 1 == frame.sequence;
     const bool camera_cut =
         IsCameraCut(estimate->motion, known ? &travel.motion : nullptr, scene_distance);
@@ -4635,6 +4660,7 @@ void Seal(bool ends_frame)
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
   frame.sequence = ++s.sequence;
   frame.engine_views = InterpolationCameraSource::GetRecent();
+  frame.engine_cuts = InterpolationCameraSource::GetCutRule();
   frame.points = std::move(scope_points);
   frame.scopes_unbalanced = scopes_unbalanced;
   // The frame sealed before: its match done (long ago, normally) before it is read again.

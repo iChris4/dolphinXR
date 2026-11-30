@@ -106,6 +106,8 @@ struct ScriptContext
   // This field's game camera for frame interpolation (vr.set_interpolation_camera): its view
   // matrix, taken by the engine after the hooks (VR::InterpolationCameraSource).
   std::optional<std::array<float, 12>> interpolation_camera;
+  VR::InterpolationCameraSource::CutRule interpolation_camera_cuts =
+      VR::InterpolationCameraSource::CutRule::Travel;
   bool warned_interpolation_camera = false;
 };
 
