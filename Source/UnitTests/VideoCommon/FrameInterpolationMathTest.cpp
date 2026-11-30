@@ -456,6 +456,88 @@ TEST(FrameInterpolationMath, FitRigidMotionOfVertices)
   EXPECT_FALSE(FitRigidMotion(mesh, bent, 0.01f));
 }
 
+// Auto Modellista's car shadows: quads laid on the road in world space, far from the origin, one
+// piece a car, rewritten every frame.
+TEST(FrameInterpolationMath, MeshPieceMotions)
+{
+  // A shadow 2 wide and 4.5 long at a place on the road, turned by a yaw.
+  const auto shadow = [](float x, float z, float yaw_deg = 0.0f) {
+    const float c = std::cos(yaw_deg * DEG), s = std::sin(yaw_deg * DEG);
+    std::vector<float> quad;
+    for (const auto& [dx, dz] : {std::pair{-1.0f, -2.25f}, std::pair{1.0f, -2.25f},
+                                 std::pair{-1.0f, 2.25f}, std::pair{1.0f, 2.25f}})
+    {
+      quad.insert(quad.end(), {x + c * dx + s * dz, 15.0f, z - s * dx + c * dz});
+    }
+    return quad;
+  };
+  const auto spans = [](const std::vector<std::vector<float>>& pieces) {
+    return std::vector<std::span<const float>>(pieces.begin(), pieces.end());
+  };
+  const auto find = [&](const std::vector<std::vector<float>>& now,
+                        const std::vector<std::vector<float>>& before) {
+    return FindMeshPieceMotions(spans(now), spans(before));
+  };
+  // The motion takes the piece's vertices onto the partner's.
+  const auto expect_onto = [](const MeshPieceMotion& moved, const std::vector<float>& now,
+                              const std::vector<float>& before) {
+    for (size_t v = 0; v < now.size(); v += 3)
+    {
+      for (size_t r = 0; r < 3; ++r)
+      {
+        const float at = moved.motion[r * 4] * now[v] + moved.motion[r * 4 + 1] * now[v + 1] +
+                         moved.motion[r * 4 + 2] * now[v + 2] + moved.motion[r * 4 + 3];
+        EXPECT_NEAR(at, before[v + r], 2e-3f) << "vertex " << v / 3 << " axis " << r;
+      }
+    }
+  };
+
+  // Three cars: one drives on and turns, one is parked, one drives on.
+  const std::vector<std::vector<float>> before = {shadow(2000, 500), shadow(2010, 500),
+                                                  shadow(2000, 520)};
+  const std::vector<std::vector<float>> now = {shadow(2000.4f, 501.5f, 3), shadow(2010, 500),
+                                               shadow(2000, 521.2f)};
+  MeshPieceMotions motions = find(now, before);
+  EXPECT_EQ(motions.accounted, 3u);
+  ASSERT_EQ(motions.moved.size(), 2u);
+  EXPECT_EQ(motions.moved[0].piece, 0u);
+  EXPECT_EQ(motions.moved[1].piece, 2u);
+  expect_onto(motions.moved[0], now[0], before[0]);
+  expect_onto(motions.moved[1], now[2], before[2]);
+  EXPECT_NEAR(motions.moved[0].centre[0], 2000.4f, 1e-2f);
+  EXPECT_NEAR(motions.moved[0].centre[2], 501.5f, 1e-2f);
+
+  // Drawn in another order (a car came into view): each piece is the one that was nearest.
+  motions = find({now[2], now[0], now[1]}, before);
+  EXPECT_EQ(motions.accounted, 3u);
+  ASSERT_EQ(motions.moved.size(), 2u);
+  expect_onto(motions.moved[0], now[2], before[2]);
+  expect_onto(motions.moved[1], now[0], before[0]);
+
+  // A shadow drawn in two layers: both move the same.
+  motions = find({now[0], now[0]}, {before[0], before[0]});
+  EXPECT_EQ(motions.accounted, 2u);
+  ASSERT_EQ(motions.moved.size(), 2u);
+  expect_onto(motions.moved[1], now[0], before[0]);
+
+  // Two cars nose to tail, the piece about as far from both of their places: either could have
+  // been it.
+  motions = find({shadow(2000, 501.4f)}, {shadow(2000, 500), shadow(2000, 503)});
+  EXPECT_EQ(motions.accounted, 0u);
+  EXPECT_TRUE(motions.moved.empty());
+
+  // Further than its own size (another car's), a piece that changed shape, or one with other
+  // vertices: not accounted for.
+  EXPECT_EQ(find({shadow(2000, 506)}, {shadow(2000, 500)}).accounted, 0u);
+  std::vector<float> stretched = shadow(2000, 501);
+  stretched[6 + 2] += 1.0f;
+  EXPECT_EQ(find({stretched}, {shadow(2000, 500)}).accounted, 0u);
+  std::vector<float> triangle = shadow(2000, 501);
+  triangle.resize(9);
+  EXPECT_EQ(find({triangle}, {shadow(2000, 500)}).accounted, 0u);
+  EXPECT_EQ(find({}, {shadow(2000, 500)}).accounted, 0u);
+}
+
 TEST(FrameInterpolationMath, CameraBlendMovesTheWholeScene)
 {
   const float yaw0 = 10, yaw1 = 40;

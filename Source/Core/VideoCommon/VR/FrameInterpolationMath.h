@@ -154,6 +154,28 @@ std::optional<Affine> ProxyTransform(const Affine& matrix, const Affine& current
 std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<const float> to,
                                      float max_rms);
 
+// The pieces of a small mesh the game moved by rewriting their vertices (x, y, z a vertex, in the
+// mesh's model space): each piece of `now` with the piece of `before` it was, and the motion its
+// vertices made since (FitRigidMotion: this frame's positions onto the previous frame's). A
+// piece's partner is the nearest one with as many vertices, when it moved less than its own size
+// and no other is nearly as close (within 1.5 times; one laid over the nearest does not count: a
+// shadow drawn in two layers moves the same with either). accounted: the pieces that moved in one
+// piece (in `moved`) or not at all (the same vertices); the others have no partner, or did not
+// keep their shape (what is left of them past 3% of their size, root mean square).
+struct MeshPieceMotion
+{
+  u32 piece = 0;
+  std::array<float, 3> centre{};
+  Affine motion{};
+};
+struct MeshPieceMotions
+{
+  std::vector<MeshPieceMotion> moved;
+  u32 accounted = 0;
+};
+MeshPieceMotions FindMeshPieceMotions(std::span<const std::span<const float>> now,
+                                      std::span<const std::span<const float>> before);
+
 // A mesh the game transforms itself that turned between the frames (SA2's characters: a spinning
 // ball, a tumbling body), from SA2B VR's TurnAsWhole: the rotation that best moves its previous
 // vertices onto its current ones, slerped about the centre of its vertices (which moves in a

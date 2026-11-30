@@ -847,6 +847,88 @@ std::optional<Affine> FitRigidMotion(std::span<const float> from, std::span<cons
   return m;
 }
 
+MeshPieceMotions FindMeshPieceMotions(std::span<const std::span<const float>> now,
+                                      std::span<const std::span<const float>> before)
+{
+  struct Extent
+  {
+    std::array<float, 3> centre{};
+    float size = 0.0f;
+  };
+  const auto extent_of = [](std::span<const float> positions) {
+    Extent extent;
+    if (positions.size() < 3)
+      return extent;
+    std::array<float, 3> low = {positions[0], positions[1], positions[2]}, high = low;
+    std::array<double, 3> sum{};
+    for (size_t v = 0; v + 2 < positions.size(); v += 3)
+    {
+      for (size_t k = 0; k < 3; ++k)
+      {
+        low[k] = std::min(low[k], positions[v + k]);
+        high[k] = std::max(high[k], positions[v + k]);
+        sum[k] += positions[v + k];
+      }
+    }
+    for (size_t k = 0; k < 3; ++k)
+      extent.centre[k] = static_cast<float>(sum[k] / static_cast<double>(positions.size() / 3));
+    extent.size = std::hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]);
+    return extent;
+  };
+  const auto distance = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+    return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  };
+  std::vector<Extent> before_extents(before.size());
+  for (size_t q = 0; q < before.size(); ++q)
+    before_extents[q] = extent_of(before[q]);
+  std::vector<bool> taken(before.size(), false);
+  MeshPieceMotions motions;
+  for (u32 p = 0; p < now.size(); ++p)
+  {
+    const Extent piece = extent_of(now[p]);
+    if (!(piece.size > 0.0f))
+      continue;
+    s32 nearest = -1;
+    float nearest_distance = std::numeric_limits<float>::max();
+    for (u32 q = 0; q < before.size(); ++q)
+    {
+      if (taken[q] || before[q].size() != now[p].size())
+        continue;
+      const float d = distance(before_extents[q].centre, piece.centre);
+      if (d < nearest_distance)
+      {
+        nearest_distance = d;
+        nearest = static_cast<s32>(q);
+      }
+    }
+    if (nearest < 0 || nearest_distance > piece.size)
+      continue;
+    bool ambiguous = false;
+    for (u32 q = 0; q < before.size() && !ambiguous; ++q)
+    {
+      ambiguous =
+          static_cast<s32>(q) != nearest && before[q].size() == now[p].size() &&
+          distance(before_extents[q].centre, piece.centre) < 1.5f * nearest_distance &&
+          distance(before_extents[q].centre, before_extents[nearest].centre) > 0.05f * piece.size;
+    }
+    if (ambiguous)
+      continue;
+    taken[nearest] = true;
+    if (std::ranges::equal(now[p], before[nearest]))
+    {
+      ++motions.accounted;
+      continue;
+    }
+    const std::optional<Affine> motion =
+        FitRigidMotion(now[p], before[nearest], 0.03f * piece.size);
+    if (!motion)
+      continue;
+    motions.moved.push_back({.piece = p, .centre = piece.centre, .motion = *motion});
+    ++motions.accounted;
+  }
+  return motions;
+}
+
 std::optional<VertexTurn> FitVertexTurn(std::span<const float> before, std::span<const float> now)
 {
   // SA2B VR's thresholds: a turn of more than 8 degrees, steps spread more than sin 4 degrees of

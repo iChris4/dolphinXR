@@ -168,6 +168,18 @@ struct RetainedDraw
   u32 previous_vertices = 0;
   // What the pairing compares: the transform, or for such a mesh the centre of its vertices.
   Affine match_transform{};
+  // A small mesh under one matrix: its vertices' positions (x, y, z each; its pieces' in order),
+  // to tell when the game moved a piece by rewriting them, and those pieces (PrepareOwnMotions):
+  // the piece (0: the draw's first batch, k: pieces[k - 1]), its centre, and its motion about it
+  // from the previous frame to this one (the matrix's and its vertices').
+  struct OwnMotion
+  {
+    u32 piece = 0;
+    std::array<float, 3> centre{};
+    AffinePair pair;
+  };
+  std::vector<float> model_positions;
+  std::vector<OwnMotion> own_motions;
   // The game object that drew it, when a VR patch tells (InterpolationScopes).
   InterpolationScopes::Scope scope;
   // Texture coordinates the vertex shader generates (XF numTexGen): the texture matrices in use.
@@ -361,6 +373,10 @@ struct Frame
   u32 settled_layers = 0;
   // Meshes of sprites facing the camera (RetainedDraw::sprites).
   u32 sprite_meshes = 0;
+  // Positions copied of small meshes under one matrix (a budget, as copied_vertices), and their
+  // pieces the game moved by rewriting their vertices (PrepareOwnMotions).
+  u32 copied_model_vertices = 0;
+  u32 rewritten = 0;
   // Pairs whose draw jumped off its partner's course (JumpedOffCourse: another piece that looks the
   // same, or one the game sent back to its start), and pairs of a draw the game shows every other
   // frame (BackWhereItWas): drawn as in the frame.
@@ -447,6 +463,8 @@ struct Frame
     layers = 0;
     settled_layers = 0;
     sprite_meshes = 0;
+    copied_model_vertices = 0;
+    rewritten = 0;
     jumps = 0;
     every_other_frame = 0;
     earlier.clear();
@@ -744,6 +762,7 @@ struct Stats
   u64 character_unplaced = 0;
   u64 character_steps = 0;
   u64 sprite_meshes = 0;
+  u64 rewritten = 0;
   u64 jumps = 0;
   u64 every_other_frame = 0;
   u64 pieces = 0;
@@ -1054,7 +1073,8 @@ void LogStats()
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} jumps={} every other frame={} pieces={:.1f} same-matrix={:.1f} wrap "
+        "sprites={:.1f} rewritten={:.1f} jumps={} every other frame={} pieces={:.1f} "
+        "same-matrix={:.1f} wrap "
         "cuts={} camera cuts={} cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; "
         "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
         "{:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms max={:.2f}ms | retained KiB "
@@ -1072,10 +1092,11 @@ void LogStats()
         st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
         st.named_paired / frames, st.characters / frames, st.character_parts / frames,
         st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
-        st.anchors_moved / frames, st.sprite_meshes / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
-        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
-        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.anchors_moved / frames, st.sprite_meshes / frames, st.rewritten / frames, st.jumps,
+        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -1268,6 +1289,20 @@ void AffineToRows(const Affine& m, float4* rows)
     rows[r] = {m[r * 4], m[r * 4 + 1], m[r * 4 + 2], m[r * 4 + 3]};
 }
 
+// m with its origin moved to a point of its model space (sign 1: m * translate(centre)), or back
+// (sign -1): the same matrix for positions given from that point. A mesh far from its matrix's
+// origin (vertices in world space under the camera's matrix) turns about its own centre this way.
+Affine CentredAt(const Affine& m, const std::array<float, 3>& centre, float sign)
+{
+  Affine out = m;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    out[r * 4 + 3] +=
+        sign * (m[r * 4] * centre[0] + m[r * 4 + 1] * centre[1] + m[r * 4 + 2] * centre[2]);
+  }
+  return out;
+}
+
 // The 3x3 of m times the normal matrix in three rows (their fourth values are kept).
 void TransformNormalRows(const Affine& m, float4* rows)
 {
@@ -1408,6 +1443,8 @@ bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
   {
     return false;
   }
+  if (!a.own_motions.empty() || !b.own_motions.empty())
+    return false;
   if (a.blend == Blend::Palette)
     return a.previous_vs_block == b.previous_vs_block;
   return a.normal_blend == b.normal_blend &&
@@ -1542,7 +1579,13 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   const s32 projection_partner = blended_projection ? draw.partner_vs_block : -1;
   const s32 texture_partner = blended_textures ? draw.partner_vs_block : -1;
   s_state.stats.texture_blends += blended_textures ? 1 : 0;
-  if (blended_block || block_camera || blended_projection || blended_textures)
+  // Pieces the game moved by rewriting their vertices: each is drawn with the draw's block and
+  // its own matrix (below), so the block's contents are needed.
+  const bool own_motions = !draw.own_motions.empty() && weight < 1.0f;
+  VSBlock block;
+  // The vertex block bound for the draw.
+  u64 draw_block = draw.constants[1];
+  if (blended_block || block_camera || blended_projection || blended_textures || own_motions)
   {
     if (cache.vs_draw && cache.vs_address != 0 && cache.vs_camera == block_camera &&
         cache.vs_projection_partner == projection_partner &&
@@ -1553,7 +1596,6 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     }
     else
     {
-      VSBlock block;
       if (blended_block)
         BlendVertexBlock(frame, draw, weight, camera, &block);
       else
@@ -1580,6 +1622,8 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
         ApplyCameraToProjection(&block, *block_camera);
       const u64 address = g_vertex_manager->UploadRetainedConstants(1, &block, sizeof(block));
       vertex_block_bound = address != 0;
+      if (vertex_block_bound)
+        draw_block = address;
       cache.vs_draw = &draw;
       cache.vs_camera = block_camera;
       cache.vs_projection_partner = projection_partner;
@@ -1614,14 +1658,42 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
     g_vertex_manager->BindRetainedConstants(3, draw.constants[3]);
   }
 
+  // A piece with a motion of its own (RetainedDraw::own_motions): the draw's block with the
+  // piece's matrix at the weight. The others: the draw's block.
+  bool piece_block_bound = false;
+  const auto bind_piece_block = [&](u32 piece) {
+    if (!own_motions)
+      return;
+    const auto own = std::ranges::find(draw.own_motions, piece, &RetainedDraw::OwnMotion::piece);
+    if (own == draw.own_motions.end())
+    {
+      if (piece_block_bound)
+        g_vertex_manager->BindRetainedConstants(1, draw_block);
+      piece_block_bound = false;
+      return;
+    }
+    VSBlock piece_block = block;
+    const Affine matrix = CentredAt(
+        EvaluateAffinePair(own->pair, CentredAt(draw.transform, own->centre, 1.0f), weight),
+        own->centre, -1.0f);
+    AffineToRows(matrix, &piece_block.posnormalmatrix[0]);
+    if (g_vertex_manager->UploadRetainedConstants(1, &piece_block, sizeof(piece_block)) != 0)
+    {
+      piece_block_bound = true;
+      ++s_state.stats.vs_uploads;
+    }
+  };
+  bind_piece_block(0);
   g_gfx->DrawIndexed(draw.base_index, draw.num_indices, base_vertex);
   // The other pieces: the same vertex and geometry blocks, their own pixel blocks. Uploaded
   // vertices are all the pieces' in order.
   u32 uploaded_offset = draw.piece_vertices;
-  for (const RetainedDraw::Piece& piece : draw.pieces)
+  for (u32 k = 0; k < draw.pieces.size(); ++k)
   {
+    const RetainedDraw::Piece& piece = draw.pieces[k];
     g_vertex_manager->BindRetainedConstants(0, piece.pixel_constants);
     g_vertex_manager->BindRetainedConstants(2, piece.custom_pixel_constants);
+    bind_piece_block(k + 1);
     g_gfx->DrawIndexed(piece.base_index, piece.num_indices,
                        vertices_uploaded ? base_vertex + uploaded_offset : piece.base_vertex);
     uploaded_offset += piece.vertex_count;
@@ -2038,6 +2110,71 @@ bool ShowsCamera(const RetainedDraw& d)
 {
   return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) && d.proxy_scale == 0 &&
          (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
+}
+
+// The pieces of a small mesh the game moved by rewriting their vertices, under a matrix that is
+// not theirs (FindMeshPieceMotions): each is given the motion its vertices made since the
+// partner's on top of the matrix's, about its own centre (RetainedDraw::own_motions; the replay
+// draws it with a matrix of its own). Auto Modellista lays its cars' shadows on the road in world
+// space, one batch a car, all under the camera's matrix, which the scenery has too: moved with the
+// world, a shadow was a car's step ahead of its car. Such a draw looks like a near-camera proxy
+// (vertices near the camera, its matrix's origin far away), which is drawn where the frame has it
+// in view: right behind a car the camera follows, a step ahead of one it watches go by. It is not
+// drawn as one when every piece is accounted for (moved in one piece, or not at all: a parked
+// car's); else it stays one, without motions. partner_transform: the partner's matrix in this
+// frame's view space.
+void PrepareOwnMotions(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
+                       const Affine& partner_transform, const TranslationGate& gate)
+{
+  if (draw.model_positions.empty() || partner.model_positions.empty() ||
+      draw.model_positions == partner.model_positions)
+  {
+    return;
+  }
+  // A draw's pieces among its positions (none when they do not add up).
+  const auto pieces_of = [](const RetainedDraw& d) {
+    std::vector<std::span<const float>> pieces;
+    const std::span<const float> all = d.model_positions;
+    size_t first = 0;
+    const auto add = [&](u32 vertices) {
+      const size_t count = static_cast<size_t>(vertices) * 3;
+      if (first + count <= all.size())
+        pieces.push_back(all.subspan(first, count));
+      first += count;
+    };
+    add(d.piece_vertices);
+    for (const RetainedDraw::Piece& piece : d.pieces)
+      add(piece.vertex_count);
+    if (first != all.size())
+      pieces.clear();
+    return pieces;
+  };
+  const std::vector<std::span<const float>> now = pieces_of(draw), before = pieces_of(partner);
+  const MeshPieceMotions motions = FindMeshPieceMotions(now, before);
+  const bool proxy = draw.proxy_scale > 0.0f;
+  if (motions.moved.empty() || (proxy && motions.accounted != now.size()))
+    return;
+  for (const MeshPieceMotion& moved : motions.moved)
+  {
+    RetainedDraw::OwnMotion own;
+    own.piece = moved.piece;
+    own.centre = moved.centre;
+    if (PrepareAffinePair(
+            CentredAt(MultiplyAffine(partner_transform, moved.motion), moved.centre, 1.0f),
+            CentredAt(draw.transform, moved.centre, 1.0f), gate, true, &own.pair))
+    {
+      draw.own_motions.push_back(own);
+    }
+    else if (proxy)
+    {
+      draw.own_motions.clear();
+      return;
+    }
+  }
+  if (draw.own_motions.empty())
+    return;
+  draw.proxy_scale = 0.0f;
+  frame.rewritten += static_cast<u32>(draw.own_motions.size());
 }
 
 // What the match takes from the configuration (read on the video thread at the seal).
@@ -3359,6 +3496,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     }
     if (draw.rows_mask == 0)
     {
+      // Its pieces the game moved by their vertices: on top of what its matrix does below.
+      PrepareOwnMotions(frame, draw, partner, partner_transform, gate);
       // A looping animation back at its start: drawn as in the frame, and no prediction from it.
       if (partner.has_prediction && draw.geometry_id != 0 &&
           draw.geometry_id == partner.geometry_id &&
@@ -3578,6 +3717,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       return false;
     d.blend = Blend::Rigid;
     d.normal_blend = false;
+    d.own_motions.clear();
     return true;
   };
 
@@ -3841,6 +3981,12 @@ namespace
 // The vertices a frame may copy for vertex blends (read back from GPU upload memory: about 18 ns
 // a vertex with streaming loads; Sonic Adventure 2's scenes copy 25000).
 constexpr u32 MAX_COPIED_VERTICES = 65536;
+// Small meshes under one matrix whose positions are kept (CopyModelPositions): a quad or a strip
+// laid by the game (a drop shadow, a mark on the ground). A batch of at most that many vertices,
+// that many in a draw's pieces, and that many a frame.
+constexpr u32 MAX_MODEL_MESH_VERTICES = 32;
+constexpr u32 MAX_MODEL_DRAW_VERTICES = 512;
+constexpr u32 MAX_COPIED_MODEL_VERTICES = 4096;
 
 #if defined(_M_X86_64)
 FUNCTION_TARGET_SSR41
@@ -3996,6 +4142,39 @@ void CopyViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInp
   UpdateVertexCentre(draw);
 }
 
+// A small mesh under a matrix of its own may be moved by the game rewriting its vertices instead
+// (PrepareOwnMotions): the positions of the batch are kept, after those of the draw's earlier
+// pieces. A batch that is not one (too large, no positions, over the budget) leaves the draw
+// without any.
+void CopyModelPositions(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
+                        bool first_piece)
+{
+  if (!first_piece && draw.model_positions.empty())
+    return;
+  const size_t kept = first_piece ? 0 : draw.model_positions.size();
+  draw.model_positions.resize(kept);
+  const s32 position =
+      input.vertex_declaration ? Float3Offset(input.vertex_declaration->position) : -1;
+  if (!draw.interpolable || draw.rows_mask != 0 || !input.vertices || input.vertex_count < 3 ||
+      input.vertex_count > MAX_MODEL_MESH_VERTICES || IsIdentity(draw.transform) ||
+      kept / 3 + input.vertex_count > MAX_MODEL_DRAW_VERTICES ||
+      frame.copied_model_vertices + input.vertex_count > MAX_COPIED_MODEL_VERTICES ||
+      position < 0 || input.vertex_declaration->posmtx.enable ||
+      static_cast<u32>(position) + 12 > input.vertex_stride)
+  {
+    draw.model_positions.clear();
+    return;
+  }
+  draw.model_positions.resize(kept + static_cast<size_t>(input.vertex_count) * 3);
+  for (u32 v = 0; v < input.vertex_count; ++v)
+  {
+    std::memcpy(&draw.model_positions[kept + static_cast<size_t>(v) * 3],
+                input.vertices + static_cast<size_t>(v) * input.vertex_stride + position,
+                3 * sizeof(float));
+  }
+  frame.copied_model_vertices += input.vertex_count;
+}
+
 // Another piece of such a mesh: its vertices follow (past the budget, the draw is not blended
 // vertex by vertex).
 void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input)
@@ -4079,6 +4258,7 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.stable_id = input.continued->stable;
   draw.rows_mask = input.continued->rows_mask;
   AppendViewSpaceVertices(frame, draw, input);
+  CopyModelPositions(frame, draw, input, false);
   ++frame.pieces;
   return true;
 }
@@ -4158,6 +4338,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   }
   draw.match_transform = draw.transform;
   CopyViewSpaceVertices(frame, draw, input);
+  CopyModelPositions(frame, draw, input, true);
   if (draw.interpolable)
     draw.proxy_scale = NearCameraProxy(draw, input);
   draw.viewport = g_gfx->GetStoredViewportAndScissor();
@@ -4329,6 +4510,7 @@ void CompleteMatch()
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.sprite_meshes += frame.sprite_meshes;
+  st.rewritten += frame.rewritten;
   st.jumps += frame.jumps;
   st.every_other_frame += frame.every_other_frame;
   st.mapped += frame.mapped;
