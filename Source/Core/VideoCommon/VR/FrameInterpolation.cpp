@@ -4397,9 +4397,20 @@ void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, b
 }
 }  // namespace
 
-void Seal()
+void Seal(bool ends_frame, bool previous_unfinished)
 {
   State& s = s_state;
+  if (!ends_frame)
+  {
+    // The frame's draws so far stay, with the clears between its passes; the copy that ends it
+    // is the one replays make again.
+    if (s.recording)
+    {
+      s.recording_frame->xfb.reset();
+      s.recording_frame->xfb_copies = 0;
+    }
+    return;
+  }
   // The scopes of the frame copied end with it: their points are taken whatever becomes of it.
   InterpolationScopes::EndFrame();
   std::vector<InterpolationScopes::Point> scope_points = InterpolationScopes::TakePoints();
@@ -4419,6 +4430,8 @@ void Seal()
   }
 
   Frame& frame = *s.recording_frame;
+  if (previous_unfinished)
+    MarkUnsafe(frame, UnsafeReason::MultipleXFBCopies);
   // (An unsafe frame stops recording its draws: it is sealed as unsafe.)
   if (frame.draws.empty() && frame.unsafe == UnsafeReason::None)
   {

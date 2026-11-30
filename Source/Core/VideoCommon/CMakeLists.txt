@@ -266,6 +266,8 @@ add_library(videocommon
   VR/PatchHides.h
   VR/VRFrameRegion.cpp
   VR/VRFrameRegion.h
+  VR/XFBFrameTracker.cpp
+  VR/XFBFrameTracker.h
   Widescreen.cpp
   Widescreen.h
   XFMemory.cpp

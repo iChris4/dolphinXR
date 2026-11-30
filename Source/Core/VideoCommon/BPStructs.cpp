@@ -46,6 +46,7 @@
 #ifdef ENABLE_VR
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/XFBFrameTracker.h"
 #endif
 
 using namespace BPFunctions;
@@ -392,9 +393,13 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         auto& system = Core::System::GetInstance();
 
 #ifdef ENABLE_VR
+        // Whether this copy ends the game frame, or the game goes on drawing the picture after
+        // it (Auto Modellista copies it after the sky, after the scene and after the HUD).
+        const VR::XFBCopyVerdict xfb_verdict = VR::GetXFBFrameTracker().OnCopy(
+            destAddr, !PE_copy.clear || bpmem.blendmode.color_update == 0);
         // VR frame interpolation: the frame just copied is complete. Sealed before the frame-end
         // event, which commits the next frame's Camera Anchor.
-        VR::FrameInterpolation::Seal();
+        VR::FrameInterpolation::Seal(xfb_verdict.ends_frame, xfb_verdict.previous_unfinished);
 #endif
 
         // This is as closest as we have to an "end of the frame"
@@ -422,12 +427,13 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         //     which consumes the stamp.)
         //  2. Queue the VR full-EFB clear. It is deferred to the next frame's first draw
         //     (FramebufferManager) so neither a mid-frame present nor a multi-copy burst
-        //     can wipe content that is still being composed or copied out.
+        //     can wipe content that is still being composed or copied out. Not after an
+        //     intermediate copy (XFBFrameTracker): the passes drawn so far are the picture.
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && VR::g_openxr &&
             VR::g_openxr->IsSessionRunning())
         {
           VR::g_openxr->StampXFBPose(destAddr);
-          if (g_framebuffer_manager)
+          if (g_framebuffer_manager && xfb_verdict.ends_frame)
             g_framebuffer_manager->RequestVRClearEFB();
         }
   #endif
@@ -455,8 +461,11 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         // and this invalidation is unnecessary.
         // In both modes the game camera's pitch that the VR view removes
         // (vr.set_camera_pitch_source) is read here, once per game frame.
-        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && VR::g_openxr &&
-            VR::g_openxr->IsSessionRunning() && VR::g_openxr->ShouldRender())
+        // An intermediate copy (XFBFrameTracker) is inside the frame: the passes drawn after it
+        // keep the pose of those before (Auto Modellista's sky, drawn before its first copy,
+        // trailed the head behind the scene drawn after it).
+        if (xfb_verdict.ends_frame && g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
+            VR::g_openxr && VR::g_openxr->IsSessionRunning() && VR::g_openxr->ShouldRender())
         {
           // Debounce: some games emit multiple XFB copies per visual frame within
           // <1 ms. Only fire once per 5 ms so intra-frame bursts don't re-invalidate

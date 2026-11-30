@@ -116,8 +116,11 @@ void RecordTextureCopy(const AbstractPipeline* pipeline, const void* uniforms, u
                        bool is_depth, const AbstractTexture& destination, bool uses_coverage);
 void MarkFrameUnsafe(UnsafeReason reason);
 
-// The XFB copy that ends a game frame (BPStructs), before the frame-end event.
-void Seal();
+// An XFB copy (BPStructs), before the frame-end event. ends_frame: it ends the game frame, which
+// is sealed; else the game goes on drawing the picture (VR::XFBFrameTracker) and the frame goes on
+// too. previous_unfinished: the frame before never had its last copy, so this one holds more than
+// a frame and is not drawn again.
+void Seal(bool ends_frame, bool previous_unfinished);
 // Retained frames become invalid (EFB recreated, config change, savestate, session change).
 void DropFrames(const char* why);
 // A stream buffer had to overwrite retained data.
