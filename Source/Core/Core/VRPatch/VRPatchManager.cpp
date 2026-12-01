@@ -45,6 +45,7 @@
 #include "Core/VRPatch/StickTurn.h"
 #include "Core/VRPatch/VRSettingsTable.h"
 #include "VideoCommon/CommandProcessor.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VR/CameraAnchorSource.h"
 #include "VideoCommon/VR/CameraPitch.h"
 #include "VideoCommon/VR/InterpolationCameraSource.h"
@@ -553,6 +554,8 @@ void FillEnvironment(Environment* environment, MemoryAccess* memory)
   environment->env.units_per_meter = Config::Get(Config::GFX_VR_UNITS_PER_METER);
   environment->env.display_refresh_rate =
       VR::g_openxr ? VR::g_openxr->GetStartupDisplayRefreshRateHz() : 0.0;
+  environment->env.frame_interpolation =
+      Core::System::GetInstance().GetPerfMetrics().IsFrameInterpolationActive();
   environment->env.camera_anchor_active = Config::Get(Config::GFX_VR_ENABLE_CAMERA_ANCHOR) &&
                                           Config::Get(Config::GFX_VR_ENABLE_OPENXR) &&
                                           !Config::Get(Config::GFX_VR_FLAT_SCREEN) &&

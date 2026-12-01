@@ -254,6 +254,15 @@ int VRRefreshRate(lua_State* L)
   return 1;
 }
 
+// vr.frame_interpolation() -> whether frame interpolation replays the game's frames (on the
+// headset or on a monitor).
+int VRFrameInterpolation(lua_State* L)
+{
+  const ScriptContext* context = GetContext(L);
+  lua_pushboolean(L, context->env && context->env->frame_interpolation);
+  return 1;
+}
+
 // vr.haptic(hand, amplitude 0-1, seconds): a one-shot vibration.
 int VRHaptic(lua_State* L)
 {
@@ -874,6 +883,7 @@ void RegisterVRBindings(lua_State* L)
       {"view_units_per_meter", VRViewUnitsPerMeter},
       {"eye_view", VREyeView},
       {"refresh_rate", VRRefreshRate},
+      {"frame_interpolation", VRFrameInterpolation},
       {"haptic", VRHaptic},
       {"setting", VRSettingGet},
       {"set_setting", VRSettingSet},

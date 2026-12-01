@@ -132,6 +132,9 @@ vr (OpenXR reference space: meters, right-handed, +Y up, -Z forward; hand = "lef
                             started (e.g. 72, 90, 120), or nil without a VR session or before the
                             runtime reports it (the first frames). To run a game at the headset's
                             rate: patch its frame rate and set ForcedVBIFrequency to the same rate
+  vr.frame_interpolation()   -- frame interpolation replays the game's frames (on the headset or
+      on a monitor): the in-between images are drawn from cameras between the game's last two,
+      so a culling patch keeps what the previous frame's camera saw too
   vr.haptic(hand, amplitude 0-1 [, seconds])
   vr.setting(key) -> string; vr.set_setting(key, value)   -- the [Graphics.VR] keys and
       EFBToTextureEnable, this session (on_unload can put them back)

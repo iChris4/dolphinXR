@@ -2326,3 +2326,424 @@ TEST(SonicAdventure2WideCullingPatch, RefusesOtherCode)
     EXPECT_EQ(cull.memory.Read32(hook[0]).value_or(0), hook[1]) << std::hex << hook[0];
   EXPECT_TRUE(cull.Warned("not installed"));
 }
+
+// ---- Skies of Arcadia Legends: wide culling (Data/Sys/VRPatches/GEA/wide-culling.lua) ----
+
+namespace
+{
+// Where the allocator puts a 0x480-byte block (below 0x80002FF8).
+constexpr u32 SK_SCRATCH = 0x80002B70;
+constexpr u32 SK_SCRATCH_SIZE = 0x480;
+constexpr u32 SK_MODE = SK_SCRATCH;
+constexpr u32 SK_MATRIX = SK_SCRATCH + 0x04;
+constexpr u32 SK_EYE = SK_SCRATCH + 0x28;
+constexpr u32 SK_MAP = SK_SCRATCH + 0x34;
+constexpr u32 SK_AHEAD = SK_SCRATCH + 0x44;
+constexpr u32 SK_NORM = SK_SCRATCH + 0x50;
+constexpr u32 SK_FIELD = SK_SCRATCH + 0x58;
+constexpr u32 SK_CHANGED = SK_SCRATCH + 0x5C;
+constexpr u32 SK_CUR_VALID = SK_SCRATCH + 0x60;
+constexpr u32 SK_PREV_VALID = SK_SCRATCH + 0x64;
+constexpr u32 SK_CHANGES = SK_SCRATCH + 0x68;
+constexpr u32 SK_CURRENT = SK_SCRATCH + 0x70;
+constexpr u32 SK_PREVIOUS = SK_SCRATCH + 0xA0;
+constexpr u32 SK_ROUTINE = SK_SCRATCH + 0xD0;
+// The hook (the test's load of the centre's depth) and the game's word there.
+constexpr u32 SK_HOOK = 0x80288C8C, SK_HOOK_WORD = 0xC0010010;
+// Far, near, right, left, bottom and top edges, the projection scales.
+constexpr float SK_FAR = 60000.0f, SK_NEAR = 1.1f, SK_RIGHT = 319.0f, SK_LEFT = -320.0f,
+                SK_BOTTOM = 239.0f, SK_TOP = -240.0f, SK_KX = 609.72705f, SK_KY = -554.2973f;
+// The base of the matrix stack (a pointer to the camera's view) and where it points.
+constexpr u32 SK_STACK_BASE = 0x80347EB0, SK_VIEW = 0x80D3B540;
+
+// A view (world -> view) for a camera at the origin turned by `yaw` degrees to the left.
+Mtx34 YawView(float yaw)
+{
+  const float c = std::cos(yaw * DEG), s = std::sin(yaw * DEG);
+  // The camera's rotation (its axes as columns) is a turn about +Y; the view is its transpose.
+  return {c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0};
+}
+
+// Skies of Arcadia Legends' code around the culling test, its camera, and the PSVR2's eyes.
+struct SkiesCulling
+{
+  SkiesCulling()
+  {
+    constexpr std::array<std::array<u32, 2>, 10> code = {{{0x80288C68, 0x9421FFE0},
+                                                          {0x80288C74, 0x38A10008},
+                                                          {0x80288C80, 0x389F0008},
+                                                          {0x80288C84, 0x38600000},
+                                                          {0x80288C88, 0x48008EFD},
+                                                          {0x80288C90, 0x800D9784},
+                                                          {0x80288C94, 0xFC000050},
+                                                          {0x80288CF0, 0x38635850},
+                                                          {0x80288D48, 0xC4645878},
+                                                          {0x8029CED8, 0x80AD9794}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    memory.Write32(SK_HOOK, SK_HOOK_WORD);
+    WriteF32s(0x80345850, {SK_FAR, SK_NEAR, SK_RIGHT, SK_LEFT, SK_BOTTOM, SK_TOP});
+    WriteF32s(0x80345878, {SK_KX, SK_KY});
+    memory.Write32(SK_STACK_BASE, SK_VIEW);
+    memory.SetMtx(SK_VIEW, YawView(0));
+    input.eyes[0] = {true, {-61.5f * DEG, 43.4f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.eyes[1] = {true, {-43.4f * DEG, 61.5f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    input.view_units_per_meter = 10.0f;
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "GEAE8P";
+    env.field = 1;
+    env.units_per_meter = 10;
+    env.scratch_base = SK_SCRATCH;
+    env.scratch_size = SK_SCRATCH_SIZE;
+  }
+
+  void WriteF32s(u32 address, std::initializer_list<float> values)
+  {
+    for (const float value : values)
+    {
+      memory.Write32(address, std::bit_cast<u32>(value));
+      address += 4;
+    }
+  }
+
+  float F32(u32 address) const { return std::bit_cast<float>(memory.Read32(address).value_or(0)); }
+  u32 U32(u32 address) const { return memory.Read32(address).value_or(0xDEADBEEF); }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/GEA/wide-culling.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  void Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+  }
+
+  void SetSetting(const std::string& name, double value)
+  {
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting(name), value));
+  }
+
+  u32 Mode() const { return U32(SK_MODE); }
+
+  // A point (view space) in the culling view and onto the game's edges: the routine's arithmetic.
+  std::array<float, 3> ToEdges(const std::array<float, 3>& p) const
+  {
+    const float d[3] = {p[0] - F32(SK_EYE), p[1] - F32(SK_EYE + 4), p[2] - F32(SK_EYE + 8)};
+    float q[3];
+    for (u32 row = 0; row < 3; ++row)
+    {
+      q[row] = F32(SK_MATRIX + row * 12) * d[0] + F32(SK_MATRIX + row * 12 + 4) * d[1] +
+               F32(SK_MATRIX + row * 12 + 8) * d[2];
+    }
+    return {F32(SK_MAP) * q[0] + F32(SK_MAP + 4) * -q[2],
+            F32(SK_MAP + 8) * q[1] + F32(SK_MAP + 12) * -q[2], q[2]};
+  }
+
+  // How far out the game's edges see a sphere at a mapped point, before dividing by its depth
+  // plus its radius (the routine's choice between the two cameras).
+  float Offset(const std::array<float, 3>& p, float r) const
+  {
+    return std::max((std::abs(p[0]) - r) * F32(SK_NORM), (std::abs(p[1]) - r) * F32(SK_NORM + 4));
+  }
+
+  // The routine noting the camera: the base of the matrix stack against CURRENT.
+  void Note()
+  {
+    const u32 view = U32(SK_STACK_BASE);
+    bool same = true;
+    for (u32 i = 0; i < 12; ++i)
+      same &= U32(view + i * 4) == U32(SK_CURRENT + i * 4);
+    if (same)
+      return;
+    for (u32 i = 0; i < 12; ++i)
+    {
+      memory.Write32(SK_PREVIOUS + i * 4, U32(SK_CURRENT + i * 4));
+      memory.Write32(SK_CURRENT + i * 4, U32(view + i * 4));
+    }
+    memory.Write32(SK_PREV_VALID, U32(SK_CUR_VALID));
+    memory.Write32(SK_CUR_VALID, 1);
+    memory.Write32(SK_CHANGED, U32(SK_FIELD));
+    memory.Write32(SK_CHANGES, U32(SK_CHANGES) + 1);
+  }
+
+  // Whether the game's test (80288C68) culls a sphere (view space of the camera at the base of
+  // the matrix stack, game units) after the patch's routine: a copy of the routine's arithmetic,
+  // then the test's compares.
+  bool Culls(std::array<float, 3> p, float r)
+  {
+    const u32 mode = Mode();
+    if (mode == 2)
+    {
+      p = {F32(SK_AHEAD), F32(SK_AHEAD + 4), F32(SK_AHEAD + 8)};
+    }
+    else if (mode == 1 || mode == 3)
+    {
+      std::array<float, 3> chosen = ToEdges(p);
+      if (mode == 3)
+      {
+        Note();
+        if (U32(SK_PREV_VALID) != 0)
+        {
+          // The point in the world, then in the previous camera's view.
+          const u32 view = U32(SK_STACK_BASE);
+          const auto at = [this](u32 matrix, u32 row, u32 column) {
+            return F32(matrix + row * 16 + column * 4);
+          };
+          float v[3], w[3], q[3];
+          for (u32 i = 0; i < 3; ++i)
+            v[i] = p[i] - at(view, i, 3);
+          for (u32 j = 0; j < 3; ++j)
+            w[j] = at(view, 0, j) * v[0] + at(view, 1, j) * v[1] + at(view, 2, j) * v[2];
+          for (u32 i = 0; i < 3; ++i)
+          {
+            q[i] = at(SK_PREVIOUS, i, 0) * w[0] + at(SK_PREVIOUS, i, 1) * w[1] +
+                   at(SK_PREVIOUS, i, 2) * w[2] + at(SK_PREVIOUS, i, 3);
+          }
+          const std::array<float, 3> b = ToEdges({q[0], q[1], q[2]});
+          const float depth_a = -chosen[2] + r, depth_b = -b[2] + r;
+          if (depth_b > 0 && (depth_a <= 0 || Offset(b, r) * depth_a < Offset(chosen, r) * depth_b))
+          {
+            chosen = b;
+          }
+        }
+      }
+      p = chosen;
+    }
+    const float depth = -p[2];
+    const float ahead = depth + r;
+    if (ahead <= SK_NEAR || depth - r > SK_FAR)
+      return true;
+    if (SK_KX * (p[0] - r) > SK_RIGHT * ahead || SK_KX * (p[0] + r) < SK_LEFT * ahead)
+      return true;
+    return SK_KY * (p[1] + r) > SK_BOTTOM * ahead || SK_KY * (p[1] - r) < SK_TOP * ahead;
+  }
+
+  // The test reads, after the hook, r0, r3, r4, r31 and f0-f5 after setting them, and the caller
+  // keeps r14-r31 and f14-f31: the routine may write only r3-r10 and f0-f13. The address of the
+  // first instruction that writes another register, else 0.
+  u32 RoutineWritesOtherRegisters() const
+  {
+    for (u32 address = SK_ROUTINE; address < SK_SCRATCH + SK_SCRATCH_SIZE; address += 4)
+    {
+      const u32 word = U32(address);
+      const u32 opcode = word >> 26;
+      const u32 d = (word >> 21) & 31, a = (word >> 16) & 31;
+      const auto gpr_ok = [](u32 r) { return r >= 3 && r <= 10; };
+      // lwz, addi, addis: rD. ori: rA. lwzx (31, xo 23): rD.
+      if ((opcode == 32 || opcode == 14 || opcode == 15) && !gpr_ok(d))
+        return address;
+      if (opcode == 24 && !gpr_ok(a))
+        return address;
+      if (opcode == 31 && ((word >> 1) & 0x3FF) == 23 && !gpr_ok(d))
+        return address;
+      // lfs, lfsu and every single-precision or double arithmetic instruction: frD.
+      if ((opcode == 48 || opcode == 49 || opcode == 59 || opcode == 63) && d > 13 &&
+          !(opcode == 63 && ((word >> 1) & 0x3FF) == 32))
+      {
+        return address;
+      }
+    }
+    return 0;
+  }
+
+  bool Warned(const std::string& text)
+  {
+    bool warned = false;
+    for (const LogLine& line : script.TakeLog())
+      warned |= line.level == 1 && line.text.find(text) != std::string::npos;
+    return warned;
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"wide-culling"};
+};
+}  // namespace
+
+// The test branches to the routine, which fits its scratch block and keeps the test's registers;
+// stopping restores the game's code.
+TEST(SkiesOfArcadiaWideCullingPatch, HooksTheTestAndRestores)
+{
+  SkiesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"GEAE8P"}));
+  const u32 word = cull.U32(SK_HOOK);
+  EXPECT_EQ(word & 0xFC000003, 0x48000001u);
+  EXPECT_EQ(BranchTarget(SK_HOOK, word), SK_ROUTINE);
+  EXPECT_EQ(cull.RoutineWritesOtherRegisters(), 0u)
+      << std::hex << cull.RoutineWritesOtherRegisters();
+  // The routine's last words: the replaced load, then the return.
+  u32 last = SK_SCRATCH + SK_SCRATCH_SIZE - 4;
+  while (last > SK_ROUTINE && cull.U32(last) == 0)
+    last -= 4;
+  EXPECT_EQ(cull.U32(last), 0x4E800020u);
+  EXPECT_EQ(cull.U32(last - 4), SK_HOOK_WORD);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
+  EXPECT_EQ(cull.U32(SK_HOOK), SK_HOOK_WORD);
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+// The game's test culls for the head: turned right, a model on the camera's right is kept and one
+// straight ahead of the camera is not; looking ahead, what both eyes show plus the extra angle.
+TEST(SkiesOfArcadiaWideCullingPatch, CullsForTheHead)
+{
+  SkiesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // The game's own culling (before the first field): 27.7 degrees on each side.
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, -50}, 1));
+
+  // Looking ahead: the eyes' 61.5 degrees out plus 10, 53 up and down plus 10, from the apex
+  // half a meter (5 units) behind the eyes.
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_FALSE(cull.Culls({TanDeg(70) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(73) * 100, 0, -95}, 0));
+  EXPECT_FALSE(cull.Culls({-TanDeg(70) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({-TanDeg(73) * 100, 0, -95}, 0));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(62) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, TanDeg(64) * 100, -95}, 0));
+  EXPECT_FALSE(cull.Culls({0, -TanDeg(62) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, -TanDeg(64) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, 0, 100}, 1));
+
+  // The head turned 90 degrees to the right.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_TRUE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({-100, 0, 0}, 1));
+  ExpectNear(std::array<float, 3>{cull.F32(SK_EYE), cull.F32(SK_EYE + 4), cull.F32(SK_EYE + 8)},
+             {-0.5f * 10, 0.0f, 0.0f});
+
+  // Not following the head: around the game camera, the widest side on every side.
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(70) * 100, -95}, 0));
+}
+
+// With frame interpolation, the test also keeps what the previous frame's camera saw: a camera
+// that turns 50 degrees between two frames (a battle camera's swoop) keeps the models ahead of
+// its former direction, until it holds still.
+TEST(SkiesOfArcadiaWideCullingPatch, KeepsThePreviousCamera)
+{
+  // A world point 100 units away, `right` degrees right of a camera turned `yaw` to the left, and
+  // a world point in a view.
+  const auto ahead_of = [](float yaw, float right) {
+    const float a = (yaw - right) * DEG;
+    return std::array<float, 3>{-std::sin(a) * 100, 0.0f, -std::cos(a) * 100};
+  };
+  const auto seen_by = [](const Mtx34& v, const std::array<float, 3>& w) {
+    return std::array<float, 3>{v[0] * w[0] + v[1] * w[1] + v[2] * w[2] + v[3],
+                                v[4] * w[0] + v[5] * w[1] + v[6] * w[2] + v[7],
+                                v[8] * w[0] + v[9] * w[1] + v[10] * w[2] + v[11]};
+  };
+  SkiesCulling cull;
+  cull.input.head_view.valid = false;
+  ASSERT_TRUE(cull.Load());
+  // On a monitor without interpolation: the game's own culling.
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+
+  cull.env.frame_interpolation = true;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 3u);
+  // The game camera's view plus 10 degrees: 37.7 on each side.
+  EXPECT_FALSE(cull.Culls({TanDeg(37) * 100, 0, -100}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(39) * 100, 0, -100}, 0));
+  EXPECT_EQ(cull.U32(SK_CUR_VALID), 1u);
+  EXPECT_EQ(cull.U32(SK_PREV_VALID), 0u);
+
+  // The camera turns 50 degrees to the left: what was straight ahead is now 50 degrees on its
+  // right. Kept, as the previous camera saw it; what neither camera sees is culled.
+  const Mtx34 turned = YawView(50);
+  cull.memory.SetMtx(SK_VIEW, turned);
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls(seen_by(turned, ahead_of(0, 0)), 1));
+  EXPECT_EQ(cull.U32(SK_PREV_VALID), 1u);
+  EXPECT_EQ(cull.U32(SK_CHANGES), 2u);
+  EXPECT_FALSE(cull.Culls(seen_by(turned, ahead_of(50, 0)), 1));
+  // 45 degrees right of the former camera (95 from the new one): culled.
+  EXPECT_TRUE(cull.Culls(seen_by(turned, ahead_of(0, 45)), 1));
+  // Noted once: the camera has not changed again.
+  EXPECT_EQ(cull.U32(SK_CHANGES), 2u);
+
+  // The camera holds still: after a few fields, the previous camera is left out.
+  for (int i = 0; i < 8; ++i)
+    cull.Frame();
+  EXPECT_EQ(cull.U32(SK_PREV_VALID), 0u);
+  EXPECT_TRUE(cull.Culls(seen_by(turned, ahead_of(0, 0)), 1));
+
+  // It turns again: the previous camera is the still one.
+  const Mtx34 again = YawView(100);
+  cull.memory.SetMtx(SK_VIEW, again);
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls(seen_by(again, ahead_of(50, 0)), 1));
+  EXPECT_EQ(cull.U32(SK_PREV_VALID), 1u);
+  for (u32 i = 0; i < 12; ++i)
+    EXPECT_EQ(cull.F32(SK_PREVIOUS + i * 4), turned[i]) << i;
+  EXPECT_TRUE(cull.Culls(seen_by(again, ahead_of(0, 0)), 1));
+
+  // In the headset: the head's view from both cameras.
+  cull.input.head_view.valid = true;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 3u);
+}
+
+TEST(SkiesOfArcadiaWideCullingPatch, Fallbacks)
+{
+  SkiesCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // No culling: every test keeps its model.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+  EXPECT_FALSE(cull.Culls({0, 0, 100}, 1));
+  cull.SetSetting("mode", 0);
+
+  // Before the headset reports its views: 65 degrees on each side.
+  cull.input.eyes = {};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({TanDeg(64) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(66) * 100, 0, -95}, 0));
+
+  // A headset that shows more than the test can keep on a side: no culling.
+  cull.input.eyes[0] = {true, {-88 * DEG, 40 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.input.eyes[1] = {true, {-40 * DEG, 88 * DEG, 50 * DEG, -50 * DEG}, {0, 0, 0, 1}};
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 2u);
+
+  // No head pose: the game's own culling.
+  cull.input.eyes[0].fov = {-60 * DEG, 40 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.eyes[1].fov = {-40 * DEG, 60 * DEG, 50 * DEG, -50 * DEG};
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+TEST(SkiesOfArcadiaWideCullingPatch, RefusesOtherCode)
+{
+  SkiesCulling cull;
+  cull.memory.Write32(0x80288C88, 0x60000000);
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  EXPECT_EQ(cull.U32(SK_HOOK), SK_HOOK_WORD);
+  EXPECT_TRUE(cull.Warned("not installed"));
+}

@@ -82,6 +82,8 @@ struct ScriptEnvironment
   // The headset's refresh rate (Hz) as the VR session reported it; 0 without a session or before
   // the runtime reports it.
   double display_refresh_rate = 0.0;
+  // Frame interpolation replays the game's frames (on the headset or on a monitor).
+  bool frame_interpolation = false;
   // A Camera Anchor applies: the setting is on and a VR session runs in stereo.
   bool camera_anchor_active = false;
   // The Camera Anchor Smoothing setting (0 to 0.95).
