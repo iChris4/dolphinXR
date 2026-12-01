@@ -11,10 +11,16 @@ recompiled at the address the game links it to. Their ranges and chunk hashes
 are merged, and the REL's rel_layout.txt becomes the descriptor the chassis uses
 to find the REL in the game's RAM.
 
+Modules linked at canonical addresses (rel_link.py, F-Zero GX) are part of main.dol's tree
+instead, and run wherever the game links them: --canon-rels/--canon-masks give their layout
+and the code words OSLink rewrites, which the chunk hashes leave out (zero) so that the chassis,
+leaving out the same words, finds a linked module's code wherever it is.
+
 Usage:
   gen_module_tables.py <generated.h> <generated_smc.txt> <main.dol> <out.inc>
   gen_module_tables.py --out <out.inc> --tree <generated.h> <smc.txt|-> <image.dol>
                        [--tree ...] [--rel-layout <rel_layout.txt>]
+                       [--canon-rels <x.rels> --canon-masks <x.masks>]
 """
 import argparse
 import re
@@ -70,7 +76,41 @@ def merge_ranges(ranges):
     return merged
 
 
-def parse_tree(generated_h: Path, smc_txt, image: Path):
+def parse_canon_rels(path: Path):
+    """rel_link.py's .rels: [(id, name, version, section count, table offset, file size,
+    first slot, [(slot, index, start, size, exec, bss)])], and the slot count."""
+    modules, slots = [], 0
+    for line in path.read_text().splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        if words[0] == "module":
+            modules.append((int(words[2]), words[3], int(words[4]), int(words[5]),
+                            int(words[6], 16), int(words[7], 16), int(words[8]), []))
+        elif words[0] == "section":
+            modules[-1][7].append((int(words[1]), int(words[2]), int(words[3], 16),
+                                   int(words[4], 16), words[5] == "1", words[6] == "1"))
+        elif words[0] == "slots":
+            slots = int(words[1])
+    return modules, slots
+
+
+def masked(data: bytes, start: int, masks) -> bytes:
+    """`data` (guest bytes from `start`) with the words at `masks` (sorted addresses) zeroed."""
+    import bisect
+    end = start + len(data)
+    i = bisect.bisect_left(masks, start)
+    if i >= len(masks) or masks[i] >= end:
+        return data
+    out = bytearray(data)
+    while i < len(masks) and masks[i] < end:
+        off = masks[i] - start
+        out[off:off + 4] = b"\0\0\0\0"
+        i += 1
+    return bytes(out)
+
+
+def parse_tree(generated_h: Path, smc_txt, image: Path, masks=()):
     """One DolRecomp output: its code ranges, chunks with hashes, and SMC ranges."""
     header = generated_h.read_text()
     code_ranges = {
@@ -127,7 +167,7 @@ def parse_tree(generated_h: Path, smc_txt, image: Path):
     # FNV-1a 64 of each chunk's original text, so the chassis can verify
     # that guest RAM still holds the code this module was compiled from.
     read_range = load_dol_text(image)
-    hashes = [fnv1a64(read_range(a, b)) for a, b in chunk_ranges]
+    hashes = [fnv1a64(masked(read_range(a, b), a, masks)) for a, b in chunk_ranges]
     return code_ranges, chunk_ranges, hashes, smc_ranges
 
 
@@ -160,22 +200,28 @@ def main() -> int:
         trees = [(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))]
         out_path = Path(sys.argv[4])
         rel_layouts = []
+        canon, masks = None, []
     else:
         parser = argparse.ArgumentParser()
         parser.add_argument("--out", required=True, type=Path)
         parser.add_argument("--tree", nargs=3, action="append", required=True,
                             metavar=("GENERATED_H", "SMC_TXT", "IMAGE_DOL"))
         parser.add_argument("--rel-layout", action="append", default=[], type=Path)
+        parser.add_argument("--canon-rels", type=Path)
+        parser.add_argument("--canon-masks", type=Path)
         args = parser.parse_args()
         trees = [(Path(h), None if smc == "-" else Path(smc), Path(image))
                  for h, smc, image in args.tree]
         out_path = args.out
         rel_layouts = args.rel_layout
+        canon = parse_canon_rels(args.canon_rels) if args.canon_rels else None
+        masks = sorted(int(line, 16) for line in args.canon_masks.read_text().split()) \
+            if args.canon_masks else []
 
     code_ranges, chunk_ranges, chunk_hashes, smc_ranges = [], [], [], []
     try:
         for generated_h, smc_txt, image in trees:
-            code, chunks, hashes, smc = parse_tree(generated_h, smc_txt, image)
+            code, chunks, hashes, smc = parse_tree(generated_h, smc_txt, image, masks)
             code_ranges += code
             chunk_ranges += list(zip(chunks, hashes))
             smc_ranges += smc
@@ -222,8 +268,56 @@ def main() -> int:
             f.write(f"    func_{a:08X},\n")
         f.write("};\n")
 
-        # REL modules: where each was recompiled, and the header fields that identify it in RAM.
-        if rels:
+        # Modules linked at canonical addresses: their headers' fields (found in RAM as a REL's),
+        # their code sections, every section as a slot (dolrecomp_rel_base), and per chunk the
+        # words left out of its hash.
+        if canon:
+            modules, slot_count = canon
+            f.write("#define MODULE_REL_MOVABLE 1\n")
+            f.write(f"#define MODULE_REL_SLOT_COUNT {max(slot_count, 1)}u\n")
+            f.write("static const StaticRecompRelSection s_rel_sections[] = {\n")
+            for mid, _, _, _, _, _, _, secs in modules:
+                for slot, index, start, size, exe, _ in secs:
+                    if exe:
+                        f.write(f"    {{{mid}u, {index}u, 0x{start:08X}u, 0x{size:X}u}},\n")
+            f.write("};\n")
+            f.write("static const StaticRecompRelModule s_rel_modules[] = {\n")
+            first = 0
+            for mid, name, version, count, table, size, _, secs in modules:
+                code = sum(1 for sec in secs if sec[4])
+                f.write(f"    {{{mid}u, {version}u, {count}u, 0x{table:X}u, 0x{size:X}u, "
+                        f"&s_rel_sections[{first}], {code}u}}, /* {name} */\n")
+                first += code
+            f.write("};\n")
+            f.write("#define MODULE_REL_MODULES s_rel_modules\n")
+            f.write(f"#define MODULE_REL_MODULE_COUNT {len(modules)}u\n")
+            f.write("static const StaticRecompRelSlot s_rel_slots[] = {\n")
+            by_slot = {}
+            for mid, _, _, _, _, _, _, secs in modules:
+                for slot, index, start, size, exe, bss in secs:
+                    by_slot[slot] = (mid, index, start, size)
+            for slot in range(max(slot_count, 1)):
+                mid, index, start, size = by_slot.get(slot, (0, 0, 0, 0))
+                f.write(f"    {{{mid}u, {index}u, 0x{start:08X}u, 0x{size:X}u}},\n")
+            f.write("};\n")
+            import bisect
+            firsts, words = [], []
+            for (a, b), _ in chunk_ranges:
+                firsts.append(len(words))
+                i = bisect.bisect_left(masks, a)
+                while i < len(masks) and masks[i] < b:
+                    words.append(masks[i])
+                    i += 1
+            firsts.append(len(words))
+            f.write("static const u32 s_chunk_mask_first[] = {\n")
+            for k in range(0, len(firsts), 12):
+                f.write("    " + ", ".join(f"{v}u" for v in firsts[k:k + 12]) + ",\n")
+            f.write("};\n")
+            f.write("static const u32 s_mask_words[] = {\n")
+            for k in range(0, max(len(words), 1), 8):
+                f.write("    " + ", ".join(f"0x{v:08X}u" for v in (words[k:k + 8] or [0])) + ",\n")
+            f.write("};\n")
+        elif rels:
             f.write("static const StaticRecompRelSection s_rel_sections[] = {\n")
             for fields, code in rels:
                 for index, start, size in code:
@@ -250,7 +344,8 @@ def main() -> int:
     print(
         f"module_tables.inc: {len(code_ranges)} code ranges, "
         f"{len(smc_ranges)} smc ranges, {len(chunk_ranges)} chunk ranges (hashed), "
-        f"{len(rels)} REL module(s)"
+        f"{len(rels) + (len(canon[0]) if canon else 0)} REL module(s)"
+        + (f", {len(masks)} masked words" if canon else "")
     )
     return 0
 

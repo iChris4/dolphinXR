@@ -189,6 +189,7 @@ private:
   bool m_stats_ref_taken = false;
   std::unordered_map<u32, u64> m_fallback_by_opcode;
   std::unordered_map<u32, std::pair<u32, u64>> m_fallback_by_address;
+  std::unordered_map<u32, u64> m_interpreted_by_block;  // interpreter steps by 256-byte block
   u64 m_timebase_cycle_remainder = 0;
   std::unordered_map<u32, u64> m_dispatch_samples;
   u64 m_bursts = 0;          // SyncIn..SyncOut native runs (diagnostic)
@@ -228,6 +229,23 @@ private:
   // While none does (the REL recompiled at its load address, as build-module.sh --rel-base
   // does), REL chunks are looked up and hooked like main.dol's, at no cost per dispatch.
   bool m_rel_translation = false;
+  // DolphinXR: a module whose RELs were compiled at canonical addresses (rel_link.py, F-Zero GX):
+  // their code computes the addresses that depend on where the game linked them from the
+  // layout's bases, which RefreshRelSections writes. Guest-visible code addresses stay run-time
+  // ones, so neither memory accesses nor the pc need translating, and direct calls stay on.
+  const StaticRecompRelLayout* m_rel_layout = nullptr;
+  bool m_rel_movable = false;
+  void UpdateRelBases(const std::vector<u32>& header_offsets);
+  bool LineInActiveRelCode(u32 address) const
+  {
+    for (const ActiveRelSection& section : m_active_rel_sections)
+    {
+      if ((address & ~0x1Fu) - section.runtime_start < section.size + 0x20u)
+        return true;
+    }
+    return false;
+  }
+  void ResetChunks(u32 linked_first, u32 linked_last);
   std::chrono::steady_clock::time_point m_rel_last_ram_scan{};
   u32 m_failed_chunks = 0;    // chunks currently failing verification (real SMC)
   u64 m_verifications = 0;    // chunk hash checks performed
@@ -237,6 +255,8 @@ private:
   std::vector<int> m_chunk_lookup_table;
   u32 m_lookup_ram_size = 0;
   u32 m_lookup_exram_size = 0;
+  // Canonical REL code (0x81800000, past MEM1) of a movable-REL module, after RAM and EXRAM.
+  u32 m_lookup_canon_size = 0;
   int GetAddressLookupIndex(u32 address) const;
   void InitLookupTable(u32 ram_size, u32 exram_size);
 
@@ -247,6 +267,16 @@ private:
   bool m_collect_dispatch_samples = false;
   bool m_has_rel_modules = false;
   u32 m_idle_pc = 0;
+
+  // STATICRECOMP_REL_DUMP_PCS=<hex pc>[,...] with STATICRECOMP_REL_DUMP_DIR=<dir>: when the guest
+  // reaches one of these pcs (a game's OSLink or OSLinkFixed, which take the module in r3), the
+  // module is written to <dir>/rel_<id>.rel as it is before linking. For a game that assembles a
+  // module in memory instead of reading it from the disc (F-Zero GX's fze.main): the module build
+  // needs it, and only the running game can produce it. The pcs run in the interpreter.
+  void MaybeDumpRel(u32 pc);
+  std::vector<u32> m_rel_dump_pcs;
+  std::string m_rel_dump_dir;
+  std::unordered_set<u32> m_rel_dumped_ids;
 };
 
 extern StaticRecompCore* g_static_recomp_core;

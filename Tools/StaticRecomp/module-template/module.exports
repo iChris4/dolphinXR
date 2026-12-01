@@ -13,6 +13,9 @@
     /* DolphinXR: the chassis turns FPSCR[FPRF] updates off unless the game's settings (or
        lockstep) need them, as Dolphin's JITs do. */
     ppc_set_fprf_enabled;
+    /* DolphinXR: modules compiled at canonical addresses (rel_link.py), and their run-time
+       section starts. */
+    staticrecomp_get_rel_layout;
   local:
     *;
 };

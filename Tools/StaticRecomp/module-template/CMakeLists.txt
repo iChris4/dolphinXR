@@ -69,6 +69,22 @@ if(REL_GENERATED_DIR)
             "${GENERATED_DIR}/main.dol" "${REL_GENERATED_DIR}/generated.h"
             "${REL_GENERATED_DIR}/rel_layout.txt" "${REL_GENERATED_DIR}/rel_image.dol"
     COMMENT "Generating module_tables.inc (with the REL)")
+elseif(EXISTS "${GENERATED_DIR}/rel_canon.rels")
+  # Modules linked at canonical addresses into main.dol's tree (build-module.sh --rels): they run
+  # wherever the game links them (rel_link.py).
+  add_custom_command(
+    OUTPUT "${MODULE_TABLES}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/gen_module_tables.py"
+            --out "${MODULE_TABLES}"
+            --tree "${GENERATED_DIR}/generated.h" "${GENERATED_DIR}/generated_smc.txt"
+                   "${GENERATED_DIR}/main.dol"
+            --canon-rels "${GENERATED_DIR}/rel_canon.rels"
+            --canon-masks "${GENERATED_DIR}/rel_canon.masks"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gen_module_tables.py"
+            "${GENERATED_DIR}/generated.h" "${GENERATED_DIR}/generated_smc.txt"
+            "${GENERATED_DIR}/main.dol" "${GENERATED_DIR}/rel_canon.rels"
+            "${GENERATED_DIR}/rel_canon.masks"
+    COMMENT "Generating module_tables.inc (with movable RELs)")
 else()
   add_custom_command(
     OUTPUT "${MODULE_TABLES}"

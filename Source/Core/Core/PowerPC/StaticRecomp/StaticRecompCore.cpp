@@ -143,6 +143,24 @@ void StaticRecompCore::Init()
   g_static_recomp_core = this;
   RefreshConfig();
   m_collect_dispatch_samples = std::getenv("STATICRECOMP_DISPATCH_SAMPLES") != nullptr;
+  if (const char* dump_dir = std::getenv("STATICRECOMP_REL_DUMP_DIR"); dump_dir && *dump_dir)
+  {
+    m_rel_dump_dir = dump_dir;
+    const char* dump_pcs = std::getenv("STATICRECOMP_REL_DUMP_PCS");
+    std::istringstream pcs(dump_pcs ? dump_pcs : "");
+    std::string pc_text;
+    while (std::getline(pcs, pc_text, ','))
+    {
+      u32 pc = 0;
+      if (std::sscanf(pc_text.c_str(), "%x", &pc) == 1 && pc != 0)
+      {
+        m_rel_dump_pcs.push_back(pc);
+        m_forced_fallback_ranges.push_back({pc, pc + 4});
+      }
+    }
+    NOTICE_LOG_FMT(POWERPC, "StaticRecomp: dumping modules linked at {} pc(s) to {}",
+                   m_rel_dump_pcs.size(), m_rel_dump_dir);
+  }
   const char* fallback_override = std::getenv("STATICRECOMP_FALLBACK_RANGES");
   std::istringstream fallback_ranges(fallback_override ? fallback_override :
                                                          Config::Get(Config::MAIN_STATICRECOMP_FALLBACK_RANGES));
@@ -202,7 +220,8 @@ void StaticRecompCore::Init()
 // chunks whose state (m_chunk_state, which never reallocates after LoadModule) says verified.
 // Not with lockstep, forced fallback ranges or host calls: they need every chunk entry here. Nor
 // while a REL runs away from where it was recompiled: generated code calls chunks by their linked
-// addresses, and only the dispatcher translates.
+// addresses, and only the dispatcher translates. (RELs compiled at canonical addresses compute
+// their run-time addresses themselves: direct calls stay on for them.)
 void StaticRecompCore::UpdateModuleDirectCalls()
 {
   if (!m_module || !m_library.IsOpen())
@@ -213,7 +232,7 @@ void StaticRecompCore::UpdateModuleDirectCalls()
     return;
   const bool direct_calls = !m_lockstep_verifier->IsEnabled() &&
                             m_forced_fallback_ranges.empty() && !m_guest.host_call &&
-                            !m_rel_translation;
+                            (!m_rel_translation || m_rel_movable);
   set_chunk_states(direct_calls ? m_chunk_state.data() : nullptr,
                    direct_calls ? static_cast<u32>(m_chunk_state.size()) : 0u);
   NOTICE_LOG_FMT(POWERPC, "StaticRecomp: direct calls between chunks {}",
@@ -275,6 +294,17 @@ void StaticRecompCore::Shutdown()
       std::fprintf(stderr, "[staticrecomp] fallback at %08x (%08x %s): %llu\n", address, site.first,
                    Common::GekkoDisassembler::Disassemble(site.first, address).c_str(),
                    static_cast<unsigned long long>(site.second));
+    }
+    // Code the interpreter ran (no chunk there, or not verified), by 256-byte block.
+    std::vector<std::pair<u32, u64>> interpreted(m_interpreted_by_block.begin(),
+                                                 m_interpreted_by_block.end());
+    std::sort(interpreted.begin(), interpreted.end(),
+              [](const auto& left, const auto& right) { return left.second > right.second; });
+    for (std::size_t i = 0; i < std::min<std::size_t>(interpreted.size(), 24); ++i)
+    {
+      std::fprintf(stderr, "[staticrecomp] interpreted %08x-%08x: %llu steps\n",
+                   interpreted[i].first, interpreted[i].first + 0x100u,
+                   static_cast<unsigned long long>(interpreted[i].second));
     }
   }
   NOTICE_LOG_FMT(POWERPC,
@@ -432,6 +462,32 @@ void StaticRecompCore::LoadModule()
   m_lookup_ram_size = 0;
   m_lookup_exram_size = 0;
   m_chunk_lookup_table.clear();
+
+  // DolphinXR: RELs compiled at canonical addresses (StaticRecompRelLayout). Their code reads the
+  // bases, so a module that has the layout and cannot use it does not run at all.
+  m_rel_layout = nullptr;
+  m_rel_movable = false;
+  m_lookup_canon_size = 0;
+  if (const auto get_layout =
+          m_library.IsOpen() ? reinterpret_cast<StaticRecompGetRelLayoutFn>(
+                                   m_library.GetSymbolAddress(STATICRECOMP_GET_REL_LAYOUT_SYMBOL)) :
+                               nullptr)
+  {
+    const StaticRecompRelLayout* layout = get_layout();
+    if (!layout || layout->version != STATICRECOMP_REL_LAYOUT_VERSION || !layout->slots ||
+        !layout->bases || !layout->chunk_mask_first || !layout->mask_words || !m_has_rel_modules)
+    {
+      m_module = nullptr;
+      m_module_active = false;
+      return reject("malformed movable REL layout");
+    }
+    m_rel_layout = layout;
+    m_rel_movable = true;
+    std::fill(layout->bases, layout->bases + layout->num_slots, 0u);
+    m_lookup_canon_size = 0x00800000u;
+    NOTICE_LOG_FMT(POWERPC, "StaticRecomp: {} REL(s) compiled at canonical addresses, {} slots",
+                   desc->num_rel_modules, layout->num_slots);
+  }
 
   if (m_module_source.host_call_range_contains)
   {

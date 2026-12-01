@@ -24,12 +24,59 @@ int module_rel_dispatch(CPUState* ctx, u32 address);
 #define MODULE_STACK_BUDGET (192u * 1024u)
 char* dolrecomp_stack_floor;
 
+#if MODULE_REL_MOVABLE
+// Modules compiled at canonical addresses (rel_link.py): the run-time start of each of their
+// sections, which their code reads (DolRecomp --rel-layout) and the chassis writes.
+u32 dolrecomp_rel_base[MODULE_REL_SLOT_COUNT];
+#define MODULE_REL_CANON_START 0x81800000u
+#define MODULE_REL_CANON_SIZE 0x00800000u
+
+static u32 chunk_index_search(u32 address)
+{
+    u32 lo = 0, hi = MODULE_CHUNK_RANGE_COUNT;
+    while (lo < hi)
+    {
+        const u32 mid = lo + (hi - lo) / 2u;
+        if (s_chunk_ranges[mid].end <= address)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo < MODULE_CHUNK_RANGE_COUNT && s_chunk_ranges[lo].start <= address ? lo : ~0u;
+}
+
+// The canonical address of a run-time address in a linked module's code, or 0.
+static u32 rel_canonical(u32 address)
+{
+    for (u32 slot = 0; slot < MODULE_REL_SLOT_COUNT; ++slot)
+    {
+        const StaticRecompRelSlot* s = &s_rel_slots[slot];
+        if (s->canonical_start - MODULE_REL_CANON_START < MODULE_REL_CANON_SIZE &&
+            dolrecomp_rel_base[slot] != 0 && address - dolrecomp_rel_base[slot] < s->size)
+            return s->canonical_start + (address - dolrecomp_rel_base[slot]);
+    }
+    return 0;
+}
+#endif
+
 static int chassis_dispatch(CPUState* ctx, u32 address)
 {
     dolrecomp_stack_floor = (char*)__builtin_frame_address(0) - MODULE_STACK_BUDGET;
 #if MODULE_HAS_REL
     if (address >= MODULE_REL_CODE_START && address < MODULE_REL_CODE_END)
         return module_rel_dispatch(ctx, address);
+#endif
+#if MODULE_REL_MOVABLE
+    // A module's chunk, named by its canonical address; ctx->pc keeps the run-time one, which the
+    // chunk's entry switch maps back.
+    if (address - MODULE_REL_CANON_START < MODULE_REL_CANON_SIZE)
+    {
+        const u32 i = chunk_index_search(address);
+        if (i == ~0u)
+            return 0;
+        s_chunk_funcs[i](ctx);
+        return 1;
+    }
 #endif
     return dolrecomp_call(ctx, address);
 }
@@ -116,7 +163,17 @@ static u32 chunk_index_at(u32 address)
 // the generated code returns to the chassis, which dispatches it.
 int dolrecomp_call_indirect(CPUState* ctx, u32 target)
 {
-    const u32 i = chunk_index_at(target);
+    u32 i = chunk_index_at(target);
+#if MODULE_REL_MOVABLE
+    // A linked module's function (a callback, a virtual call): its chunk is at the canonical
+    // address; ctx->pc gets the run-time one.
+    if (i >= s_chunk_state_count)
+    {
+        const u32 canonical = rel_canonical(target);
+        if (canonical)
+            i = chunk_index_at(canonical);
+    }
+#endif
     if (i >= s_chunk_state_count || s_chunk_states[i] != STATICRECOMP_CHUNK_VERIFIED ||
         (char*)__builtin_frame_address(0) <= dolrecomp_stack_floor)
         return 0;
@@ -233,3 +290,19 @@ RECOMP_MODULE_EXPORT void staticrecomp_set_chunk_states(const u8* states, u32 co
     s_chunk_state_count = count;
     build_chunk_pages();
 }
+
+#if MODULE_REL_MOVABLE
+static const StaticRecompRelLayout s_rel_layout = {
+    STATICRECOMP_REL_LAYOUT_VERSION,
+    s_rel_slots,
+    MODULE_REL_SLOT_COUNT,
+    dolrecomp_rel_base,
+    s_chunk_mask_first,
+    s_mask_words,
+};
+
+RECOMP_MODULE_EXPORT const StaticRecompRelLayout* staticrecomp_get_rel_layout(void)
+{
+    return &s_rel_layout;
+}
+#endif

@@ -374,8 +374,9 @@ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32
     // With no data cache emulated, the op only invalidates code caches. Most flush data (DMA
     // buffers, display lists), where no chunk can be retired: skip the walk down to
     // OnICacheInvalidate for those. A fallback JIT or a moved REL keeps the full path.
-    if (core->m_fallback_jit || core->m_rel_translation || !core->m_module ||
-        LineInModuleCode(*core->m_module, ea))
+    if (core->m_fallback_jit || (core->m_rel_translation && !core->m_rel_movable) ||
+        !core->m_module || LineInModuleCode(*core->m_module, ea) ||
+        (core->m_rel_movable && core->LineInActiveRelCode(ea)))
     {
       core->m_system.GetJitInterface().InvalidateICacheLine(ea);
     }

@@ -103,6 +103,37 @@ typedef void (*StaticRecompSetChunkStatesFn)(const u8* states, u32 count);
 #define STATICRECOMP_SET_CHUNK_STATES_SYMBOL "staticrecomp_set_chunk_states"
 #define STATICRECOMP_CHUNK_VERIFIED 1u
 
+// DolphinXR, optional export: modules (RELs) compiled at canonical addresses that run wherever the
+// game links them (Tools/StaticRecomp/rel_link.py; F-Zero GX). The descriptor's rel_modules name
+// them, with their code sections at the canonical addresses. Their code computes every address
+// that depends on where the game linked them from `bases`: the run-time start of each module
+// section (slot), which the chassis writes from the module's header once the game has linked it,
+// and 0 while it is not linked. Code addresses in ctx->pc stay run-time ones; dispatch() takes the
+// canonical address of the chunk. A chunk's hash leaves out (as zero) the words OSLink rewrites,
+// listed per chunk: chunk i's are mask_words[chunk_mask_first[i] .. chunk_mask_first[i + 1]),
+// as canonical addresses.
+typedef struct StaticRecompRelSlot
+{
+  u32 module_id;  // 0: no section
+  u32 section_index;
+  u32 canonical_start;
+  u32 size;
+} StaticRecompRelSlot;
+
+typedef struct StaticRecompRelLayout
+{
+  u32 version;  // STATICRECOMP_REL_LAYOUT_VERSION
+  const StaticRecompRelSlot* slots;
+  u32 num_slots;
+  u32* bases;  // num_slots entries, written by the chassis
+  const u32* chunk_mask_first;  // num_chunk_ranges + 1 entries
+  const u32* mask_words;
+} StaticRecompRelLayout;
+
+#define STATICRECOMP_REL_LAYOUT_VERSION 1u
+typedef const StaticRecompRelLayout* (*StaticRecompGetRelLayoutFn)(void);
+#define STATICRECOMP_GET_REL_LAYOUT_SYMBOL "staticrecomp_get_rel_layout"
+
 #endif  // MODERNGEKKO_MODULE_ABI_H
 
 #ifdef __cplusplus

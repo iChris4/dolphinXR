@@ -178,9 +178,12 @@ void StaticRecompCore::Run()
           u32 linked_dispatch_address = runtime_dispatch_address;
           if (m_has_rel_modules && m_rel_translation)
             ResolveNativeAddress(runtime_dispatch_address, &linked_dispatch_address, nullptr);
-          m_guest.pc = linked_dispatch_address;
+          // RELs compiled at canonical addresses keep run-time addresses in ctx->pc; the others
+          // run on linked ones, translated back after.
+          if (!m_rel_movable)
+            m_guest.pc = linked_dispatch_address;
           m_module->dispatch(&m_guest, linked_dispatch_address);
-          if (m_has_rel_modules && m_rel_translation)
+          if (m_has_rel_modules && m_rel_translation && !m_rel_movable)
             m_guest.pc = TranslateRelAddress(m_guest.pc);
           ++m_native_dispatches;
 
@@ -270,6 +273,7 @@ void StaticRecompCore::Run()
         // interrupts are delivered at slice start, as in Interpreter::Run.
         if (m_module_active && IsForcedFallbackAddress(ppc.pc))
         {
+          MaybeDumpRel(ppc.pc);
           ppc.downcount -= interpreter.SingleStepInner();
           ++m_fallback_steps;
         }
@@ -281,6 +285,10 @@ void StaticRecompCore::Run()
         {
           do
           {
+            if (!m_rel_dump_pcs.empty())
+              MaybeDumpRel(ppc.pc);
+            if (m_fallback_stats) [[unlikely]]
+              ++m_interpreted_by_block[ppc.pc & ~0xFFu];
             ppc.downcount -= interpreter.SingleStepInner();
             ++m_fallback_steps;
           } while (!(m_module_active && DispatchableAt(ppc.pc)) &&

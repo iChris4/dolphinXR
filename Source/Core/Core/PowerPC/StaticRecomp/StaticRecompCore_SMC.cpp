@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <string>
+
+#include <fmt/format.h>
 
 namespace
 {
@@ -86,6 +89,7 @@ void StaticRecompCore::RefreshRelSections()
 
   std::vector<ActiveRelSection> discovered;
   std::vector<bool> module_found(m_module->num_rel_modules, false);
+  std::vector<u32> header_offsets(m_module->num_rel_modules, ~0u);
   u32 link = list_head;
   for (u32 listed = 0; link != 0 && listed < MAX_LISTED_MODULES; ++listed)
   {
@@ -98,6 +102,7 @@ void StaticRecompCore::RefreshRelSections()
           MatchRelHeader(m_module->rel_modules[module_index], header_offset, &discovered))
       {
         module_found[module_index] = true;
+        header_offsets[module_index] = header_offset;
       }
     }
     link = ReadGuestBE32(m_guest.ram + header_offset + 4);
@@ -118,7 +123,10 @@ void StaticRecompCore::RefreshRelSections()
            candidate += 4)
       {
         if (MatchRelHeader(module, candidate, &discovered))
+        {
+          header_offsets[module_index] = candidate;
           break;
+        }
       }
     }
   }
@@ -128,6 +136,8 @@ void StaticRecompCore::RefreshRelSections()
     m_rel_list_head = list_head;
     m_rel_list_tail = list_tail;
   }
+  if (m_rel_movable)
+    UpdateRelBases(header_offsets);
 
   const bool changed = discovered.size() != m_active_rel_sections.size() ||
                        !std::equal(discovered.begin(), discovered.end(),
@@ -167,6 +177,115 @@ void StaticRecompCore::RefreshRelSections()
   }
 }
 
+// Each section slot's run-time start, from the headers of the modules found linked (0 for the
+// others): what the code of RELs compiled at canonical addresses reads. A linked header's section
+// table holds absolute addresses (bss included: OSLink writes where it put it); an unlinked one,
+// offsets into the module.
+void StaticRecompCore::UpdateRelBases(const std::vector<u32>& header_offsets)
+{
+  const u8* ram = m_guest.ram;
+  for (u32 slot = 0; slot < m_rel_layout->num_slots; ++slot)
+  {
+    const StaticRecompRelSlot& info = m_rel_layout->slots[slot];
+    u32 base = 0;
+    for (u32 module_index = 0; info.module_id != 0 && module_index < m_module->num_rel_modules;
+         ++module_index)
+    {
+      const StaticRecompRelModule& module = m_module->rel_modules[module_index];
+      if (module.module_id != info.module_id || header_offsets[module_index] == ~0u)
+        continue;
+      const u32 header_offset = header_offsets[module_index];
+      const u64 entry = static_cast<u64>(header_offset) + module.section_info_offset +
+                        static_cast<u64>(info.section_index) * 8u;
+      if (entry + 8u > m_guest.ram_size)
+        break;
+      u32 start = ReadGuestBE32(ram + entry) & ~1u;
+      if (start != 0 && start < module.file_size)
+        start += 0x80000000u + header_offset;
+      else if (start != 0 && start < m_guest.ram_size)
+        start |= 0x80000000u;
+      base = start;
+      break;
+    }
+    if (m_rel_layout->bases[slot] != base)
+    {
+      if (base != 0)
+      {
+        NOTICE_LOG_FMT(POWERPC, "StaticRecomp: REL {} section {} at {:08x}", info.module_id,
+                       info.section_index, base);
+      }
+      m_rel_layout->bases[slot] = base;
+    }
+  }
+}
+
+void StaticRecompCore::MaybeDumpRel(u32 pc)
+{
+  if (m_rel_dump_pcs.empty() ||
+      std::find(m_rel_dump_pcs.begin(), m_rel_dump_pcs.end(), pc) == m_rel_dump_pcs.end())
+    return;
+  auto& memory = m_system.GetMemory();
+  const u8* ram = memory.GetRAM();
+  const u32 ram_size = memory.GetRamSizeReal();
+  const u32 header_address = m_system.GetPPCState().gpr[3];
+  const u32 header = header_address & 0x01FFFFFFu;
+  if ((header_address >> 28) != 0x8 || header + 0x4Cu > ram_size)
+    return;
+  const auto read32 = [&](u32 offset) { return ReadGuestBE32(ram + header + offset); };
+
+  // The module's extent before linking, where every offset is from its header: the section table,
+  // the sections stored in it, the import table and the relocation lists it points at.
+  const u32 id = read32(0x00);
+  const u32 section_count = read32(0x0C);
+  const u32 section_info = read32(0x10);
+  const u32 import_offset = read32(0x28);
+  const u32 import_size = read32(0x2C);
+  if (id == 0 || section_count == 0 || section_count > 64 || section_info >= 0x01000000u ||
+      import_offset >= 0x01000000u || import_size >= 0x00100000u)
+  {
+    WARN_LOG_FMT(POWERPC, "StaticRecomp: no unlinked module at {:08x} (pc {:08x})", header_address,
+                 pc);
+    return;
+  }
+  u64 end = static_cast<u64>(section_info) + section_count * 8u;
+  for (u32 i = 0; i < section_count && header + section_info + i * 8u + 8u <= ram_size; ++i)
+  {
+    const u32 offset = read32(section_info + i * 8u) & ~1u;
+    const u32 size = read32(section_info + i * 8u + 4u);
+    if (offset != 0)
+      end = std::max<u64>(end, static_cast<u64>(offset) + size);
+  }
+  end = std::max<u64>(end, static_cast<u64>(import_offset) + import_size);
+  for (u32 i = 0; i < import_size / 8u && header + import_offset + i * 8u + 8u <= ram_size; ++i)
+  {
+    // Each import's relocations run to an R_DOLPHIN_END entry (type 203).
+    u32 entry = read32(import_offset + i * 8u + 4u);
+    while (header + static_cast<u64>(entry) + 8u <= ram_size && entry < 0x01000000u)
+    {
+      const u8 type = ram[header + entry + 2u];
+      entry += 8u;
+      if (type == 203)
+        break;
+    }
+    end = std::max<u64>(end, entry);
+  }
+  if (header + end > ram_size)
+    return;
+  if (!m_rel_dumped_ids.insert(id).second)
+    return;
+
+  const std::string path = fmt::format("{}/rel_{}.rel", m_rel_dump_dir, id);
+  if (std::FILE* file = std::fopen(path.c_str(), "wb"))
+  {
+    std::fwrite(ram + header, 1, static_cast<size_t>(end), file);
+    std::fclose(file);
+    NOTICE_LOG_FMT(POWERPC, "StaticRecomp: module {} ({:#x} bytes at {:08x}) written to {}", id,
+                   end, header_address, path);
+    std::fprintf(stderr, "[staticrecomp] module %u (%llu bytes) written to %s\n", id,
+                 static_cast<unsigned long long>(end), path.c_str());
+  }
+}
+
 bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_address,
                                             u32* rel_section_index)
 {
@@ -185,8 +304,8 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
     }
     return false;
   };
-  if (resolve_active())
-    return true;
+  // DolphinXR: main.dol's chunks first (one table read: most dispatches are there), then the
+  // RELs'. A REL's run-time code is in the arena, never inside main.dol's text.
   const int direct_index = GetAddressLookupIndex(runtime_address);
   if (direct_index >= 0 && direct_index < static_cast<int>(m_chunk_lookup_table.size()))
   {
@@ -199,6 +318,8 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
       return true;
     }
   }
+  if (resolve_active())
+    return true;
   RefreshRelSections();
   return resolve_active();
 }
@@ -220,7 +341,8 @@ bool StaticRecompCore::ResolveRuntimeAddress(u32 linked_address, u32* runtime_ad
 
 u32 StaticRecompCore::TranslateRelAddress(u32 linked_address)
 {
-  if (!m_rel_translation)
+  // RELs compiled at canonical addresses hand out run-time addresses only.
+  if (!m_rel_translation || m_rel_movable)
     return linked_address;
   u32 runtime_address = linked_address;
   ResolveRuntimeAddress(linked_address, &runtime_address);
@@ -233,6 +355,11 @@ int StaticRecompCore::GetAddressLookupIndex(u32 address) const
     return static_cast<int>((address - 0x80000000u) >> 2);
   if (address >= 0x90000000u && address < 0x90000000u + m_lookup_exram_size)
     return static_cast<int>((m_lookup_ram_size >> 2) + ((address - 0x90000000u) >> 2));
+  if (address - 0x81800000u < m_lookup_canon_size && 0x80000000u + m_lookup_ram_size <= 0x81800000u)
+  {
+    return static_cast<int>((m_lookup_ram_size >> 2) + (m_lookup_exram_size >> 2) +
+                            ((address - 0x81800000u) >> 2));
+  }
   return -1;
 }
 
@@ -250,7 +377,7 @@ void StaticRecompCore::InitLookupTable(u32 ram_size, u32 exram_size)
     return;
   }
 
-  u32 total_instructions = (ram_size + exram_size) >> 2;
+  u32 total_instructions = (ram_size + exram_size + m_lookup_canon_size) >> 2;
   m_chunk_lookup_table.assign(total_instructions, -1);
 
   for (u32 i = 0; i < m_module->num_chunk_ranges; ++i)
@@ -372,12 +499,29 @@ void StaticRecompCore::VerifyChunk(u32 index)
     return;
   }
 
-  // FNV-1a 64, matching gen_module_tables.py.
+  // FNV-1a 64, matching gen_module_tables.py. A canonical-address REL's chunk leaves out (as
+  // zero) the words OSLink rewrote for where it linked the module.
   const u8* bytes = memory.GetRAM() + offset;
   u64 hash = 0xCBF29CE484222325ull;
+  const u32* mask = nullptr;
+  const u32* mask_end = nullptr;
+  if (m_rel_layout)
+  {
+    mask = m_rel_layout->mask_words + m_rel_layout->chunk_mask_first[index];
+    mask_end = m_rel_layout->mask_words + m_rel_layout->chunk_mask_first[index + 1];
+  }
   for (u32 i = 0; i < length; ++i)
   {
-    hash ^= bytes[i];
+    u8 byte = bytes[i];
+    if (mask != mask_end)
+    {
+      const u32 word = chunk.start + (i & ~3u);
+      while (mask != mask_end && *mask < word)
+        ++mask;
+      if (mask != mask_end && *mask == word)
+        byte = 0;
+    }
+    hash ^= byte;
     hash *= 0x100000001B3ull;
   }
 
@@ -412,14 +556,38 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
 
   if (!m_module_active || length == 0)
     return;
+  const u32 last = address + (length - 1u);
+  if (m_rel_movable)
+  {
+    // OSLink rewrites a module's code, then invalidates it: see that module first. Every REL
+    // section the range touches resets its chunks, at their canonical addresses; main.dol's
+    // chunks are where they run.
+    RefreshRelSections();
+    for (const ActiveRelSection& section : m_active_rel_sections)
+    {
+      const u32 section_last = section.runtime_start + (section.size - 1u);
+      if (last < section.runtime_start || address > section_last)
+        continue;
+      const u32 first = std::max(address, section.runtime_start);
+      const u32 end = std::min(last, section_last);
+      ResetChunks(section.linked_start + (first - section.runtime_start),
+                  section.linked_start + (end - section.runtime_start));
+    }
+    ResetChunks(address, last);
+    return;
+  }
   if (m_rel_translation)
   {
     u32 linked_address = address;
     ResolveNativeAddress(address, &linked_address, nullptr);
-    address = linked_address;
+    ResetChunks(linked_address, linked_address + (length - 1u));
+    return;
   }
-  const u32 last = address + (length - 1u);
+  ResetChunks(address, last);
+}
 
+void StaticRecompCore::ResetChunks(u32 address, u32 last)
+{
   // Binary search to find the first chunk index that could possibly overlap (chunk.end > address)
   u32 lo = 0;
   u32 hi = m_module->num_chunk_ranges;

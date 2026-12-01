@@ -6,6 +6,7 @@
 # Usage: Tools/StaticRecomp/build-module.sh --dol main.dol --game-id GMSE01 \
 #            --platform macos|xros|xrsimulator --out DIR [--dolrecomp PATH] [--jobs N]
 #            [--cpu gekko|broadway] [--rel StaticR.rel --rel-base ADDR [--rel-bss ADDR]]
+#            [--movable-rel FILE.rel ... [--rel-symbols DIR]]
 #
 #   --dol        the game's main.dol; extract it from your own disc image with
 #                dolphin-tool extract -i <image> -o <dir>   (it is <dir>/sys/main.dol)
@@ -23,13 +24,21 @@
 #                its BSS, when the game allocates it apart. Dolphin's Agent Server list_modules
 #                tool shows both for a running game. The recompiled REL runs natively only where
 #                the game loads it there; elsewhere it falls back to the interpreter.
+#   --movable-rel  a REL the game links wherever its allocator says (repeat for each; F-Zero GX's
+#                fze.*.rel, and fze.main.rel, which the game assembles in memory: dump it with
+#                STATICRECOMP_REL_DUMP_DIR/STATICRECOMP_REL_DUMP_PCS). rel_link.py links them all at
+#                canonical addresses after main.dol, DolRecomp compiles them there, and their code
+#                runs wherever the game links them. Not with --rel.
+#   --rel-symbols  per-module function symbols (dtk's <module>.txt and <module>.splits.txt), so
+#                that functions only called through pointers get chunks of their own
 #
 # The module contains recompiled game code: build it from your own disc, do not redistribute it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 dol="" game_id="" platform="" out="" dolrecomp="dolrecomp" jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
-cpu=gekko rel="" rel_base="" rel_bss=""
+cpu=gekko rel="" rel_base="" rel_bss="" rel_symbols=""
+movable_rels=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dol) dol="${2:?}"; shift ;;
@@ -42,13 +51,19 @@ while [ "$#" -gt 0 ]; do
     --rel) rel="${2:?}"; shift ;;
     --rel-base) rel_base="${2:?}"; shift ;;
     --rel-bss) rel_bss="${2:?}"; shift ;;
-    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    --movable-rel) movable_rels+=("${2:?}"); shift ;;
+    --rel-symbols) rel_symbols="${2:?}"; shift ;;
+    -h | --help) sed -n '2,41p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 if [ -z "$dol" ] || [ -z "$game_id" ] || [ -z "$platform" ] || [ -z "$out" ]; then
-  sed -n '2,32p' "$0" >&2
+  sed -n '2,41p' "$0" >&2
+  exit 2
+fi
+if [ -n "$rel" ] && [ ${#movable_rels[@]} -gt 0 ]; then
+  echo "--rel and --movable-rel do not mix" >&2
   exit 2
 fi
 if [ -n "$rel" ] && [ -z "$rel_base" ]; then
@@ -68,17 +83,37 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 generated="$out/dolrecomp/generated"
 
+image="$dol"
+layout_args=()
+if [ ${#movable_rels[@]} -gt 0 ]; then
+  linked="$out/link/main_rels.dol"
+  if [ ! -f "$linked.rels" ]; then
+    echo "== rel_link.py: ${#movable_rels[@]} modules at canonical addresses"
+    mkdir -p "$out/link"
+    symbol_args=()
+    if [ -n "$rel_symbols" ]; then symbol_args=(--symbols "$rel_symbols"); fi
+    python3 "$here/rel_link.py" "$dol" "$linked" ${symbol_args[@]+"${symbol_args[@]}"} "${movable_rels[@]}"
+  fi
+  image="$linked"
+  layout_args=(--rel-layout "$linked.rels" --rel-relocs "$linked.relocs" --function-starts "$linked.funcs")
+fi
+
 if [ ! -f "$generated/generated.h" ]; then
-  echo "== DolRecomp: $dol"
+  echo "== DolRecomp: $image"
   rm -rf "$out/dolrecomp"
   mkdir -p "$out/dolrecomp"
   # --gamecube only skips DolRecomp's title database; --cpu picks GameCube or Wii code.
   # --direct-calls: calls between chunks run directly while the core has verified the target
   # chunk (patches/dolrecomp-wii-rel.patch), instead of a round trip through the core each time.
-  "$dolrecomp" --gamecube --cpu "$cpu" "-j$jobs" --direct-calls --inline-cache-ops --function-chunks "$dol" "$out/dolrecomp"
+  "$dolrecomp" --gamecube --cpu "$cpu" "-j$jobs" --direct-calls --inline-cache-ops --function-chunks \
+    ${layout_args[@]+"${layout_args[@]}"} "$image" "$out/dolrecomp"
 fi
 # module-template hashes the original text sections to verify each chunk at runtime.
-cp "$dol" "$generated/main.dol"
+cp "$image" "$generated/main.dol"
+if [ ${#movable_rels[@]} -gt 0 ]; then
+  cp "$linked.rels" "$generated/rel_canon.rels"
+  cp "$linked.masks" "$generated/rel_canon.masks"
+fi
 
 rel_args=()
 if [ -n "$rel" ]; then
