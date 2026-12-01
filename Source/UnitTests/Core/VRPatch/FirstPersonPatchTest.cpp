@@ -2747,3 +2747,310 @@ TEST(SkiesOfArcadiaWideCullingPatch, RefusesOtherCode)
   EXPECT_EQ(cull.U32(SK_HOOK), SK_HOOK_WORD);
   EXPECT_TRUE(cull.Warned("not installed"));
 }
+
+// ---- SpongeBob's Boating Bash: wide culling (Data/Sys/VRPatches/SBV/wide-culling.lua) ----
+
+namespace
+{
+// Where the allocator puts a 0x200-byte block (below 0x80002FF0).
+constexpr u32 SB_SCRATCH = 0x80002DF0;
+constexpr u32 SB_SCRATCH_SIZE = 0x200;
+constexpr u32 SB_MODE = SB_SCRATCH;
+constexpr u32 SB_PLANES = SB_SCRATCH + 0x10;
+// The box and sphere tests and the game's words there.
+constexpr u32 SB_BOX = 0x801F4EE0, SB_BOX_WORD = 0x38000003;
+constexpr u32 SB_SPHERE = 0x801F4CA0, SB_SPHERE_WORD = 0xC0640000;
+// The camera's planes (reached through [80563804] + 0x8E0) and their copy ([80563768]).
+constexpr u32 SB_CAMERA = 0x80D00000, SB_COPY = 0x80D10000;
+// The camera: where it is, its far distance, its half angles.
+constexpr std::array<float, 3> SB_EYE = {1000.0f, 50.0f, -200.0f};
+constexpr float SB_FAR = 60000.0f, SB_HALF_X = 25.0f, SB_HALF_Y = 21.0f;
+
+// SpongeBob's Boating Bash's code around its frustum tests, its camera (world-aligned: right +X,
+// up +Y, looking down -Z) and the PSVR2's eyes.
+struct SpongeBobCulling
+{
+  SpongeBobCulling()
+  {
+    constexpr std::array<std::array<u32, 2>, 8> code = {{{0x801F4EE4, 0x38C00001},
+                                                         {0x801F4EF4, 0xC0830000},
+                                                         {0x801F4F54, 0xFC040040},
+                                                         {0x801F5008, 0x4200FEEC},
+                                                         {0x801F4CA4, 0x38000002},
+                                                         {0x801F4CC4, 0x7C641B78},
+                                                         {0x801BA7C0, 0x4803A721},
+                                                         {0x80234AA4, 0x4BFC043D}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    memory.Write32(SB_BOX, SB_BOX_WORD);
+    memory.Write32(SB_SPHERE, SB_SPHERE_WORD);
+    memory.Write32(0x80563804, SB_CAMERA - 0x8E0);
+    memory.Write32(0x80563768, SB_COPY);
+    WriteCamera(SB_CAMERA);
+    WriteCamera(SB_COPY);
+    input.eyes[0] = {true, {-61.5f * DEG, 43.4f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.eyes[1] = {true, {-43.4f * DEG, 61.5f * DEG, 53.0f * DEG, -53.0f * DEG}, {0, 0, 0, 1}};
+    input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    input.view_units_per_meter = 10.0f;
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "SBVE78";
+    env.field = 1;
+    env.units_per_meter = 10;
+    env.scratch_base = SB_SCRATCH;
+    env.scratch_size = SB_SCRATCH_SIZE;
+  }
+
+  // The game's planes for the camera at `eye`: near (through the eye), far, right, left, top,
+  // bottom (outside when n . c - w > extent), then the eye.
+  void WriteCamera(u32 address, std::array<float, 3> eye = SB_EYE)
+  {
+    const float cx = std::cos(SB_HALF_X * DEG), sx = std::sin(SB_HALF_X * DEG);
+    const float cy = std::cos(SB_HALF_Y * DEG), sy = std::sin(SB_HALF_Y * DEG);
+    const std::array<std::array<float, 3>, 6> normals = {
+        {{0, 0, 1}, {0, 0, -1}, {cx, 0, sx}, {-cx, 0, sx}, {0, cy, sy}, {0, -cy, sy}}};
+    for (u32 k = 0; k < 6; ++k)
+    {
+      const auto& n = normals[k];
+      float w = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2];
+      if (k == 1)
+        w += SB_FAR;
+      WriteF32s(address + k * 16, {n[0], n[1], n[2], w});
+    }
+    WriteF32s(address + 0x60, {eye[0], eye[1], eye[2]});
+  }
+
+  void WriteF32s(u32 address, std::initializer_list<float> values)
+  {
+    for (const float value : values)
+    {
+      memory.Write32(address, std::bit_cast<u32>(value));
+      address += 4;
+    }
+  }
+
+  float F32(u32 address) const { return std::bit_cast<float>(memory.Read32(address).value_or(0)); }
+  u32 U32(u32 address) const { return memory.Read32(address).value_or(0xDEADBEEF); }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/SBV/wide-culling.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  void Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+  }
+
+  void SetSetting(const std::string& name, double value)
+  {
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting(name), value));
+  }
+
+  u32 Mode() const { return U32(SB_MODE); }
+
+  // The planes the box test reads when given these (the caves' choice).
+  u32 PlanesFor(u32 planes) const
+  {
+    const bool swapped =
+        Mode() != 0 && (planes == U32(SB_SCRATCH + 4) || planes == U32(SB_SCRATCH + 8));
+    return swapped ? SB_PLANES : planes;
+  }
+
+  // Whether the game's box test culls a cube of half size r at p (in the game camera's view space,
+  // which is the world's axes from the eye: the camera is world-aligned), given these planes.
+  bool Culls(const std::array<float, 3>& p, float r, u32 planes = SB_CAMERA) const
+  {
+    const u32 used = PlanesFor(planes);
+    const float c[3] = {SB_EYE[0] + p[0], SB_EYE[1] + p[1], SB_EYE[2] + p[2]};
+    for (u32 k = 0; k < 6; ++k)
+    {
+      const u32 a = used + k * 16;
+      const float n[3] = {F32(a), F32(a + 4), F32(a + 8)};
+      const float d = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - F32(a + 12);
+      if (d > (std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2])) * r)
+        return true;
+    }
+    return false;
+  }
+
+  bool Warned(const std::string& text)
+  {
+    bool warned = false;
+    for (const LogLine& line : script.TakeLog())
+      warned |= line.level == 1 && line.text.find(text) != std::string::npos;
+    return warned;
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"wide-culling"};
+};
+
+// A cave writes only r12 (lis, ori), r11 (lwz) and r3 (addi: the swap) before the replaced
+// instruction; then it branches back after the hook.
+void ExpectCave(const SpongeBobCulling& cull, u32 hook, u32 replaced)
+{
+  const u32 word = cull.U32(hook);
+  ASSERT_EQ(word & 0xFC000003, 0x48000000u);
+  const u32 cave = BranchTarget(hook, word);
+  EXPECT_GE(cave, SB_SCRATCH);
+  u32 at = cave;
+  while (cull.U32(at) != replaced && at < SB_SCRATCH + SB_SCRATCH_SIZE)
+  {
+    const u32 w = cull.U32(at);
+    const u32 opcode = w >> 26, d = (w >> 21) & 31, a = (w >> 16) & 31;
+    if (opcode == 15)
+      EXPECT_EQ(d, 12u) << std::hex << at;
+    else if (opcode == 24)
+      EXPECT_EQ(a, 12u) << std::hex << at;
+    else if (opcode == 32)
+      EXPECT_EQ(d, 11u) << std::hex << at;
+    else if (opcode == 14)
+      EXPECT_EQ(d, 3u) << std::hex << at;
+    else
+      EXPECT_TRUE(opcode == 11 || opcode == 31 || opcode == 16) << std::hex << at << " " << w;
+    at += 4;
+  }
+  ASSERT_LT(at + 4, SB_SCRATCH + SB_SCRATCH_SIZE);
+  EXPECT_EQ(BranchTarget(at + 4, cull.U32(at + 4)), hook + 4);
+}
+}  // namespace
+
+// Both tests branch to caves in the scratch block that keep their registers; stopping restores
+// the game's code.
+TEST(SpongeBobWideCullingPatch, HooksTheTestsAndRestores)
+{
+  SpongeBobCulling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"SBVE78"}));
+  ExpectCave(cull, SB_BOX, SB_BOX_WORD);
+  ExpectCave(cull, SB_SPHERE, SB_SPHERE_WORD);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_EQ(cull.U32(SB_SCRATCH + 4), SB_CAMERA);
+  EXPECT_EQ(cull.U32(SB_SCRATCH + 8), SB_COPY);
+  ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
+  EXPECT_EQ(cull.U32(SB_BOX), SB_BOX_WORD);
+  EXPECT_EQ(cull.U32(SB_SPHERE), SB_SPHERE_WORD);
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+// The tests cull for the head: looking ahead, what both eyes show plus the extra angle (the game
+// camera shows 25 degrees on each side); turned right, an object on the camera's right is kept
+// and one straight ahead of the camera is not. Other planes than the camera's stay the game's.
+TEST(SpongeBobWideCullingPatch, CullsForTheHead)
+{
+  SpongeBobCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // The game's own culling (before the first field).
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, -50}, 1));
+
+  // Looking ahead: the eyes' 61.5 degrees out plus 10, 53 up and down plus 10, from the apex
+  // half a meter (5 units) behind the eyes.
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_FALSE(cull.Culls({TanDeg(70) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(73) * 100, 0, -95}, 0));
+  EXPECT_FALSE(cull.Culls({-TanDeg(70) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({-TanDeg(73) * 100, 0, -95}, 0));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(62) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, TanDeg(64) * 100, -95}, 0));
+  EXPECT_FALSE(cull.Culls({0, -TanDeg(62) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, -TanDeg(64) * 100, -95}, 0));
+  EXPECT_TRUE(cull.Culls({0, 0, 100}, 1));
+  // The game's far distance, from the eye.
+  EXPECT_FALSE(cull.Culls({0, 0, -SB_FAR + 100}, 1));
+  EXPECT_TRUE(cull.Culls({0, 0, -SB_FAR - 100}, 1));
+  // The copy is swapped too; other planes are not.
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1, SB_COPY));
+  cull.WriteCamera(0x80D20000);
+  EXPECT_TRUE(cull.Culls({100, 0, -50}, 1, 0x80D20000));
+
+  // The head turned 90 degrees to the right.
+  const float s = std::sqrt(0.5f);
+  cull.input.head_view = {true, {0.0f, 0.0f, 0.0f}, {0.0f, -s, 0.0f, s}};
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1));
+  EXPECT_TRUE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({-100, 0, 0}, 1));
+
+  // Not following the head: around the game camera, the widest side on every side.
+  cull.SetSetting("follow_head", 0);
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
+  EXPECT_TRUE(cull.Culls({100, 0, 0}, 1));
+  EXPECT_FALSE(cull.Culls({0, TanDeg(70) * 100, -95}, 0));
+}
+
+// The planes are a game frame old when the game culls: the apex moves back by the camera's last
+// step, so what the camera sees from where it moved to stays inside.
+TEST(SpongeBobWideCullingPatch, ApexBehindTheCamerasStep)
+{
+  SpongeBobCulling cull;
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  // 73 degrees out from 5 units behind the eye: culled.
+  EXPECT_TRUE(cull.Culls({TanDeg(73) * 100, 0, -95}, 0));
+  // The camera moved 200 units forward: the apex is 205 units behind it, so 73 degrees out at 95
+  // units ahead of the moved eye is kept, and what is level with the apex is not.
+  cull.WriteCamera(SB_CAMERA, {SB_EYE[0], SB_EYE[1], SB_EYE[2] - 200.0f});
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({TanDeg(73) * 100, 0, -295}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(73) * 300, 0, 0}, 0));
+}
+
+TEST(SpongeBobWideCullingPatch, Fallbacks)
+{
+  SpongeBobCulling cull;
+  ASSERT_TRUE(cull.Load());
+  // No culling: every test keeps its object.
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({0, 0, 100}, 1));
+  EXPECT_FALSE(cull.Culls({0, 0, -SB_FAR * 2}, 1));
+  cull.SetSetting("mode", 0);
+
+  // Before the headset reports its views: 65 degrees on each side.
+  cull.input.eyes = {};
+  cull.Frame();
+  EXPECT_FALSE(cull.Culls({TanDeg(64) * 100, 0, -95}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(66) * 100, 0, -95}, 0));
+
+  // No head pose: the game's own culling; on a monitor with frame interpolation, the game
+  // camera's view plus the extra angle.
+  cull.input.head_view.valid = false;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+  EXPECT_TRUE(cull.Culls({TanDeg(30) * 100, 0, -100}, 0));
+  cull.env.frame_interpolation = true;
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 1u);
+  EXPECT_FALSE(cull.Culls({TanDeg(30) * 100, 0, -100}, 0));
+  EXPECT_TRUE(cull.Culls({TanDeg(40) * 100, 0, -100}, 0));
+
+  // Not a camera's planes: the game's own culling.
+  cull.memory.Write32(SB_CAMERA, std::bit_cast<u32>(0.5f));
+  cull.Frame();
+  EXPECT_EQ(cull.Mode(), 0u);
+}
+
+TEST(SpongeBobWideCullingPatch, RefusesOtherCode)
+{
+  SpongeBobCulling cull;
+  cull.memory.Write32(0x801F4EF4, 0x60000000);
+  ASSERT_TRUE(cull.Load());
+  cull.Frame();
+  EXPECT_EQ(cull.U32(SB_BOX), SB_BOX_WORD);
+  EXPECT_TRUE(cull.Warned("not installed"));
+}
