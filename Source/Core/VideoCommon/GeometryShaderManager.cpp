@@ -482,6 +482,15 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               VR::CalculateVRPaneRect(xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y,
                                       bpmem.scissorBR.x, bpmem.scissorBR.y, x_off, y_off, frame);
         }
+        // Any other orthographic draw on the virtual screen: what the console shows of it, its
+        // viewport cut by its scissor. The multiview VS clips to it exactly; the GS drops the
+        // triangles wholly beyond one of its edges (parts of a menu waiting beside the screen).
+        else if (!perspective && constants.stereoparams[3] == -1.0f)
+        {
+          constants.vr_pane_clip = VR::CalculateVRViewportClip(
+              xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+              bpmem.scissorBR.y, bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
+        }
 
         if (vr_rows)
         {

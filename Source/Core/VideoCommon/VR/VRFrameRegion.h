@@ -121,6 +121,14 @@ std::array<float, 4> CalculateVRPaneRect(const Viewport& viewport, int scissor_l
                                          int scissor_top, int scissor_right, int scissor_bottom,
                                          int x_off, int y_off, const VRFrameRegion& frame);
 
+// What the console shows of an orthographic draw that the virtual screen places by its own NDC
+// (the identity pane remap): its viewport's NDC square cut by the game's scissor, as {left,
+// right, bottom, top} in that NDC (Y up). The virtual screen does not clip by itself: a menu's
+// parts that wait beside the game's screen (Skies of Arcadia's battle results) showed beside it.
+std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int scissor_left,
+                                             int scissor_top, int scissor_right, int scissor_bottom,
+                                             int x_off, int y_off);
+
 // Reference clip W for the perspective Screen Pane 3D transform. Most draws expose their model
 // origin through the current position matrix. Skinned/per-vertex-matrix draws do not, so use the
 // geometric centre of the projection's near/far range as a stable positive fallback.

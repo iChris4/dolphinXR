@@ -283,6 +283,49 @@ TEST(VRFrameRegion, OrthographicPaneRectIsItsViewportCutByTheScissor)
   EXPECT_NEAR(cut[3], -(200.0f - 228.0f) / 228.0f, 1e-5f);
 }
 
+// An orthographic draw over the whole 640x480 screen: the console shows its viewport's NDC
+// square, cut by its scissor (Skies of Arcadia's battle results keep parts of the menu beside the
+// screen). A viewport larger than the screen clips at its own edges in its NDC, the scissor at the
+// screen's.
+TEST(VRFrameRegion, ViewportClipIsTheViewportCutByTheScissor)
+{
+  const Viewport screen = MakeViewport(342, 342, 640, 480);
+  const auto full = VR::CalculateVRViewportClip(screen, 342, 342, 342 + 639, 342 + 479, 342, 342);
+  EXPECT_NEAR(full[0], -1.0f, 1e-6f);
+  EXPECT_NEAR(full[1], 1.0f, 1e-6f);
+  EXPECT_NEAR(full[2], -1.0f, 1e-6f);
+  EXPECT_NEAR(full[3], 1.0f, 1e-6f);
+
+  // A scissor wider than the screen: the viewport's own edges.
+  const auto wide = VR::CalculateVRViewportClip(screen, 0, 0, 1023, 1023, 342, 342);
+  EXPECT_NEAR(wide[0], -1.0f, 1e-6f);
+  EXPECT_NEAR(wide[1], 1.0f, 1e-6f);
+  EXPECT_NEAR(wide[2], -1.0f, 1e-6f);
+  EXPECT_NEAR(wide[3], 1.0f, 1e-6f);
+
+  // A window of the screen (Mario Kart: Double Dash!!'s item roulette): x 400..527, y 40..103.
+  const auto window =
+      VR::CalculateVRViewportClip(screen, 342 + 400, 342 + 40, 342 + 527, 342 + 103, 342, 342);
+  EXPECT_NEAR(window[0], (400.0f - 320.0f) / 320.0f, 1e-6f);
+  EXPECT_NEAR(window[1], (528.0f - 320.0f) / 320.0f, 1e-6f);
+  EXPECT_NEAR(window[2], -(104.0f - 240.0f) / 240.0f, 1e-6f);
+  EXPECT_NEAR(window[3], -(40.0f - 240.0f) / 240.0f, 1e-6f);
+
+  // A viewport twice the screen's size around its centre: the scissor (the screen) is half of its
+  // NDC.
+  const Viewport big = MakeViewport(342 - 320, 342 - 240, 1280, 960);
+  const auto half = VR::CalculateVRViewportClip(big, 342, 342, 342 + 639, 342 + 479, 342, 342);
+  EXPECT_NEAR(half[0], -0.5f, 1e-6f);
+  EXPECT_NEAR(half[1], 0.5f, 1e-6f);
+  EXPECT_NEAR(half[2], -0.5f, 1e-6f);
+  EXPECT_NEAR(half[3], 0.5f, 1e-6f);
+
+  // No viewport: open.
+  const auto none = VR::CalculateVRViewportClip(Viewport{}, 342, 342, 981, 821, 342, 342);
+  EXPECT_FLOAT_EQ(none[0], -VR::VR_PANE_CLIP_OPEN);
+  EXPECT_FLOAT_EQ(none[3], VR::VR_PANE_CLIP_OPEN);
+}
+
 TEST(VRFrameRegion, ScreenPaneReferenceUsesProjectionForPerVertexMatrixDraws)
 {
   EXPECT_FLOAT_EQ(VR::CalculateVRPaneReferenceW(-25.0f, 0.5f, 10.0f), 25.0f);

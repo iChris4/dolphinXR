@@ -3,6 +3,10 @@
 
 #include "VideoCommon/GeometryShaderGen.h"
 
+#include <string>
+
+#include <fmt/format.h>
+
 #include "Common/CommonTypes.h"
 #include "Common/EnumMap.h"
 #include "VideoCommon/DriverDetails.h"
@@ -48,7 +52,7 @@ GeometryShaderUid GetGeometryShaderUid(PrimitiveType primitive_type)
   GeometryShaderUid out;
 
   geometry_shader_uid_data* const uid_data = out.GetUidData();
-  uid_data->code_version = 41;
+  uid_data->code_version = 42;
   uid_data->primitive_type = static_cast<u32>(primitive_type);
   uid_data->numTexGens = xfmem.numTexGen.numTexGens;
 
@@ -201,6 +205,37 @@ ShaderCode GenerateGeometryShaderCode(APIType api_type, const ShaderHostConfig& 
     // Lerp PointSize/2 from [0,0..VpWidth,VpHeight] to [-1,1..1,-1]
     out.Write("\tfloat2 offset = float2(" I_LINEPTPARAMS ".w / " I_LINEPTPARAMS
               ".x, -" I_LINEPTPARAMS ".w / " I_LINEPTPARAMS ".y) * center.pos.w;\n");
+  }
+
+  // An orthographic triangle on the virtual screen wholly beyond one edge of what the console
+  // shows of its draw (cvr_pane_clip: its viewport cut by its scissor, in the screen's NDC) is not
+  // drawn. The screen does not clip by itself: the parts of a menu that wait beside the game's
+  // screen (Skies of Arcadia's battle results) showed beside it. The multiview VS clips to the
+  // same rectangle exactly; here a triangle across an edge stays whole.
+  if (stereo && host_config.vr_stereo && primitive_type == PrimitiveType::Triangles)
+  {
+    out.Write("\tif (" I_STEREOPARAMS ".w < -0.5f && " I_STEREOPARAMS ".w > -1.5f)\n\t{{\n");
+    out.Write("\t\tfloat4 vr_beyond = float4(0.0, 0.0, 0.0, 0.0);\n");
+    for (u32 i = 0; i < vertex_in; ++i)
+    {
+      const std::string pos = (api_type == APIType::OpenGL || api_type == APIType::Vulkan) ?
+                                  fmt::format("vs[{}].pos", i) :
+                                  fmt::format("o[{}].pos", i);
+      out.Write("\t\t{{\n");
+      out.Write("\t\t\tfloat vr_w = (abs({0}.w) > 1.0e-5) ? {0}.w : "
+                "(({0}.w < 0.0) ? -1.0e-5 : 1.0e-5);\n",
+                pos);
+      out.Write("\t\t\tfloat2 vr_ndc = {}.xy / vr_w;\n", pos);
+      out.Write("\t\t\tvr_ndc = vr_ndc * " I_VR_PANE_REMAP ".xy + " I_VR_PANE_REMAP ".zw;\n");
+      out.Write("\t\t\tvr_beyond += float4(vr_ndc.x < " I_VR_PANE_CLIP ".x ? 1.0 : 0.0, "
+                "vr_ndc.x > " I_VR_PANE_CLIP ".y ? 1.0 : 0.0, vr_ndc.y < " I_VR_PANE_CLIP
+                ".z ? 1.0 : 0.0, vr_ndc.y > " I_VR_PANE_CLIP ".w ? 1.0 : 0.0);\n");
+      out.Write("\t\t}}\n");
+    }
+    out.Write("\t\tif (vr_beyond.x > {0}.5 || vr_beyond.y > {0}.5 || vr_beyond.z > {0}.5 || "
+              "vr_beyond.w > {0}.5)\n\t\t\treturn;\n",
+              vertex_in - 1);
+    out.Write("\t}}\n");
   }
 
   if (stereo)

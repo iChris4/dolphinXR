@@ -493,6 +493,31 @@ std::array<float, 4> CalculateVRPaneRect(const Viewport& viewport, int scissor_l
   return rect;
 }
 
+std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int scissor_left,
+                                             int scissor_top, int scissor_right, int scissor_bottom,
+                                             int x_off, int y_off)
+{
+  std::array<float, 4> clip{-VR_PANE_CLIP_OPEN, VR_PANE_CLIP_OPEN, -VR_PANE_CLIP_OPEN,
+                            VR_PANE_CLIP_OPEN};
+  if (!(std::fabs(viewport.wd) > 0.0f) || !(std::fabs(viewport.ht) > 0.0f))
+    return clip;
+
+  // The viewport puts NDC x at its centre plus x times wd, and y at its centre plus y times ht
+  // (ht is negative: Y up in NDC, down on the screen).
+  const float center_x = viewport.xOrig - static_cast<float>(x_off);
+  const float center_y = viewport.yOrig - static_cast<float>(y_off);
+  // Pixel edges in EFB coordinates (the scissor's bottom-right is inclusive).
+  const float left = (static_cast<float>(scissor_left - x_off) - center_x) / viewport.wd;
+  const float right = (static_cast<float>(scissor_right - x_off + 1) - center_x) / viewport.wd;
+  const float top = (static_cast<float>(scissor_top - y_off) - center_y) / viewport.ht;
+  const float bottom = (static_cast<float>(scissor_bottom - y_off + 1) - center_y) / viewport.ht;
+  clip[0] = std::max(std::min(left, right), -1.0f);
+  clip[1] = std::min(std::max(left, right), 1.0f);
+  clip[2] = std::max(std::min(top, bottom), -1.0f);
+  clip[3] = std::min(std::max(top, bottom), 1.0f);
+  return clip;
+}
+
 float CalculateVRPaneReferenceW(float model_origin_view_z, float projection_z, float projection_w)
 {
   if (std::isfinite(model_origin_view_z) && model_origin_view_z < -1.0e-4f)
