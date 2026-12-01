@@ -44,18 +44,36 @@ struct AffinePair
   bool left = false;
   std::array<float, 4> q0{}, q1{};  // quaternions (x, y, z, w), q1 on q0's side
   std::array<float, 6> u0{}, u1{};  // u00 u01 u02 u11 u12 u22
+  // Where the transforms put the pivot (the translations when it is the origin).
   std::array<float, 3> t0{}, t1{};
   bool slerp = false;
   float angle = 0.0f;
   float inv_sin = 0.0f;
+  // The point of the draw's model space that moves in a straight line, the rest turning about it:
+  // the matrix's origin, or the mesh's centre when the origin lies outside the mesh (MeshPivot).
+  std::array<float, 3> pivot{};
 };
 
 // False for a pair that must not be blended: non-finite or singular matrices, a mirror flip, or a
-// translation past the gate. with_translation false: 3x3 matrices (normal matrices), the
-// translation column is ignored.
+// translation past the gate (the pivot's). with_translation false: 3x3 matrices (normal matrices),
+// the translation column and the pivot are ignored.
 bool PrepareAffinePair(const Affine& previous, const Affine& current, const TranslationGate& gate,
-                       bool with_translation, AffinePair* out);
+                       bool with_translation, AffinePair* out,
+                       const std::array<float, 3>& pivot = {});
 Affine EvaluateAffinePair(const AffinePair& pair, const Affine& current, float weight);
+
+// Where a one-matrix draw is, in its model space, from the box of its vertices: the box's centre
+// when the matrix's origin lies outside the mesh (further from the centre than 1.5 times the box's
+// half diagonal), else the origin, which changes nothing. A blend may turn the draw about it
+// instead of the origin (the matcher keeps the one that moved less: a hand turning about the
+// elbow keeps its origin). SpongeBob's Boating Bash draws each wheel 52 units from its matrix's
+// origin: as the wheel spun 140 degrees a frame the origin swung 100 units, and the blend, turning
+// about it, threw the wheel off its axle.
+std::array<float, 3> MeshPivot(const std::array<float, 3>& low, const std::array<float, 3>& high);
+
+// m with its translation moved to where it puts a point of its model space (m * translate(point)):
+// for the rules that follow a draw's position, the pivot's instead of the origin's.
+Affine AtPivot(const Affine& m, const std::array<float, 3>& pivot);
 
 // Matrix palettes (skinning): rows are blended coefficient by coefficient, which keeps the
 // vertices two matrices share together. False when a row is not finite or a matrix moves past the

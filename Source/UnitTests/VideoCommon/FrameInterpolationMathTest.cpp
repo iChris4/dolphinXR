@@ -98,6 +98,78 @@ TEST(FrameInterpolationMath, FastSpinsKeepTheirAngularSpeed)
   }
 }
 
+// SpongeBob's Boating Bash: a wheel modelled around its hub, 50 units from its matrix's origin,
+// spins 140 degrees a frame about its axle (x) while the boat moves 50 units. Turned about the
+// pivot, the hub goes straight and the wheel turns half-way; about the origin, the origin's swing
+// threw the hub tens of units off the axle.
+TEST(FrameInterpolationMath, AWheelTurnsAboutItsHub)
+{
+  const std::array<float, 3> hub = {0.0f, -40.0f, 30.0f};
+  const auto wheel = [&hub](float spin_deg, float moved) {
+    // translate(0, 0, moved) * translate(hub) * Rx(spin) * translate(-hub)
+    const float c = std::cos(spin_deg * DEG), s = std::sin(spin_deg * DEG);
+    const Affine r = {1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0};
+    Affine m = r;
+    for (size_t i = 0; i < 3; ++i)
+    {
+      m[i * 4 + 3] = hub[i] - (r[i * 4] * hub[0] + r[i * 4 + 1] * hub[1] + r[i * 4 + 2] * hub[2]);
+    }
+    m[11] += moved;
+    return m;
+  };
+  const std::array<float, 3> pivot =
+      MeshPivot({hub[0] - 12, hub[1] - 14, hub[2] - 14}, {hub[0] + 12, hub[1] + 14, hub[2] + 14});
+  EXPECT_NEAR(pivot[0], hub[0], 1e-4f);
+  EXPECT_NEAR(pivot[1], hub[1], 1e-4f);
+  EXPECT_NEAR(pivot[2], hub[2], 1e-4f);
+
+  const Affine a = wheel(0.0f, 0.0f);
+  const Affine b = wheel(140.0f, 50.0f);
+  AffinePair pair;
+  ASSERT_TRUE(PrepareAffinePair(a, b, {}, true, &pair, pivot));
+  ExpectNear(EvaluateAffinePair(pair, b, 0.5f), wheel(70.0f, 25.0f), 1e-3f);
+  ExpectNear(EvaluateAffinePair(pair, b, 0.25f), wheel(35.0f, 12.5f), 1e-3f);
+  ExpectNear(EvaluateAffinePair(pair, b, 0.0f), a, 1e-3f);
+  ExpectNear(EvaluateAffinePair(pair, b, 1.0f), b, 1e-3f);
+  // The rules follow the hub: the boat's 50 units.
+  const std::array<float, 3> hub_a = {AtPivot(a, pivot)[3], AtPivot(a, pivot)[7],
+                                      AtPivot(a, pivot)[11]};
+  const std::array<float, 3> hub_b = {AtPivot(b, pivot)[3], AtPivot(b, pivot)[7],
+                                      AtPivot(b, pivot)[11]};
+  EXPECT_NEAR(hub_b[2] - hub_a[2], 50.0f, 1e-3f);
+  EXPECT_NEAR(hub_b[1] - hub_a[1], 0.0f, 1e-3f);
+
+  // About the origin, half-way puts the hub off the axle.
+  const Affine origin_half = Blend(a, b, 0.5f);
+  const Affine expected = wheel(70.0f, 25.0f);
+  const Affine hub_now = AtPivot(origin_half, pivot), hub_expected = AtPivot(expected, pivot);
+  const float dy = hub_now[7] - hub_expected[7], dz = hub_now[11] - hub_expected[11];
+  EXPECT_GT(std::sqrt(dy * dy + dz * dz), 10.0f);
+}
+
+// A mesh built around its matrix's origin keeps it: the pivot is the origin, and the pair is the
+// same as without one.
+TEST(FrameInterpolationMath, MeshesAroundTheirOriginKeepIt)
+{
+  // A box whose centre is under a half diagonal from the origin (a door on its hinge).
+  EXPECT_EQ(MeshPivot({0, -1, -0.1f}, {4, 1, 0.1f}), (std::array<float, 3>{}));
+  EXPECT_EQ(MeshPivot({-5, -5, -5}, {5, 5, 5}), (std::array<float, 3>{}));
+  // A point: no size.
+  EXPECT_EQ(MeshPivot({3, 3, 3}, {3, 3, 3}), (std::array<float, 3>{}));
+  // Far from the origin (vertices in world space under the camera's matrix).
+  EXPECT_EQ(MeshPivot({100, 0, 0}, {110, 10, 10}), (std::array<float, 3>{105, 5, 5}));
+  // Not finite: the origin.
+  constexpr float INF = std::numeric_limits<float>::infinity();
+  EXPECT_EQ(MeshPivot({INF, INF, INF}, {-INF, -INF, -INF}), (std::array<float, 3>{}));
+
+  const Affine a = Make(10, 1, {1, 2, -300});
+  const Affine b = Make(40, 1.1f, {6, 2, -290});
+  AffinePair with_zero, without;
+  ASSERT_TRUE(PrepareAffinePair(a, b, {}, true, &with_zero, {}));
+  ASSERT_TRUE(PrepareAffinePair(a, b, {}, true, &without));
+  EXPECT_EQ(EvaluateAffinePair(with_zero, b, 0.37f), EvaluateAffinePair(without, b, 0.37f));
+}
+
 // SADX squashes the spin-dash ball between the character's rotation and the ball's spin: M =
 // squash * spin. Split as rotation * stretch, its stretch turned with the spin and the ball lost
 // its shape half-way; split with the stretch last, the squash stays and the spin is slerped.

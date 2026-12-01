@@ -131,7 +131,7 @@ bool TranslationGate::Allows(const std::array<float, 3>& previous,
 }
 
 bool PrepareAffinePair(const Affine& previous, const Affine& current, const TranslationGate& gate,
-                       bool with_translation, AffinePair* out)
+                       bool with_translation, AffinePair* out, const std::array<float, 3>& pivot)
 {
   *out = {};
   if (!IsFinite(previous) || !IsFinite(current))
@@ -141,7 +141,10 @@ bool PrepareAffinePair(const Affine& previous, const Affine& current, const Tran
     out->identical = true;
     return true;
   }
-  if (with_translation && !gate.Allows(Translation(previous), Translation(current)))
+  const bool pivoted = with_translation && pivot != std::array<float, 3>{};
+  const std::array<float, 3> t0 = Translation(pivoted ? AtPivot(previous, pivot) : previous);
+  const std::array<float, 3> t1 = Translation(pivoted ? AtPivot(current, pivot) : current);
+  if (with_translation && !gate.Allows(t0, t1))
     return false;
 
   // Two splits: M = R * U (the stretch first, in the draw's own axes) and M^T = R * U, i.e.
@@ -196,8 +199,10 @@ bool PrepareAffinePair(const Affine& previous, const Affine& current, const Tran
   out->u1 = b.u;
   if (with_translation)
   {
-    out->t0 = Translation(previous);
-    out->t1 = Translation(current);
+    out->t0 = t0;
+    out->t1 = t1;
+    if (pivoted)
+      out->pivot = pivot;
   }
   // Slerp keeps the angular speed of fast turns; nearly equal rotations are nlerped.
   if (dot < 0.9995f)
@@ -250,7 +255,41 @@ Affine EvaluateAffinePair(const AffinePair& pair, const Affine& current, float w
       m[i * 4 + j] = pair.left ? m3[j][i] : m3[i][j];
     m[i * 4 + 3] = pair.t0[i] + (pair.t1[i] - pair.t0[i]) * w;
   }
+  // The pivot where the lerp puts it, the rest turned about it.
+  if (pair.pivot != std::array<float, 3>{})
+  {
+    for (size_t i = 0; i < 3; ++i)
+    {
+      m[i * 4 + 3] -=
+          m[i * 4] * pair.pivot[0] + m[i * 4 + 1] * pair.pivot[1] + m[i * 4 + 2] * pair.pivot[2];
+    }
+  }
   return m;
+}
+
+std::array<float, 3> MeshPivot(const std::array<float, 3>& low, const std::array<float, 3>& high)
+{
+  std::array<float, 3> centre;
+  float centre2 = 0.0f, diagonal2 = 0.0f;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    centre[i] = 0.5f * (low[i] + high[i]);
+    centre2 += centre[i] * centre[i];
+    diagonal2 += (high[i] - low[i]) * (high[i] - low[i]);
+  }
+  // The half diagonal squared is diagonal2 / 4; 1.5 times it, squared: 2.25 / 4. NaN keeps the
+  // origin.
+  if (!(diagonal2 > 0.0f) || !(centre2 > 0.5625f * diagonal2) || !std::isfinite(centre2))
+    return {};
+  return centre;
+}
+
+Affine AtPivot(const Affine& m, const std::array<float, 3>& pivot)
+{
+  Affine out = m;
+  for (size_t r = 0; r < 3; ++r)
+    out[r * 4 + 3] += m[r * 4] * pivot[0] + m[r * 4 + 1] * pivot[1] + m[r * 4 + 2] * pivot[2];
+  return out;
 }
 
 bool CanLerpMatrixRows(std::span<const Row> previous, std::span<const Row> current,

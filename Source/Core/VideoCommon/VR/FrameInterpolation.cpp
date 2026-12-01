@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -180,6 +181,14 @@ struct RetainedDraw
   };
   std::vector<float> model_positions;
   std::vector<OwnMotion> own_motions;
+  // A small mesh under one matrix: the box of its vertices in model space (its pieces' too), and
+  // its centre when the matrix's origin lies outside the mesh, else the origin (MeshPivot). The
+  // pairing places the draw there; a pair turns about it when it moved less than the origin
+  // (PairPivot).
+  std::array<float, 3> model_low{};
+  std::array<float, 3> model_high{};
+  bool model_box = false;
+  std::array<float, 3> pivot{};
   // The game object that drew it, when a VR patch tells (InterpolationScopes).
   InterpolationScopes::Scope scope;
   // Texture coordinates the vertex shader generates (XF numTexGen): the texture matrices in use.
@@ -378,6 +387,10 @@ struct Frame
   // pieces the game moved by rewriting their vertices (PrepareOwnMotions).
   u32 copied_model_vertices = 0;
   u32 rewritten = 0;
+  // Vertices read for the boxes of small one-matrix meshes (a budget), and the draws turned about
+  // their mesh's centre (RetainedDraw::pivot).
+  u32 boxed_vertices = 0;
+  u32 pivots = 0;
   // Pairs whose draw jumped off its partner's course (JumpedOffCourse: another piece that looks the
   // same, or one the game sent back to its start), and pairs of a draw the game shows every other
   // frame (BackWhereItWas): drawn as in the frame.
@@ -467,6 +480,8 @@ struct Frame
     sprite_meshes = 0;
     copied_model_vertices = 0;
     rewritten = 0;
+    boxed_vertices = 0;
+    pivots = 0;
     jumps = 0;
     every_other_frame = 0;
     earlier.clear();
@@ -747,6 +762,7 @@ struct Stats
   u64 followers = 0;
   u64 vertex_turns = 0;
   u64 left_splits = 0;
+  u64 pivots = 0;
   u64 shape_changes = 0;
   u64 layers = 0;
   u64 settled_layers = 0;
@@ -1074,7 +1090,9 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
         "avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} interpolable={:.0f} "
-        "matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} stretch last={} shape "
+        "matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} stretch last={} "
+        "pivots={:.1f} "
+        "shape "
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
@@ -1092,16 +1110,16 @@ void LogStats()
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
         st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.shape_changes,
-        st.reordered, st.followers / frames, st.layers / frames, st.settled_layers / frames,
-        st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
-        st.named_paired / frames, st.characters / frames, st.character_parts / frames,
-        st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
-        st.anchors_moved / frames, st.sprite_meshes / frames, st.rewritten / frames, st.jumps,
-        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts,
-        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.pivots / frames,
+        st.shape_changes, st.reordered, st.followers / frames, st.layers / frames,
+        st.settled_layers / frames, st.scoped_draws / frames, st.scope_points / frames,
+        st.scopes_unbalanced, st.named / frames, st.named_paired / frames, st.characters / frames,
+        st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
+        st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
+        st.rewritten / frames, st.jumps, st.every_other_frame, st.pieces / frames,
+        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
+        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
+        st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -3242,23 +3260,45 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
   return true;
 }
 
+// The point a pair turns about: of the matrix's origin and its mesh's centre (RetainedDraw::pivot),
+// the one that moved less between the two frames. A wheel spinning far from its origin moves its
+// centre with the boat and swings its origin around it; a hand turning about the elbow, its origin,
+// moves its origin less.
+std::array<float, 3> PairPivot(const Affine& before, const Affine& now,
+                               const std::array<float, 3>& centre)
+{
+  if (centre == std::array<float, 3>{})
+    return centre;
+  const Affine a = AtPivot(before, centre), b = AtPivot(now, centre);
+  float origin_step = 0.0f, centre_step = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    origin_step += (now[r * 4 + 3] - before[r * 4 + 3]) * (now[r * 4 + 3] - before[r * 4 + 3]);
+    centre_step += (b[r * 4 + 3] - a[r * 4 + 3]) * (b[r * 4 + 3] - a[r * 4 + 3]);
+  }
+  return centre_step < origin_step ? centre : std::array<float, 3>{};
+}
+
 // Whether a one-matrix draw is back where a draw that looks the same was two frames ago
 // (previous.earlier, taken into this frame's view space by motion), its partner in the previous
-// frame another one (BackWhereItWas). tests_left: the frame's budget of earlier draws compared
-// (moving look-alikes by the hundred would compare each with all).
+// frame another one (BackWhereItWas). All at the pair's pivot (partner_transform too).
+// tests_left: the frame's budget of earlier draws compared (moving look-alikes by the hundred
+// would compare each with all).
 bool ShownEveryOtherFrame(const Frame& previous, const RetainedDraw& draw,
-                          const Affine& partner_transform, const Affine* motion, float upm,
-                          u32& tests_left)
+                          const Affine& partner_transform, const std::array<float, 3>& pivot,
+                          const Affine* motion, float upm, u32& tests_left)
 {
+  const Affine current = AtPivot(draw.transform, pivot);
   // Not a step: nothing to compare (rings turning in place).
-  if (!BackWhereItWas(partner_transform, draw.transform, draw.transform, upm))
+  if (!BackWhereItWas(partner_transform, current, current, upm))
     return false;
   const auto [first, last] =
       std::ranges::equal_range(previous.earlier, EarlierKey(draw), {}, &EarlierDraw::key);
   for (auto it = first; it != last && tests_left > 0; ++it, --tests_left)
   {
-    const Affine earlier = motion ? MultiplyAffine(*motion, it->transform) : it->transform;
-    if (BackWhereItWas(partner_transform, earlier, draw.transform, upm))
+    const Affine earlier =
+        AtPivot(motion ? MultiplyAffine(*motion, it->transform) : it->transform, pivot);
+    if (BackWhereItWas(partner_transform, earlier, current, upm))
       return true;
   }
   return false;
@@ -3417,8 +3457,10 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
-      e.transform = transforms ? (*transforms)[i] : d.match_transform;
-      e.predicted = predictions ? (*predictions)[i] : d.predicted;
+      // A one-matrix draw turned about its mesh's centre is where that centre is (its matrix's
+      // origin swings around it).
+      e.transform = AtPivot(transforms ? (*transforms)[i] : d.match_transform, d.pivot);
+      e.predicted = AtPivot(predictions ? (*predictions)[i] : d.predicted, d.pivot);
       e.has_prediction = d.has_prediction;
     }
     return entries;
@@ -3545,10 +3587,15 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     {
       // Its pieces the game moved by their vertices: on top of what its matrix does below.
       PrepareOwnMotions(frame, draw, partner, partner_transform, gate);
+      // The rules below follow the pair's pivot (a wheel spinning far from its matrix's origin:
+      // its mesh's centre), the same point in both frames.
+      const std::array<float, 3> pivot = PairPivot(partner_transform, draw.transform, draw.pivot);
+      const Affine partner_at = AtPivot(partner_transform, pivot);
+      const Affine current_at = AtPivot(draw.transform, pivot);
       // A looping animation back at its start: drawn as in the frame, and no prediction from it.
       if (partner.has_prediction && draw.geometry_id != 0 &&
           draw.geometry_id == partner.geometry_id &&
-          IsAnimationWrap(partner_transform, previous_predictions[match[i]], draw.transform))
+          IsAnimationWrap(partner_at, AtPivot(previous_predictions[match[i]], pivot), current_at))
       {
         ++frame.wrap_cuts;
         continue;
@@ -3575,14 +3622,14 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // one; from a partner that had just appeared, with this step as its prediction: a fast draw
       // that just came into view blends from the next frame (without it, it had no step again
       // then, and was refused every frame).
-      const Affine& partner_course =
-          partner.has_prediction ? previous_predictions[match[i]] : partner_transform;
+      const Affine partner_course = AtPivot(
+          partner.has_prediction ? previous_predictions[match[i]] : partner_transform, pivot);
       // A character's part paired within its object (InterpolationScopes): its own part in both
       // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
       // two frames ago).
       const bool part = current_entries[i].named && character_of(draw) != nullptr;
-      const bool off_course = draw.camera >= 0 && JumpedOffCourse(partner_transform, partner_course,
-                                                                  draw.transform, upm);
+      const bool off_course =
+          draw.camera >= 0 && JumpedOffCourse(partner_at, partner_course, current_at, upm);
       frame.character_pairs += off_course && part ? 1 : 0;
       if (off_course && !part)
       {
@@ -3603,18 +3650,20 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // that speed. A step its partner was refused for is no course: Security Hall's beams stand
       // evenly spaced in rows, and a beam paired with one of the other half can land where that
       // pair's jump points.
-      const bool continues =
-          partner.blend == Blend::Rigid &&
-          ContinuesCourse(partner_transform, partner_course, draw.transform, upm);
+      const bool continues = partner.blend == Blend::Rigid &&
+                             ContinuesCourse(partner_at, partner_course, current_at, upm);
       if (draw.camera >= 0 && !part && !continues &&
-          ShownEveryOtherFrame(previous, draw, partner_transform, previous_motion[match[i]], upm,
+          ShownEveryOtherFrame(previous, draw, partner_at, pivot, previous_motion[match[i]], upm,
                                earlier_tests_left))
       {
         ++frame.every_other_frame;
         continue;
       }
-      if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair))
+      if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair,
+                             pivot))
+      {
         continue;
+      }
       Affine normal{}, partner_normal{};
       for (size_t r = 0; r < 3; ++r)
       {
@@ -3627,6 +3676,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       draw.normal_blend = PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
       draw.blend = Blend::Rigid;
       frame.left_splits += draw.position_pair.left ? 1 : 0;
+      frame.pivots += pivot != std::array<float, 3>{} ? 1 : 0;
       draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
       draw.has_prediction = true;
       ++blended;
@@ -3709,7 +3759,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         draw.has_prediction = true;
         in_world[i] = true;
       }
-      else if (PrepareAffinePair(previous_matrix, draw.transform, gate, true, &draw.position_pair))
+      else if (PrepareAffinePair(previous_matrix, draw.transform, gate, true, &draw.position_pair,
+                                 PairPivot(previous_matrix, draw.transform, draw.pivot)))
       {
         draw.blend = Blend::Rigid;
         draw.predicted = ExtrapolateAffine(previous_matrix, draw.transform);
@@ -4043,6 +4094,9 @@ constexpr u32 MAX_COPIED_VERTICES = 65536;
 constexpr u32 MAX_MODEL_MESH_VERTICES = 32;
 constexpr u32 MAX_MODEL_DRAW_VERTICES = 512;
 constexpr u32 MAX_COPIED_MODEL_VERTICES = 4096;
+// The boxes of small one-matrix meshes (MeasureModelBox): per batch, and a frame's budget.
+constexpr u32 MAX_BOX_MESH_VERTICES = 256;
+constexpr u32 MAX_BOXED_VERTICES = 32768;
 
 #if defined(_M_X86_64)
 FUNCTION_TARGET_SSR41
@@ -4231,6 +4285,55 @@ void CopyModelPositions(Frame& frame, RetainedDraw& draw, const DrawRecordInput&
   frame.copied_model_vertices += input.vertex_count;
 }
 
+// The box of a small mesh under one matrix, in its model space, and the point its blend turns it
+// about (MeshPivot): a batch's vertices are read from the stream buffer (write-combined memory,
+// streaming loads), and a piece's widen its draw's box. A draw without one (too large, no float
+// positions, over the frame's budget, or a near-camera proxy, whose origin is its rule) keeps the
+// origin.
+void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
+                     bool first_piece)
+{
+  if (!first_piece && !draw.model_box)
+    return;
+  const s32 position =
+      input.vertex_declaration ? Float3Offset(input.vertex_declaration->position) : -1;
+  if (!draw.interpolable || draw.rows_mask != 0 || draw.proxy_scale != 0.0f || !input.vertices ||
+      input.vertex_count == 0 || input.vertex_count > MAX_BOX_MESH_VERTICES ||
+      IsIdentity(draw.transform) ||
+      frame.boxed_vertices + input.vertex_count > MAX_BOXED_VERTICES || position < 0 ||
+      input.vertex_declaration->posmtx.enable ||
+      static_cast<u32>(position) + 12 > input.vertex_stride)
+  {
+    draw.model_box = false;
+    draw.pivot = {};
+    return;
+  }
+  static std::vector<u8> s_vertices;
+  s_vertices.clear();
+  AppendUploadMemory(s_vertices, input.vertices,
+                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  frame.boxed_vertices += input.vertex_count;
+  if (first_piece)
+  {
+    constexpr float INF = std::numeric_limits<float>::infinity();
+    draw.model_low = {INF, INF, INF};
+    draw.model_high = {-INF, -INF, -INF};
+  }
+  for (u32 v = 0; v < input.vertex_count; ++v)
+  {
+    float p[3];
+    std::memcpy(p, s_vertices.data() + static_cast<size_t>(v) * input.vertex_stride + position,
+                sizeof(p));
+    for (size_t k = 0; k < 3; ++k)
+    {
+      draw.model_low[k] = std::min(draw.model_low[k], p[k]);
+      draw.model_high[k] = std::max(draw.model_high[k], p[k]);
+    }
+  }
+  draw.model_box = true;
+  draw.pivot = MeshPivot(draw.model_low, draw.model_high);
+}
+
 // Another piece of such a mesh: its vertices follow (past the budget, the draw is not blended
 // vertex by vertex).
 void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input)
@@ -4315,6 +4418,7 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.rows_mask = input.continued->rows_mask;
   AppendViewSpaceVertices(frame, draw, input);
   CopyModelPositions(frame, draw, input, false);
+  MeasureModelBox(frame, draw, input, false);
   ++frame.pieces;
   return true;
 }
@@ -4397,6 +4501,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   CopyModelPositions(frame, draw, input, true);
   if (draw.interpolable)
     draw.proxy_scale = NearCameraProxy(draw, input);
+  MeasureModelBox(frame, draw, input, true);
   draw.viewport = g_gfx->GetStoredViewportAndScissor();
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
   {
@@ -4549,6 +4654,7 @@ void CompleteMatch()
   st.followers += frame.followers;
   st.vertex_turns += frame.vertex_turns;
   st.left_splits += frame.left_splits;
+  st.pivots += frame.pivots;
   st.shape_changes += frame.shape_changes;
   st.scoped_draws += frame.scoped_draws;
   st.scope_points += frame.points.size();
