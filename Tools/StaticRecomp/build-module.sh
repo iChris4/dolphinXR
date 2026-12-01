@@ -148,9 +148,23 @@ case "$platform" in
   *) echo "unknown platform: $platform" >&2; exit 2 ;;
 esac
 
+# Games whose Dolphin settings maintain FPSCR[FPRF] (Data/Sys/GameSettings, by game ID or its first
+# three characters) get GXRuntime's inline FPRF and scalar single fast paths; the others are faster
+# without them.
+# (No pipe: under pipefail, grep -q stopping at the first match fails the cat feeding it.)
+fprf=OFF
+settings="$here/../../Data/Sys/GameSettings"
+for settings_file in "$settings/${game_id:0:3}.ini" "$settings/$game_id.ini"; do
+  if [ -f "$settings_file" ] &&
+      grep -qiE '^[[:space:]]*FPRF[[:space:]]*=[[:space:]]*True' "$settings_file"; then
+    fprf=ON
+  fi
+done
+
 build="$out/module-$platform"
-echo "== Module g${game_id}_recomp for $platform"
+echo "== Module g${game_id}_recomp for $platform (FPRF fast paths: $fprf)"
 cmake -S "$here/module-template" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DGAME_ID="$game_id" -DGENERATED_DIR="$generated" ${platform_args[@]+"${platform_args[@]}"} ${rel_args[@]+"${rel_args[@]}"}
+  -DGAME_ID="$game_id" -DGENERATED_DIR="$generated" -DMODULE_FAST_FPRF="$fprf" \
+  ${platform_args[@]+"${platform_args[@]}"} ${rel_args[@]+"${rel_args[@]}"}
 cmake --build "$build" -j "$jobs"
 echo "== Built $build/g${game_id}_recomp.dylib"

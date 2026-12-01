@@ -11,9 +11,12 @@
  * runs thousands of these per frame; out of line, the call and the register-index arithmetic
  * cost about as much as the arithmetic itself.
  *
- * The scalar single-precision helpers (fadds, fsubs, fmuls, and ppc_fma for fmadds and the other
- * single multiply-adds) get the same treatment: F-Zero GX runs with FPSCR[FPRF] maintained and
- * spent a fifth of its CPU thread in them. */
+ * With GXRUNTIME_FAST_FPRF (modules of games whose settings maintain FPSCR[FPRF]: build-module.sh
+ * defines it from Dolphin's game settings), the scalar single-precision helpers (fadds, fsubs,
+ * fmuls, and ppc_fma for fmadds and the other single multiply-adds) get the same treatment, and
+ * FPRF for a normal result is set inline: F-Zero GX spent a fifth of its CPU thread in them. Other
+ * games keep the helpers out of line: the inline code costs them more in instruction fetch than
+ * the calls (Double Dash: 329% -> 270% with it). */
 #ifndef GXRUNTIME_CPU_FAST_FP_H
 #define GXRUNTIME_CPU_FAST_FP_H
 
@@ -47,14 +50,21 @@ void ppc_fmuls(CPUState* cpu, u8 d, u8 a, u8 c);
 bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool subtract, bool negative,
              f64* output);
 
-/* FPSCR[FPRF] from a single-precision result while it is maintained: a normal number (nearly
- * every result) inline, the other classes through the runtime. Same bits as classify_f32. */
+/* FPSCR[FPRF] from a single-precision result while it is maintained: with GXRUNTIME_FAST_FPRF a
+ * normal number (nearly every result) inline, the other classes through the runtime; without,
+ * always through the runtime. Same bits as classify_f32. */
 GXFP_INLINE u32 gxfp_f32_bits(f32 value) {
     u32 bits;
     memcpy(&bits, &value, sizeof(bits));
     return bits;
 }
 
+#ifndef GXRUNTIME_FAST_FPRF
+GXFP_INLINE void gxfp_set_fprf_single(CPUState* cpu, f32 value) {
+    if (GXFP_UNLIKELY(g_ppc_fprf_enabled))
+        gx_fp_set_fprf_single(cpu, value);
+}
+#else
 GXFP_INLINE void gxfp_set_fprf_single(CPUState* cpu, f32 value) {
     if (g_ppc_fprf_enabled) {
         const u32 bits = gxfp_f32_bits(value);
@@ -65,6 +75,7 @@ GXFP_INLINE void gxfp_set_fprf_single(CPUState* cpu, f32 value) {
             gx_fp_set_fprf_single(cpu, value);
     }
 }
+#endif
 
 /* force_single: the f64 result rounded to f32, flushed to zero below the f32 normal range when
  * FPSCR[NI] is set. */
@@ -321,10 +332,12 @@ GXFP_INLINE bool gxfp_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool 
 #define ppc_ps_madds1 gxfp_ps_madds1
 #define ppc_ps_sum0 gxfp_ps_sum0
 #define ppc_ps_sum1 gxfp_ps_sum1
+#ifdef GXRUNTIME_FAST_FPRF
 #define ppc_fadds gxfp_fadds
 #define ppc_fsubs gxfp_fsubs
 #define ppc_fmuls gxfp_fmuls
 #define ppc_fma gxfp_fma
+#endif
 #endif
 
 #ifdef __cplusplus

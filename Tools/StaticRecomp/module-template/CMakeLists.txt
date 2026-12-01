@@ -223,6 +223,15 @@ if(RECOMPCORE_MODULE_ENABLE_IPO AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   endif()
 endif()
 
+# Games whose settings maintain FPSCR[FPRF] (F-Zero GX): the scalar single-precision fast paths
+# and inline FPRF of GXRuntime's cpu_fast_fp.h. Other games are faster without (smaller code).
+option(MODULE_FAST_FPRF "Inline FPRF and scalar single fast paths (games that maintain FPRF)" OFF)
+if(MODULE_FAST_FPRF)
+  foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
+    target_compile_definitions(${MODULE_TARGET} PRIVATE GXRUNTIME_FAST_FPRF=1)
+  endforeach()
+endif()
+
 foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
   if(MSVC)
     if(RECOMPCORE_MODULE_OPT_LEVEL STREQUAL "0")
