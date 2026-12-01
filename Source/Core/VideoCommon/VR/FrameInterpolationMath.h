@@ -404,6 +404,15 @@ bool JumpedOffCourse(const Affine& previous, const Affine& predicted, const Affi
 bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine& current,
                     float units_per_meter);
 
+// Whether a draw continues the steady course its pair predicted (predicted: where the previous
+// matrix's own step takes it): it moved at least a hundredth of a meter, and is within a quarter of
+// that step of the prediction. Such a draw is its pair's next step even when a look-alike was where
+// it is two frames ago: Mario Kart: Double Dash!!'s rear tyres are where the front ones were
+// whenever the kart moves half its wheelbase a frame. A draw shown every other frame is far off its
+// pair's course (twice the step back).
+bool ContinuesCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                     float units_per_meter);
+
 // Where a mesh no pair blends was in the previous frame, when it moves as the blended meshes it
 // touches (a mouth whose shapes change its vertex count, on a face blended vertex by vertex): in
 // one piece, by the median of the steps of its vertices' nearest blended vertices. nullopt when its

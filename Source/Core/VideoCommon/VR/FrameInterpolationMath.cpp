@@ -2151,6 +2151,22 @@ bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine&
   return AffineDistanceSquared(earlier, current) * 16.0 <= AffineDistanceSquared(previous, current);
 }
 
+bool ContinuesCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                     float units_per_meter)
+{
+  const std::array<float, 3> a = Translation(previous), p = Translation(predicted),
+                             b = Translation(current);
+  float step2 = 0.0f, error2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    step2 += (p[r] - a[r]) * (p[r] - a[r]);
+    error2 += (b[r] - p[r]) * (b[r] - p[r]);
+  }
+  // A draw that stood still has no course. NaN continues nothing.
+  const float least = 0.01f * std::max(units_per_meter, 1.0f);
+  return step2 >= least * least && error2 * 16.0f <= step2;
+}
+
 bool IsSpriteMesh(const u8* positions, size_t count, size_t stride)
 {
   if (!positions || count < 4 || count % 4 != 0 || stride < 3 * sizeof(float))

@@ -3596,8 +3596,17 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       }
       // Back where a draw that looks the same was two frames ago: the game draws it every other
       // frame, and its partner is another one (Security Hall's lasers, half of them a frame: the
-      // blend swept each across the room). Drawn as in the frame, as the game shows it.
-      if (draw.camera >= 0 && !part &&
+      // blend swept each across the room). Drawn as in the frame, as the game shows it. Not a draw
+      // that continues the step its partner was blended along: Double Dash's rear tyres are where
+      // the front ones were two frames ago whenever the kart moves half its wheelbase a frame
+      // (about 55 units), and they stepped at the game's rate while the kart accelerated through
+      // that speed. A step its partner was refused for is no course: Security Hall's beams stand
+      // evenly spaced in rows, and a beam paired with one of the other half can land where that
+      // pair's jump points.
+      const bool continues =
+          partner.blend == Blend::Rigid &&
+          ContinuesCourse(partner_transform, partner_course, draw.transform, upm);
+      if (draw.camera >= 0 && !part && !continues &&
           ShownEveryOtherFrame(previous, draw, partner_transform, previous_motion[match[i]], upm,
                                earlier_tests_left))
       {

@@ -1790,6 +1790,38 @@ TEST(FrameInterpolationStillJumps, BackWhereItWasTwoFramesAgo)
                               beam(0, 0, -100, 1, false), 40.0f));
 }
 
+// Mario Kart: Double Dash!! accelerating (500 units a meter): the rear tyre moved 55.6 units, then
+// 56.75; the front tyre, 110.2 units ahead, was 2.15 units from where the rear one is two frames
+// ago. Back where a look-alike was, but on its own steady course.
+TEST(FrameInterpolationStillJumps, ContinuesASteadyCourse)
+{
+  const auto at = [](float x, float y, float z) {
+    return Affine{1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
+  };
+  const Affine rear = at(61.7f, -150.3f, -388.8f);
+  const Affine partner = at(61.7f, -150.3f, -388.8f + 56.75f);
+  const Affine predicted = at(61.7f, -150.3f, -388.8f + 56.75f - 55.6f);
+  const Affine front_two_frames_ago = at(61.7f, -150.3f, -388.8f + 2.15f);
+  EXPECT_TRUE(BackWhereItWas(partner, front_two_frames_ago, rear, 500.0f));
+  EXPECT_TRUE(ContinuesCourse(partner, predicted, rear, 500.0f));
+  // Braking hard: 56.75 units after 70 (13.25 off, within a quarter of 70) continues; after 80
+  // (23.25 off) does not.
+  EXPECT_TRUE(ContinuesCourse(partner, at(61.7f, -150.3f, -388.8f + 56.75f - 70.0f), rear, 500.0f));
+  EXPECT_FALSE(
+      ContinuesCourse(partner, at(61.7f, -150.3f, -388.8f + 56.75f - 80.0f), rear, 500.0f));
+  // A laser shown every other frame (Security Hall): its partner, a beam of the other half, was
+  // paired 145 units from this one, which is back where it was: twice the step off the course.
+  const Affine beam = at(550.9f, -596.7f, -135.9f);
+  const Affine other = at(407.5f, -575.2f, -269.0f);
+  EXPECT_FALSE(ContinuesCourse(other, at(264.1f, -553.7f, -402.1f), beam, 40.0f));
+  // A partner that stood still has no course, nor does a step under a hundredth of a meter.
+  EXPECT_FALSE(ContinuesCourse(partner, partner, partner, 500.0f));
+  EXPECT_FALSE(ContinuesCourse(at(0, 0, -100), at(0, 0, -104), at(0, 0, -108), 500.0f));
+  // NaN continues nothing.
+  EXPECT_FALSE(
+      ContinuesCourse(partner, at(std::numeric_limits<float>::quiet_NaN(), 0, 0), rear, 500.0f));
+}
+
 // Metroid Prime 3 draws its level with one matrix whose origin is 500 units away: draws that moved
 // a third of a unit there agree with the camera within the tolerance, and their motion, found
 // first, agreed with as many pairs as the level's. The camera is the motion the level's pieces
