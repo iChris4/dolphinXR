@@ -9,11 +9,16 @@
  * the same bit for bit. Any other result calls the exact helper, which recomputes everything from
  * the source registers (nothing has been written yet). A video decoder (Mario Kart Wii's menus)
  * runs thousands of these per frame; out of line, the call and the register-index arithmetic
- * cost about as much as the arithmetic itself. */
+ * cost about as much as the arithmetic itself.
+ *
+ * The scalar single-precision helpers (fadds, fsubs, fmuls, and ppc_fma for fmadds and the other
+ * single multiply-adds) get the same treatment: F-Zero GX runs with FPSCR[FPRF] maintained and
+ * spent a fifth of its CPU thread in them. */
 #ifndef GXRUNTIME_CPU_FAST_FP_H
 #define GXRUNTIME_CPU_FAST_FP_H
 
 #include <math.h>
+#include <string.h>
 
 #include "core/cpu.h"
 
@@ -30,11 +35,36 @@ extern "C" {
 #endif
 
 #define GXFP_FPSCR_NI 0x00000004u
+#define GXFP_FPSCR_FIFR 0x00060000u /* FI | FR */
 
 /* From the runtime (cpu.c, cpu_interpreter_float.c). */
 extern bool g_ppc_fprf_enabled;
 f64 force_25bit_c(f64 d);
 void gx_fp_set_fprf_single(CPUState* cpu, f32 value);
+void ppc_fadds(CPUState* cpu, u8 d, u8 a, u8 b);
+void ppc_fsubs(CPUState* cpu, u8 d, u8 a, u8 b);
+void ppc_fmuls(CPUState* cpu, u8 d, u8 a, u8 c);
+bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool subtract, bool negative,
+             f64* output);
+
+/* FPSCR[FPRF] from a single-precision result while it is maintained: a normal number (nearly
+ * every result) inline, the other classes through the runtime. Same bits as classify_f32. */
+GXFP_INLINE u32 gxfp_f32_bits(f32 value) {
+    u32 bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+GXFP_INLINE void gxfp_set_fprf_single(CPUState* cpu, f32 value) {
+    if (g_ppc_fprf_enabled) {
+        const u32 bits = gxfp_f32_bits(value);
+        const u32 exponent = bits & 0x7F800000u;
+        if (__builtin_expect(exponent != 0u && exponent != 0x7F800000u, 1))
+            cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((bits >> 31 ? 0x08u : 0x04u) << 12);
+        else
+            gx_fp_set_fprf_single(cpu, value);
+    }
+}
 
 /* force_single: the f64 result rounded to f32, flushed to zero below the f32 normal range when
  * FPSCR[NI] is set. */
@@ -98,8 +128,7 @@ GXFP_INLINE bool gxfp_no_nan2(f64 a, f64 b) {
 GXFP_INLINE void gxfp_write_pair(CPUState* cpu, u8 d, f32 ps0, f32 ps1, f32 fprf) {
     cpu->fpr[d] = (f64)ps0;
     cpu->ps1[d] = (f64)ps1;
-    if (GXFP_UNLIKELY(g_ppc_fprf_enabled))
-        gx_fp_set_fprf_single(cpu, fprf);
+    gxfp_set_fprf_single(cpu, fprf);
 }
 
 GXFP_INLINE void gxfp_ps_add(CPUState* cpu, u8 d, u8 a, u8 b) {
@@ -220,6 +249,65 @@ GXFP_INLINE void gxfp_ps_sum1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
     gxfp_write_pair(cpu, d, gxfp_round_single(cpu, cpu->fpr[c]), s1, s1);
 }
 
+/* fadds/fsubs: a finite sum is written as fp_write_single does (both halves, rounded to single
+ * with the FPSCR[NI] flush; no flag besides FPRF). */
+GXFP_INLINE void gxfp_fadds(CPUState* cpu, u8 d, u8 a, u8 b) {
+    const f64 r = cpu->fpr[a] + cpu->fpr[b];
+    if (GXFP_UNLIKELY(!__builtin_isfinite(r))) {
+        ppc_fadds(cpu, d, a, b);
+        return;
+    }
+    const f32 s = gxfp_round_single(cpu, r);
+    cpu->fpr[d] = (f64)s;
+    cpu->ps1[d] = (f64)s;
+    gxfp_set_fprf_single(cpu, s);
+}
+
+GXFP_INLINE void gxfp_fsubs(CPUState* cpu, u8 d, u8 a, u8 b) {
+    const f64 r = cpu->fpr[a] - cpu->fpr[b];
+    if (GXFP_UNLIKELY(!__builtin_isfinite(r))) {
+        ppc_fsubs(cpu, d, a, b);
+        return;
+    }
+    const f32 s = gxfp_round_single(cpu, r);
+    cpu->fpr[d] = (f64)s;
+    cpu->ps1[d] = (f64)s;
+    gxfp_set_fprf_single(cpu, s);
+}
+
+/* fmuls: the multiplier's mantissa rounded to 25 bits; a finite product also clears FI and FR. */
+GXFP_INLINE void gxfp_fmuls(CPUState* cpu, u8 d, u8 a, u8 c) {
+    const f64 r = cpu->fpr[a] * gxfp_c25(cpu->fpr[c]);
+    if (GXFP_UNLIKELY(!__builtin_isfinite(r))) {
+        ppc_fmuls(cpu, d, a, c);
+        return;
+    }
+    const f32 s = gxfp_round_single(cpu, r);
+    cpu->fpr[d] = (f64)s;
+    cpu->ps1[d] = (f64)s;
+    gxfp_set_fprf_single(cpu, s);
+    cpu->fpscr &= ~GXFP_FPSCR_FIFR;
+}
+
+/* ppc_fma, single precision: the multiply-add of the paired-single fast paths, rounded to single
+ * as ppc_fma does (no FPSCR[NI] flush there), negated for fnmadds/fnmsubs. A finite pre-rounding
+ * result means finite operands and no flag besides FPRF. Double precision stays out of line. */
+GXFP_INLINE bool gxfp_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool subtract,
+                          bool negative, f64* output) {
+    if (single) {
+        const f64 r = gxfp_madd_single(a, c, b, subtract);
+        if (__builtin_expect(__builtin_isfinite(r), 1)) {
+            f64 result = (f64)(f32)r;
+            if (negative)
+                result = -result;
+            gxfp_set_fprf_single(cpu, (f32)result);
+            *output = result;
+            return true;
+        }
+    }
+    return ppc_fma(cpu, a, c, b, single, subtract, negative, output);
+}
+
 /* Generated code calls the helpers by name: route those calls through the fast paths. (Each fast
  * path above names the real helper before these macros exist, so it calls the function.) */
 #ifndef GXRUNTIME_NO_FAST_FP
@@ -233,6 +321,10 @@ GXFP_INLINE void gxfp_ps_sum1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 #define ppc_ps_madds1 gxfp_ps_madds1
 #define ppc_ps_sum0 gxfp_ps_sum0
 #define ppc_ps_sum1 gxfp_ps_sum1
+#define ppc_fadds gxfp_fadds
+#define ppc_fsubs gxfp_fsubs
+#define ppc_fmuls gxfp_fmuls
+#define ppc_fma gxfp_fma
 #endif
 
 #ifdef __cplusplus

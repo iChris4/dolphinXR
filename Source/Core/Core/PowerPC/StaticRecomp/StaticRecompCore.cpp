@@ -306,6 +306,30 @@ void StaticRecompCore::Shutdown()
                    interpreted[i].first, interpreted[i].first + 0x100u,
                    static_cast<unsigned long long>(interpreted[i].second));
     }
+    // STATICRECOMP_INTERPRETED_DUMP=<file>: the RAM of the busiest interpreted blocks, as
+    // "address word" lines, to see what that code is.
+    if (const char* dump = std::getenv("STATICRECOMP_INTERPRETED_DUMP"); dump && *dump)
+    {
+      if (std::FILE* file = std::fopen(dump, "w"))
+      {
+        auto& memory = m_system.GetMemory();
+        for (std::size_t i = 0; i < std::min<std::size_t>(interpreted.size(), 8); ++i)
+        {
+          const u32 block = interpreted[i].first;
+          if ((block >> 28) != 0x8 || (block & 0x01FFFFFFu) + 0x100u > memory.GetRamSizeReal())
+            continue;
+          const u8* bytes = memory.GetRAM() + (block & 0x01FFFFFFu);
+          for (u32 offset = 0; offset < 0x100u; offset += 4)
+          {
+            const u32 word = (u32{bytes[offset]} << 24) | (u32{bytes[offset + 1]} << 16) |
+                             (u32{bytes[offset + 2]} << 8) | bytes[offset + 3];
+            std::fprintf(file, "%08x %08x %s\n", block + offset, word,
+                         Common::GekkoDisassembler::Disassemble(word, block + offset).c_str());
+          }
+        }
+        std::fclose(file);
+      }
+    }
   }
   NOTICE_LOG_FMT(POWERPC,
                  "StaticRecomp: shutdown. native_dispatches={} fallback_steps={} "

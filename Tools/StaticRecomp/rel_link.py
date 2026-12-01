@@ -249,6 +249,14 @@ def link(in_dol, out_dol, symdir, paths):
     if unsupported:
         print(f'warning: {unsupported} address word(s) in code are compiled as linked here',
               file=sys.stderr)
+    # The padding after each code section, up to the next one's 32-byte boundary, belongs to the
+    # section's last chunk: zeros here, whatever follows the section in RAM when the game links it.
+    for r in rels:
+        for k, (off, size, exe) in enumerate(r.sections):
+            if exe and size:
+                end = r.canon[k] + size
+                for where in range((end + 3) & ~3, (end + 31) & ~31, 4):
+                    masks.add(where)
 
     if text_at > DATA_BASE:
         sys.exit('error: the modules\' code does not fit below the canonical data')
