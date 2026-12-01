@@ -1,13 +1,17 @@
 -- SpongeBob's Boating Bash (NTSC-U): the game culls for the headset's view, not the game camera's.
 --
--- The game tests each object's bounding box (801F4EE0) or sphere (801F4CA0) against the six planes
--- of its camera's view, in world space: outside one plane, the object is not drawn. In VR the eyes
--- see wider than the game camera and look around it: boats, buildings and the track beside you and
--- behind you were missing. The patch hooks both tests: when they are given the camera's planes
--- (or the copy one caller keeps), they get this patch's planes instead, built at each field from
--- the game's own: a view around where the headset looks, as wide as both eyes show (vr.eye_view:
--- canted displays like the PSVR2's turn each eye outward) plus "Extra angle", from a little behind
--- the eyes, out to the game's far plane.
+-- The game tests each object's bounding box or sphere against the six planes of its camera's view,
+-- in world space: outside one plane, the object is not drawn. In VR the eyes see wider than the
+-- game camera and look around it: boats, buildings and the track beside you and behind you were
+-- missing. The patch hooks the tests: when they are given the camera's planes, they get this
+-- patch's planes instead, built at each field from the game's own: a view around where the
+-- headset looks, as wide as both eyes show (vr.eye_view: canted displays like the PSVR2's turn each
+-- eye outward) plus "Extra angle", from a little behind the eyes, out to the game's far plane.
+--
+-- A model's parts (a boat's hull, its wheels) are tested in the model's own space: the game copies
+-- the camera's planes and moves them into the model's space, then tests the parts against that
+-- copy. The patch hooks the copy, so that it copies this patch's planes: testing the parts against
+-- world-space planes would cull the boats.
 --
 -- The planes are read and written at each field, while the game culls once a frame (30 frames a
 -- second): the view this patch builds is from the camera of the game's last frame. The view's apex
@@ -15,19 +19,24 @@
 -- sees from where it moved to is still inside, in any direction the head looks.
 --
 -- Memory (NTSC-U, found with the agent server):
--- - 801F4EE0: box test (r3 planes, r4 centre, f1-f3 half extents) -> 0 outside, 1 inside,
---   2 crossing. Called by 801BA700 (objects' bounding volumes) and 802347E0 (per camera).
--- - 801F4CA0: sphere test (r3 planes, r4 centre and radius). Called by 801CB2F0.
--- - The planes: 6 x (nx, ny, nz, w), outside when n . c - w > the box's extent: near (through the
---   eye), far, right, left, top, bottom; the camera's position follows them (+0x60). The main
---   camera's are at [80563804] + 0x8E0, a copy at [80563768].
+-- - The planes: 6 x (nx, ny, nz, w), outside when n . c - w > the box's extent: near, far, right,
+--   left, top, bottom. Then two points: the eye at +0x60 (on the near, right and top planes) and
+--   the far plane's bottom-left corner at +0x70 (on the far, left and bottom planes). The main
+--   camera's are at [80563804] + 0x8E0.
+-- - 801F4EE0: box test (r3 planes, r4 centre, f1-f3 half extents) -> 0 outside. Called by 801BA700
+--   (objects' bounding volumes), 802347E0 (per camera) and 8022AE30 (a model's parts).
+-- - 801F4CA0: sphere test (r3 planes, r4 centre and radius).
+-- - 801F5020 and 801F4DF0: the box and sphere tests with a mask of the planes left to test (r5
+--   in, r6 out): the level's geometry, tested down a tree.
+-- - 801F45D0: copies planes (r3 to, r4 from) with their two points; 801F4A20 then moves the copy
+--   into a model's space ([80563768] points to it, the parts' tests read it).
 --
 -- SPDX-License-Identifier: GPL-2.0-or-later
 
 patch = {
   title = "Wide culling",
   author = "DolphinXR",
-  version = "1.0",
+  version = "1.1",
   description = "The track, the boats and the buildings are culled for what the headset shows, "
     .. "around where you look, instead of the game camera's view: no more objects missing at "
     .. "the edges and behind you. For SpongeBob's Boating Bash NTSC-U.",
@@ -51,10 +60,17 @@ patch = {
 
 -- ---- The game ----
 
-local BOX = {address = 0x801F4EE0, original = 0x38000003, resume = 0x801F4EE4,
-             replaced = "li r0, 3"}
-local SPHERE = {address = 0x801F4CA0, original = 0xC0640000, resume = 0x801F4CA4,
-                replaced = "lfs f3, 0(r4)"}
+-- The hooks: the instruction each replaces, and the register a cave turns from the camera's planes
+-- to this patch's (the tests' planes, the copy's source).
+local BOX = {address = 0x801F4EE0, original = 0x38000003, replaced = "li r0, 3", reg = "r3"}
+local SPHERE = {address = 0x801F4CA0, original = 0xC0640000, replaced = "lfs f3, 0(r4)",
+                reg = "r3"}
+local MASKED_BOX = {address = 0x801F5020, original = 0x2C050000, replaced = "cmpwi r5, 0",
+                    reg = "r3"}
+local MASKED_SPHERE = {address = 0x801F4DF0, original = 0x2C050000, replaced = "cmpwi r5, 0",
+                       reg = "r3"}
+local COPY = {address = 0x801F45D0, original = 0x38000002, replaced = "li r0, 2", reg = "r4"}
+local HOOKS = {BOX, SPHERE, MASKED_BOX, MASKED_SPHERE, COPY}
 local SIGNATURE = {
   {0x801F4EE4, 0x38C00001}, -- li r6, 1
   {0x801F4EF4, 0xC0830000}, -- lfs f4, 0(r3): a plane's normal
@@ -62,12 +78,21 @@ local SIGNATURE = {
   {0x801F5008, 0x4200FEEC}, -- bdnz: three pairs of planes
   {0x801F4CA4, 0x38000002}, -- li r0, 2
   {0x801F4CC4, 0x7C641B78}, -- mr r4, r3
+  {0x801F5024, 0x38E00001}, -- li r7, 1: the first plane's bit
+  {0x801F5050, 0xC0830000}, -- lfs f4, 0(r3)
+  {0x801F4DF4, 0x9421FFE0}, -- stwu sp, -0x20(sp)
+  {0x801F4E44, 0xC0230000}, -- lfs f1, 0(r3)
+  {0x801F45D4, 0x7C852378}, -- mr r5, r4: the copy's source
+  {0x801F4654, 0xC0440060}, -- lfs f2, 0x60(r4): the eye
+  {0x801F4660, 0xC0A40070}, -- lfs f5, 0x70(r4): the far corner
+  {0x801F4BEC, 0x38A30070}, -- addi r5, r3, 0x70: odd planes go through the far corner
+  {0x801F4BF4, 0x38A30060}, -- addi r5, r3, 0x60: even planes through the eye
   {0x801BA7C0, 0x4803A721}, -- bl 801F4EE0 (the objects' bounding volumes)
   {0x80234AA4, 0x4BFC043D}, -- bl 801F4EE0 (per camera)
+  {0x8022AE38, 0x4BFCA0A8}, -- b 801F4EE0 (a model's parts)
 }
--- [MAIN_BASE] + MAIN_OFFSET: the main camera's planes; [COPY_BASE]: their copy.
+-- [MAIN_BASE] + MAIN_OFFSET: the main camera's planes.
 local MAIN_BASE, MAIN_OFFSET = 0x80563804, 0x8E0
-local COPY_BASE = 0x80563768
 -- Without the headset's views (it has not reported them yet): the angle on each side.
 local FALLBACK_HALF = 65
 -- The widest the view opens a side (degrees); a headset that shows more is not culled.
@@ -83,20 +108,19 @@ local MAX_STEP = 2000
 local S = mem.scratch
 local MODE = S + 0x00   -- u32: 0 the game's planes, 1 this patch's
 local MAIN = S + 0x04   -- u32: the main camera's planes
-local COPY = S + 0x08   -- u32: their copy
-local PLANES = S + 0x10 -- 6 x 4 f32
-local CAVES = S + 0x80
+local PLANES = S + 0x10 -- 6 x 4 f32, the apex (+0x60) and the far bottom-left corner (+0x70)
+local CAVES = S + 0x90
 
--- A test's cave: when r3 is the camera's planes, this patch's; then the replaced instruction and
--- back. At the tests' entry r11 and r12 are free (neither reads them).
+-- A hook's cave: when its register holds the camera's planes, this patch's; then the replaced
+-- instruction and back. At the hooks r11 and r12 are free (none reads them before writing them).
 local function cave_text(hook)
   local hi = (S >> 16) & 0xFFFF
   if hi >= 0x8000 then hi = hi - 0x10000 end
   return string.format(
     "lis r12, %d\nori r12, r12, 0x%X\nlwz r11, 0x%X(r12)\ncmpwi r11, 0\nbeq keep\n" ..
-    "lwz r11, 0x%X(r12)\ncmpw r3, r11\nbeq swap\nlwz r11, 0x%X(r12)\ncmpw r3, r11\nbne keep\n" ..
-    "swap:\naddi r3, r12, 0x%X\nkeep:\n%s\nb `0x%X`\n",
-    hi, S & 0xFFFF, MODE - S, MAIN - S, COPY - S, PLANES - S, hook.replaced, hook.resume)
+    "lwz r11, 0x%X(r12)\ncmpw %s, r11\nbne keep\naddi %s, r12, 0x%X\nkeep:\n%s\nb `0x%X`\n",
+    hi, S & 0xFFFF, MODE - S, MAIN - S, hook.reg, hook.reg, PLANES - S, hook.replaced,
+    hook.address + 4)
 end
 
 local caves = nil
@@ -117,7 +141,7 @@ local function is_this_game()
       return false
     end
   end
-  for _, hook in ipairs({BOX, SPHERE}) do
+  for _, hook in ipairs(HOOKS) do
     local word = mem.u32(hook.address)
     if word ~= hook.original and not our_branch(word, hook.address) then
       return false
@@ -133,7 +157,7 @@ local function install()
   if not caves then
     caves = {}
     local at = CAVES
-    for _, hook in ipairs({BOX, SPHERE}) do
+    for _, hook in ipairs(HOOKS) do
       local words, err = asm.assemble(cave_text(hook), at)
       if not words then error("assembling a cave: " .. err) end
       caves[#caves + 1] = {address = at, words = words, hook = hook}
@@ -155,7 +179,7 @@ end
 
 local function uninstall()
   mem.write_u32(MODE, 0)
-  for _, hook in ipairs({BOX, SPHERE}) do
+  for _, hook in ipairs(HOOKS) do
     if our_branch(mem.u32(hook.address), hook.address) then
       mem.write_code(hook.address, hook.original)
     end
@@ -362,11 +386,14 @@ local function set_mode(mode, why)
   end
 end
 
--- Planes every object is inside.
-local function write_everything()
+-- Planes every object is inside (moved into a model's space, they are still: their normals are
+-- zero), and the camera's eye as their two points.
+local function write_everything(camera)
   for k = 0, 5 do
     mem.write_f32s(PLANES + k * 16, 0, 0, 0, 1e30)
   end
+  mem.write_f32s(PLANES + 0x60, camera.eye[1], camera.eye[2], camera.eye[3], 0)
+  mem.write_f32s(PLANES + 0x70, camera.eye[1], camera.eye[2], camera.eye[3], 0)
 end
 
 -- The planes of a view (frame rows in the camera's view space, its eyes there, tangents), from
@@ -413,6 +440,17 @@ local function write_view(camera, frame, eyes, tangents)
     end
     mem.write_f32s(PLANES + (k - 1) * 16, n[1], n[2], n[3], w)
   end
+  -- The two points the game moves with the planes into a model's space: the apex, and the far
+  -- plane's bottom-left corner (on the far, left and bottom planes).
+  local far_n = planes[2]
+  local dir = {tangents[1] * right[1] + tangents[3] * up[1] - back[1],
+               tangents[1] * right[2] + tangents[3] * up[2] - back[2],
+               tangents[1] * right[3] + tangents[3] * up[3] - back[3]}
+  local s = (dot(far_n, camera.eye) + camera.far - dot(far_n, apex)) / dot(far_n, dir)
+  if not (s > 0) or not finite(s) then return false end
+  mem.write_f32s(PLANES + 0x60, apex[1], apex[2], apex[3], 0)
+  mem.write_f32s(PLANES + 0x70, apex[1] + s * dir[1], apex[2] + s * dir[2], apex[3] + s * dir[3],
+                 0)
   return true
 end
 
@@ -431,16 +469,12 @@ function on_frame()
     install()
   end
   local main = mem.chain(MAIN_BASE, MAIN_OFFSET)
-  local copy = mem.chain(COPY_BASE, 0)
   local camera = game_camera(main)
   if not camera then
     set_mode(0, ": no camera")
     return
   end
   mem.write_u32(MAIN, main)
-  -- The copy only while it holds the same planes (another scene keeps other ones there).
-  local copy_camera = game_camera(copy)
-  mem.write_u32(COPY, copy_camera and copy or 0)
   -- The camera's last step, for the apex.
   if last_eye then
     local step = math.sqrt((camera.eye[1] - last_eye[1]) ^ 2 + (camera.eye[2] - last_eye[2]) ^ 2 +
@@ -451,13 +485,13 @@ function on_frame()
   end
   last_eye = camera.eye
   if settings.mode == 1 then
-    write_everything()
+    write_everything(camera)
     set_mode(2)
     return
   end
   local frame, eyes, tangents = headset_view()
   if frame == false then
-    write_everything()
+    write_everything(camera)
     set_mode(2, ": the headset shows more than " .. MAX_VIEW_HALF .. " degrees on a side")
     return
   end

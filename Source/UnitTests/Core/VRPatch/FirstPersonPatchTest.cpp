@@ -2757,10 +2757,14 @@ constexpr u32 SB_SCRATCH = 0x80002DF0;
 constexpr u32 SB_SCRATCH_SIZE = 0x200;
 constexpr u32 SB_MODE = SB_SCRATCH;
 constexpr u32 SB_PLANES = SB_SCRATCH + 0x10;
-// The box and sphere tests and the game's words there.
+// The box and sphere tests, the same with a mask of planes, the planes' copy, and the game's words
+// there.
 constexpr u32 SB_BOX = 0x801F4EE0, SB_BOX_WORD = 0x38000003;
 constexpr u32 SB_SPHERE = 0x801F4CA0, SB_SPHERE_WORD = 0xC0640000;
-// The camera's planes (reached through [80563804] + 0x8E0) and their copy ([80563768]).
+constexpr u32 SB_MASKED_BOX = 0x801F5020, SB_MASKED_SPHERE = 0x801F4DF0,
+              SB_MASKED_WORD = 0x2C050000;
+constexpr u32 SB_COPY_PLANES = 0x801F45D0, SB_COPY_PLANES_WORD = 0x38000002;
+// The camera's planes (reached through [80563804] + 0x8E0) and a model's copy ([80563768]).
 constexpr u32 SB_CAMERA = 0x80D00000, SB_COPY = 0x80D10000;
 // The camera: where it is, its far distance, its half angles.
 constexpr std::array<float, 3> SB_EYE = {1000.0f, 50.0f, -200.0f};
@@ -2772,18 +2776,31 @@ struct SpongeBobCulling
 {
   SpongeBobCulling()
   {
-    constexpr std::array<std::array<u32, 2>, 8> code = {{{0x801F4EE4, 0x38C00001},
-                                                         {0x801F4EF4, 0xC0830000},
-                                                         {0x801F4F54, 0xFC040040},
-                                                         {0x801F5008, 0x4200FEEC},
-                                                         {0x801F4CA4, 0x38000002},
-                                                         {0x801F4CC4, 0x7C641B78},
-                                                         {0x801BA7C0, 0x4803A721},
-                                                         {0x80234AA4, 0x4BFC043D}}};
+    constexpr std::array<std::array<u32, 2>, 18> code = {{{0x801F4EE4, 0x38C00001},
+                                                          {0x801F4EF4, 0xC0830000},
+                                                          {0x801F4F54, 0xFC040040},
+                                                          {0x801F5008, 0x4200FEEC},
+                                                          {0x801F4CA4, 0x38000002},
+                                                          {0x801F4CC4, 0x7C641B78},
+                                                          {0x801F5024, 0x38E00001},
+                                                          {0x801F5050, 0xC0830000},
+                                                          {0x801F4DF4, 0x9421FFE0},
+                                                          {0x801F4E44, 0xC0230000},
+                                                          {0x801F45D4, 0x7C852378},
+                                                          {0x801F4654, 0xC0440060},
+                                                          {0x801F4660, 0xC0A40070},
+                                                          {0x801F4BEC, 0x38A30070},
+                                                          {0x801F4BF4, 0x38A30060},
+                                                          {0x801BA7C0, 0x4803A721},
+                                                          {0x80234AA4, 0x4BFC043D},
+                                                          {0x8022AE38, 0x4BFCA0A8}}};
     for (const auto& word : code)
       memory.Write32(word[0], word[1]);
     memory.Write32(SB_BOX, SB_BOX_WORD);
     memory.Write32(SB_SPHERE, SB_SPHERE_WORD);
+    memory.Write32(SB_MASKED_BOX, SB_MASKED_WORD);
+    memory.Write32(SB_MASKED_SPHERE, SB_MASKED_WORD);
+    memory.Write32(SB_COPY_PLANES, SB_COPY_PLANES_WORD);
     memory.Write32(0x80563804, SB_CAMERA - 0x8E0);
     memory.Write32(0x80563768, SB_COPY);
     WriteCamera(SB_CAMERA);
@@ -2854,12 +2871,10 @@ struct SpongeBobCulling
 
   u32 Mode() const { return U32(SB_MODE); }
 
-  // The planes the box test reads when given these (the caves' choice).
+  // The planes a test reads, or the copy copies, when given these (the caves' choice).
   u32 PlanesFor(u32 planes) const
   {
-    const bool swapped =
-        Mode() != 0 && (planes == U32(SB_SCRATCH + 4) || planes == U32(SB_SCRATCH + 8));
-    return swapped ? SB_PLANES : planes;
+    return Mode() != 0 && planes == U32(SB_SCRATCH + 4) ? SB_PLANES : planes;
   }
 
   // Whether the game's box test culls a cube of half size r at p (in the game camera's view space,
@@ -2893,9 +2908,9 @@ struct SpongeBobCulling
   PatchScript script{"wide-culling"};
 };
 
-// A cave writes only r12 (lis, ori), r11 (lwz) and r3 (addi: the swap) before the replaced
-// instruction; then it branches back after the hook.
-void ExpectCave(const SpongeBobCulling& cull, u32 hook, u32 replaced)
+// A cave writes only r12 (lis, ori), r11 (lwz) and the planes' register (addi: the swap) before
+// the replaced instruction; then it branches back after the hook.
+void ExpectCave(const SpongeBobCulling& cull, u32 hook, u32 replaced, u32 reg = 3)
 {
   const u32 word = cull.U32(hook);
   ASSERT_EQ(word & 0xFC000003, 0x48000000u);
@@ -2913,7 +2928,7 @@ void ExpectCave(const SpongeBobCulling& cull, u32 hook, u32 replaced)
     else if (opcode == 32)
       EXPECT_EQ(d, 11u) << std::hex << at;
     else if (opcode == 14)
-      EXPECT_EQ(d, 3u) << std::hex << at;
+      EXPECT_EQ(d, reg) << std::hex << at;
     else
       EXPECT_TRUE(opcode == 11 || opcode == 31 || opcode == 16) << std::hex << at << " " << w;
     at += 4;
@@ -2932,19 +2947,25 @@ TEST(SpongeBobWideCullingPatch, HooksTheTestsAndRestores)
   EXPECT_EQ(cull.script.GetManifest().games, (std::vector<std::string>{"SBVE78"}));
   ExpectCave(cull, SB_BOX, SB_BOX_WORD);
   ExpectCave(cull, SB_SPHERE, SB_SPHERE_WORD);
+  ExpectCave(cull, SB_MASKED_BOX, SB_MASKED_WORD);
+  ExpectCave(cull, SB_MASKED_SPHERE, SB_MASKED_WORD);
+  ExpectCave(cull, SB_COPY_PLANES, SB_COPY_PLANES_WORD, 4);
   cull.Frame();
   EXPECT_EQ(cull.Mode(), 1u);
   EXPECT_EQ(cull.U32(SB_SCRATCH + 4), SB_CAMERA);
-  EXPECT_EQ(cull.U32(SB_SCRATCH + 8), SB_COPY);
   ASSERT_TRUE(cull.script.Call(Hook::OnUnload, cull.env)) << cull.script.Error();
   EXPECT_EQ(cull.U32(SB_BOX), SB_BOX_WORD);
   EXPECT_EQ(cull.U32(SB_SPHERE), SB_SPHERE_WORD);
+  EXPECT_EQ(cull.U32(SB_MASKED_BOX), SB_MASKED_WORD);
+  EXPECT_EQ(cull.U32(SB_MASKED_SPHERE), SB_MASKED_WORD);
+  EXPECT_EQ(cull.U32(SB_COPY_PLANES), SB_COPY_PLANES_WORD);
   EXPECT_EQ(cull.Mode(), 0u);
 }
 
 // The tests cull for the head: looking ahead, what both eyes show plus the extra angle (the game
 // camera shows 25 degrees on each side); turned right, an object on the camera's right is kept
-// and one straight ahead of the camera is not. Other planes than the camera's stay the game's.
+// and one straight ahead of the camera is not. Other planes than the camera's stay the game's: a
+// model's copy in its own space is not swapped (its source is, see CopiesItsPlanes).
 TEST(SpongeBobWideCullingPatch, CullsForTheHead)
 {
   SpongeBobCulling cull;
@@ -2970,8 +2991,8 @@ TEST(SpongeBobWideCullingPatch, CullsForTheHead)
   // The game's far distance, from the eye.
   EXPECT_FALSE(cull.Culls({0, 0, -SB_FAR + 100}, 1));
   EXPECT_TRUE(cull.Culls({0, 0, -SB_FAR - 100}, 1));
-  // The copy is swapped too; other planes are not.
-  EXPECT_FALSE(cull.Culls({100, 0, -50}, 1, SB_COPY));
+  // Other planes are not swapped, a model's copy among them.
+  EXPECT_TRUE(cull.Culls({100, 0, -50}, 1, SB_COPY));
   cull.WriteCamera(0x80D20000);
   EXPECT_TRUE(cull.Culls({100, 0, -50}, 1, 0x80D20000));
 
@@ -2990,6 +3011,49 @@ TEST(SpongeBobWideCullingPatch, CullsForTheHead)
   EXPECT_FALSE(cull.Culls({0, 0, -100}, 1));
   EXPECT_TRUE(cull.Culls({100, 0, 0}, 1));
   EXPECT_FALSE(cull.Culls({0, TanDeg(70) * 100, -95}, 0));
+}
+
+// The game copies the camera's planes before moving them into a model's space (its parts are
+// tested there): the copy takes this patch's planes, with the two points the move needs, the apex
+// on the near, right and top planes and the far bottom-left corner on the far, left and bottom
+// ones. Testing the parts against world-space planes culled the boats.
+TEST(SpongeBobWideCullingPatch, CopiesItsPlanes)
+{
+  SpongeBobCulling cull;
+  ASSERT_TRUE(cull.Load());
+  EXPECT_EQ(cull.PlanesFor(SB_CAMERA), SB_CAMERA);
+  const float s = std::sqrt(0.5f);
+  for (const auto& head : {std::array<float, 4>{0, 0, 0, 1}, std::array<float, 4>{0, -s, 0, s},
+                           std::array<float, 4>{0.3f, 0.2f, 0.1f, 0.927f}})
+  {
+    cull.input.head_view = {true, {0.1f, 0.05f, -0.2f}, head};
+    cull.Frame();
+    ASSERT_EQ(cull.PlanesFor(SB_CAMERA), SB_PLANES);
+    for (u32 k = 0; k < 6; ++k)
+    {
+      const u32 a = SB_PLANES + k * 16;
+      const u32 point = SB_PLANES + (k % 2 == 0 ? 0x60 : 0x70);
+      const float d = cull.F32(a) * cull.F32(point) + cull.F32(a + 4) * cull.F32(point + 4) +
+                      cull.F32(a + 8) * cull.F32(point + 8) - cull.F32(a + 12);
+      EXPECT_NEAR(d, 0.0f, 0.02f * std::max(1.0f, std::abs(cull.F32(a + 12)))) << k;
+    }
+    // The apex is half a meter (5 units) behind the eyes, which are 0.1, 0.05, -0.2 m (1, 0.5, -2
+    // units) from the camera.
+    const float dx = cull.F32(SB_PLANES + 0x60) - (SB_EYE[0] + 1.0f);
+    const float dy = cull.F32(SB_PLANES + 0x64) - (SB_EYE[1] + 0.5f);
+    const float dz = cull.F32(SB_PLANES + 0x68) - (SB_EYE[2] - 2.0f);
+    EXPECT_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), 5.0f, 0.01f);
+  }
+  // No culling: every plane keeps everything wherever the game moves it (zero normals).
+  cull.SetSetting("mode", 1);
+  cull.Frame();
+  for (u32 k = 0; k < 6; ++k)
+  {
+    EXPECT_EQ(cull.F32(SB_PLANES + k * 16), 0.0f);
+    EXPECT_EQ(cull.F32(SB_PLANES + k * 16 + 4), 0.0f);
+    EXPECT_EQ(cull.F32(SB_PLANES + k * 16 + 8), 0.0f);
+  }
+  EXPECT_EQ(cull.F32(SB_PLANES + 0x70), SB_EYE[0]);
 }
 
 // The planes are a game frame old when the game culls: the apex moves back by the camera's last
