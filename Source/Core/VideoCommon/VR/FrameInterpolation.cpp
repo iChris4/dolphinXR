@@ -830,6 +830,9 @@ struct State
   // Families (RetainedDraw::family_id) of meshes the game builds itself whose vertex count changes
   // (particle systems), with the frame where it last changed.
   std::unordered_map<u64, u64> unstable_families;
+  // The recent frames where a family's meshes lost their partners (a vertex count that changed),
+  // newest last: a family is unstable when that happens often.
+  std::unordered_map<u64, std::vector<u64>> family_changes;
   // Each viewport's camera travel (ViewportKey -> CameraTravel), to tell a cut from it.
   struct CameraTravel
   {
@@ -3390,7 +3393,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       e.combined = d.combined_id;
       e.geometry = d.geometry_id;
       e.stable = d.stable_id;
-      e.family = d.family_id;
+      // A mesh the game transforms itself is blended vertex by vertex, with a partner that has as
+      // many vertices: not paired by its family across sizes (Skies of Arcadia draws Vyse's legs
+      // in pieces of one material; a piece took the partner of another piece of its leg, and
+      // neither was blended).
+      e.family = d.cpu_vertices.empty() ? d.family_id : 0;
       // Meshes the game transforms itself only: their textures may be animated, and their vertex
       // count and topology say more than a matrix draw's.
       e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
@@ -3435,10 +3442,15 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     frame.sprite_meshes += d.sprites ? 1 : 0;
   }
 
-  // Meshes the game builds itself whose vertex count changed (particle systems): a family left with
-  // a mesh without a partner in both frames. Blended vertex by vertex only in the frames where the
-  // count holds, they would jump in the others: for a while they keep their frame's vertices.
+  // Meshes the game builds itself whose vertex count keeps changing (particle systems): a family
+  // left with a mesh without a partner in both frames, in at least 8 of the last 30 frames. Blended
+  // vertex by vertex only in the frames where the count holds, they would jump in the others: for a
+  // while they keep their frame's vertices. Not at the first change: Skies of Arcadia draws Vyse's
+  // legs in pieces of one material and cuts a leg anew every 10 to 30 frames, which left both legs
+  // unblended all the time.
   constexpr u64 UNSTABLE_FRAMES = 60;
+  constexpr u64 CHANGE_WINDOW = 30;
+  constexpr size_t UNSTABLE_CHANGES = 8;
   {
     std::vector<u64> unmatched_families;
     for (size_t i = 0; i < frame.draws.size(); ++i)
@@ -3461,12 +3473,22 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         if (!previous_matched[i] && d.interpolable && IsViewSpaceMesh(d) &&
             std::ranges::find(unmatched_families, d.family_id) != unmatched_families.end())
         {
-          s_state.unstable_families[d.family_id] = frame.sequence;
+          std::vector<u64>& changes = s_state.family_changes[d.family_id];
+          if (changes.empty() || changes.back() != frame.sequence)
+            changes.push_back(frame.sequence);
+          std::erase_if(changes, [&frame](u64 sequence) {
+            return frame.sequence - sequence >= CHANGE_WINDOW;
+          });
+          if (changes.size() >= UNSTABLE_CHANGES)
+            s_state.unstable_families[d.family_id] = frame.sequence;
         }
       }
     }
     std::erase_if(s_state.unstable_families, [&frame](const auto& entry) {
       return frame.sequence - entry.second >= UNSTABLE_FRAMES;
+    });
+    std::erase_if(s_state.family_changes, [&frame](const auto& entry) {
+      return entry.second.empty() || frame.sequence - entry.second.back() >= CHANGE_WINDOW;
     });
   }
 
@@ -4849,6 +4871,7 @@ void Shutdown()
   s.scene_ns = 0;
   s.scene_seal_us = 0;
   s.unstable_families.clear();
+  s.family_changes.clear();
   s.camera_travel.clear();
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
