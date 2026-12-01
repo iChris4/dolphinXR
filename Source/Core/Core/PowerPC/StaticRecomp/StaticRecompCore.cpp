@@ -83,10 +83,12 @@ bool RelModulesValid(const StaticRecompModuleDesc& desc)
     return false;
   for (u32 i = 0; i < desc.num_rel_modules; ++i)
   {
+    // DolphinXR: a module may have no code to compile (Sonic Adventure DX's model and motion
+    // modules); with movable RELs it is still listed, for the slots of the data it holds.
     const StaticRecompRelModule& module = desc.rel_modules[i];
     if (module.module_id == 0 || module.section_count == 0 ||
         module.section_info_offset < 0x40 || module.file_size < 0x40 ||
-        !module.sections || module.num_sections == 0)
+        (module.num_sections != 0 && !module.sections))
       return false;
     for (u32 j = 0; j < module.num_sections; ++j)
     {
@@ -481,6 +483,10 @@ void StaticRecompCore::LoadModule()
     }
   }
   m_active_rel_sections.clear();
+  m_rel_module_ids.clear();
+  for (u32 module_index = 0; module_index < desc->num_rel_modules; ++module_index)
+    m_rel_module_ids.emplace_back(desc->rel_modules[module_index].module_id, module_index);
+  std::sort(m_rel_module_ids.begin(), m_rel_module_ids.end());
   m_rel_mapping_generation = 0;
   m_failed_chunks = 0;
   m_lookup_ram_size = 0;

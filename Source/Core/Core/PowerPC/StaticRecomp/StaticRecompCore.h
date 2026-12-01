@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <string>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -225,6 +227,17 @@ private:
   bool m_rel_list_seen = false;
   u32 m_rel_list_head = 0;
   u32 m_rel_list_tail = 0;
+  // The descriptor's modules as (module id, index) pairs sorted by id: a header is only matched
+  // against the modules with its id (Sonic Adventure DX has 268 modules).
+  std::vector<std::pair<u32, u32>> m_rel_module_ids;
+  template <typename F>
+  void ForEachRelModuleWithId(u32 module_id, F&& f) const
+  {
+    auto it = std::lower_bound(m_rel_module_ids.begin(), m_rel_module_ids.end(),
+                               std::pair<u32, u32>{module_id, 0u});
+    for (; it != m_rel_module_ids.end() && it->first == module_id; ++it)
+      f(it->second);
+  }
   // A found REL section runs away from where it was recompiled: addresses need translating.
   // While none does (the REL recompiled at its load address, as build-module.sh --rel-base
   // does), REL chunks are looked up and hooked like main.dol's, at no cost per dispatch.

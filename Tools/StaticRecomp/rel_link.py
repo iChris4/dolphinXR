@@ -224,6 +224,7 @@ def link(in_dol, out_dol, symdir, paths):
     relocs = []  # (canonical address, kind, slot, addend)
     masks = set()  # canonical addresses of code words OSLink writes differently from here
     unsupported = 0
+    data_branches = 0
     for r in rels:
         for mod, entries in r.imports:
             for typ, sec, off, tsec, addend in entries:
@@ -258,9 +259,20 @@ def link(in_dol, out_dol, symdir, paths):
                                        addend))
                         masks.add(where & ~3)
                 elif typ in (R_PPC_REL24, R_PPC_REL14):
+                    into_data = False
                     if typ == R_PPC_REL24:
                         if not -0x2000000 <= target - where < 0x2000000:
-                            sys.exit(f'error: {r.name}: branch at {where:08X} cannot reach {target:08X}')
+                            if mod == 0 or target_module(r, mod).sections[tsec][2]:
+                                sys.exit(f'error: {r.name}: branch at {where:08X} cannot reach '
+                                         f'{target:08X}')
+                            # A call into another module's data or bss (Sonic Adventure DX's
+                            # cutscene modules call into _Main's bss): there is no code to compile
+                            # there, and the canonical data is out of reach. Branch to the section's
+                            # own start instead and leave the word unmasked: the chunk never
+                            # matches RAM and runs in the interpreter, which branches as linked.
+                            data_branches += 1
+                            into_data = True
+                            target = r.canon[sec]
                         w = struct.unpack_from('>I', buf, off)[0]
                         w = (w & 0xFC000003) | ((target - where) & 0x03FFFFFC)
                     else:
@@ -268,7 +280,7 @@ def link(in_dol, out_dol, symdir, paths):
                         w = (w & 0xFFFF0003) | ((target - where) & 0xFFFC)
                     struct.pack_into('>I', buf, off, w)
                     # Within its own section a branch reads the same wherever the module is.
-                    if exe and not (mod == r.id and tsec == sec):
+                    if exe and not (mod == r.id and tsec == sec) and not into_data:
                         masks.add(where & ~3)
                 elif typ in (R_PPC_ADDR24, R_PPC_ADDR14):
                     sys.exit(f'error: {r.name}: absolute branch relocation at {sec}:{off:X}')
@@ -277,6 +289,9 @@ def link(in_dol, out_dol, symdir, paths):
     if unsupported:
         print(f'warning: {unsupported} address word(s) in code are compiled as linked here',
               file=sys.stderr)
+    if data_branches:
+        print(f'note: {data_branches} branch(es) into data out of canonical reach: their chunks '
+              'run in the interpreter', file=sys.stderr)
     # The padding after each code section, up to the next one's 32-byte boundary, belongs to the
     # section's last chunk: zeros here, whatever follows the section in RAM when the game links it.
     for r in rels:

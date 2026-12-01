@@ -96,19 +96,18 @@ void StaticRecompCore::RefreshRelSections()
     if (link < 0x80000000u || link - 0x80000000u + 0x40u > m_guest.ram_size)
       break;
     const u32 header_offset = link - 0x80000000u;
-    for (u32 module_index = 0; module_index < m_module->num_rel_modules; ++module_index)
-    {
+    ForEachRelModuleWithId(ReadGuestBE32(m_guest.ram + header_offset), [&](u32 module_index) {
       if (!module_found[module_index] &&
           MatchRelHeader(m_module->rel_modules[module_index], header_offset, &discovered))
       {
         module_found[module_index] = true;
         header_offsets[module_index] = header_offset;
       }
-    }
+    });
     link = ReadGuestBE32(m_guest.ram + header_offset + 4);
   }
 
-  if (discovered.empty())
+  if (std::none_of(module_found.begin(), module_found.end(), [](bool found) { return found; }))
   {
     // No listed module of ours (or no list): scan RAM for the headers, rarely, and look again at
     // the next miss rather than trusting this list.
@@ -116,18 +115,23 @@ void StaticRecompCore::RefreshRelSections()
     if (now - m_rel_last_ram_scan < REL_RAM_SCAN_INTERVAL)
       return;
     m_rel_last_ram_scan = now;
-    for (u32 module_index = 0; module_index < m_module->num_rel_modules; ++module_index)
+    // One pass over RAM; a word that is one of the modules' ids is tried as their header (each
+    // module takes the first match). A pass per module took seconds with Sonic Adventure DX's
+    // 268 modules, on every scan until its first module was linked.
+    const u32 max_id = m_rel_module_ids.empty() ? 0 : m_rel_module_ids.back().first;
+    for (u32 candidate = 0; static_cast<u64>(candidate) + 0x40u <= m_guest.ram_size;
+         candidate += 4)
     {
-      const StaticRecompRelModule& module = m_module->rel_modules[module_index];
-      for (u32 candidate = 0; static_cast<u64>(candidate) + 0x40u <= m_guest.ram_size;
-           candidate += 4)
-      {
-        if (MatchRelHeader(module, candidate, &discovered))
+      const u32 word = ReadGuestBE32(m_guest.ram + candidate);
+      if (word == 0 || word > max_id)
+        continue;
+      ForEachRelModuleWithId(word, [&](u32 module_index) {
+        if (header_offsets[module_index] == ~0u &&
+            MatchRelHeader(m_module->rel_modules[module_index], candidate, &discovered))
         {
           header_offsets[module_index] = candidate;
-          break;
         }
-      }
+      });
     }
   }
   else

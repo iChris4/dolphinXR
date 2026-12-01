@@ -28,7 +28,8 @@
 #                fze.*.rel, and fze.main.rel, which the game assembles in memory: dump it with
 #                STATICRECOMP_REL_DUMP_DIR/STATICRECOMP_REL_DUMP_PCS). rel_link.py links them all at
 #                canonical addresses after main.dol, DolRecomp compiles them there, and their code
-#                runs wherever the game links them. Not with --rel.
+#                runs wherever the game links them. Not with --rel. Compressed RELs are given
+#                unpacked: Sonic Adventure DX's _*.rel (SaCompGC) with sacomp_unpack.c.
 #   --rel-symbols  per-module function symbols (dtk's <module>.txt and <module>.splits.txt), so
 #                that functions only called through pointers get chunks of their own
 #
