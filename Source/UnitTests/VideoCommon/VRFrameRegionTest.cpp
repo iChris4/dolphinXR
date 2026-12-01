@@ -590,6 +590,36 @@ TEST(VRFrameRegion, PaneCopiedToATextureIsRenderToTexture)
             VR::VRViewportClass::SplitScreen);
 }
 
+// SpongeBob's Boating Bash renders its shadow map from the light in a 504x504 pane 4 pixels in from
+// the EFB's corner, then copies 512x512 from the corner: a render target, drawn with the game's
+// projection, not the left half of a split screen. A band wider than 8 pixels, or a copy away from
+// the corner, is not one.
+TEST(VRFrameRegion, PaneInsideACopiedGuardBandIsRenderToTexture)
+{
+  VR::ResetVRFrameRegion();
+  LatchDisplayRegion(640, 480);
+  const Viewport shadow_map = MakeViewport(346, 346, 504, 504);
+  const VR::VRScissor shadow_scissor = ScissorOf(346, 346, 504, 504);
+  EXPECT_EQ(VR::ClassifyVRViewport(shadow_map, shadow_scissor, 342, 342),
+            VR::VRViewportClass::SplitScreen);
+  VR::NotifyVRTextureCopyRegion(0, 0, 512, 512);
+  VR::NotifyVRXFBCopyRegion(0, 0, 640, 480);
+  EXPECT_EQ(VR::ClassifyVRViewport(shadow_map, shadow_scissor, 342, 342),
+            VR::VRViewportClass::RenderToTexture);
+  // 12 pixels in: not a guard band.
+  EXPECT_EQ(VR::ClassifyVRViewport(MakeViewport(354, 354, 488, 488), ScissorOf(354, 354, 488, 488),
+                                   342, 342),
+            VR::VRViewportClass::SplitScreen);
+
+  VR::ResetVRFrameRegion();
+  LatchDisplayRegion(640, 480);
+  VR::NotifyVRTextureCopyRegion(4, 4, 512, 512);
+  VR::NotifyVRXFBCopyRegion(0, 0, 640, 480);
+  EXPECT_EQ(VR::ClassifyVRViewport(MakeViewport(350, 350, 504, 504), ScissorOf(350, 350, 504, 504),
+                                   342, 342),
+            VR::VRViewportClass::SplitScreen);
+}
+
 // Wii Sports Resort draws the textures that light its Miis in a full-width 608x72 band under its
 // 456-line frame: outside the displayed region, not a letterboxed scene.
 TEST(VRFrameRegion, FullWidthBandUnderTheFrameIsOffscreen)

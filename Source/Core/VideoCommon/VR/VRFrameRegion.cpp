@@ -59,15 +59,20 @@ bool SameRegion(const VRFrameRegion& a, const VRFrameRegion& b)
 
 // Whether the viewport is a pane at the EFB's top-left corner which one of the last completed
 // frames copied whole to a texture: Wii Sports' Boxing draws each boxer of its "VS" screen in a
-// 350x456 pane there, blurs it and copies it, then composes both copies on the screen.
+// 350x456 pane there, blurs it and copies it, then composes both copies on the screen. Also a pane
+// inside such a copy with a band of up to COPIED_PANE_GUARD pixels around it: SpongeBob's Boating
+// Bash renders its shadow map in a 504x504 pane 4 pixels in from the corner and copies 512x512.
+constexpr int COPIED_PANE_GUARD = 8;
+
 bool IsCopiedPane(const Viewport& v, int x_off, int y_off)
 {
   const int left = static_cast<int>(std::lround(v.xOrig - std::fabs(v.wd))) - x_off;
   const int top = static_cast<int>(std::lround(v.yOrig - std::fabs(v.ht))) - y_off;
   const int right = left + static_cast<int>(std::lround(2.0f * std::fabs(v.wd)));
   const int bottom = top + static_cast<int>(std::lround(2.0f * std::fabs(v.ht)));
-  if (std::abs(left) > 1 || std::abs(top) > 1)
+  if (left < -1 || top < -1 || left > COPIED_PANE_GUARD + 1 || top > COPIED_PANE_GUARD + 1)
     return false;
+  const auto guard = [](int inside) { return inside >= 0 && inside <= COPIED_PANE_GUARD; };
   for (const TextureCopies& frame_copies : s_recent_texture_copies)
   {
     for (size_t i = 0; i < frame_copies.count; ++i)
@@ -75,6 +80,11 @@ bool IsCopiedPane(const Viewport& v, int x_off, int y_off)
       const MathUtil::Rectangle<int>& copy = frame_copies.rects[i];
       if (std::abs(copy.left - left) <= 1 && std::abs(copy.top - top) <= 1 &&
           std::abs(copy.right - right) <= 1 && std::abs(copy.bottom - bottom) <= 1)
+      {
+        return true;
+      }
+      if (std::abs(copy.left) <= 1 && std::abs(copy.top) <= 1 && guard(left - copy.left) &&
+          guard(top - copy.top) && guard(copy.right - right) && guard(copy.bottom - bottom))
       {
         return true;
       }
