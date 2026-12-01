@@ -491,6 +491,7 @@ void StaticRecompCore::LoadModule()
   // bases, so a module that has the layout and cannot use it does not run at all.
   m_rel_layout = nullptr;
   m_rel_movable = false;
+  m_lookup_canon_start = 0;
   m_lookup_canon_size = 0;
   if (const auto get_layout =
           m_library.IsOpen() ? reinterpret_cast<StaticRecompGetRelLayoutFn>(
@@ -505,10 +506,35 @@ void StaticRecompCore::LoadModule()
       m_module_active = false;
       return reject("malformed movable REL layout");
     }
+    // The modules' canonical code: where the chunk lookup finds it. Never in MEM1 or MEM2, where
+    // run-time addresses are looked up.
+    u64 canon_start = ~0ull, canon_end = 0;
+    for (u32 i = 0; i < desc->num_rel_modules; ++i)
+    {
+      for (u32 j = 0; j < desc->rel_modules[i].num_sections; ++j)
+      {
+        const StaticRecompRelSection& section = desc->rel_modules[i].sections[j];
+        canon_start = std::min<u64>(canon_start, section.linked_start);
+        canon_end = std::max<u64>(canon_end, u64{section.linked_start} + section.size);
+      }
+    }
+    const auto overlaps = [&](u64 start, u64 size) {
+      return canon_start < start + size && start < canon_end;
+    };
+    auto& memory = m_system.GetMemory();
+    if (canon_end <= canon_start || overlaps(0x80000000ull, memory.GetRamSizeReal()) ||
+        overlaps(0x90000000ull, memory.GetExRamSizeReal()))
+    {
+      m_module = nullptr;
+      m_module_active = false;
+      return reject(fmt::format("movable REL code at [{:08x},{:08x}) overlaps guest RAM",
+                                canon_start, canon_end));
+    }
     m_rel_layout = layout;
     m_rel_movable = true;
     std::fill(layout->bases, layout->bases + layout->num_slots, 0u);
-    m_lookup_canon_size = 0x00800000u;
+    m_lookup_canon_start = static_cast<u32>(canon_start & ~3ull);
+    m_lookup_canon_size = static_cast<u32>(canon_end - (canon_start & ~3ull));
     NOTICE_LOG_FMT(POWERPC, "StaticRecomp: {} REL(s) compiled at canonical addresses, {} slots",
                    desc->num_rel_modules, layout->num_slots);
   }

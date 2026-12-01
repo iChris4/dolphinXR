@@ -275,6 +275,15 @@ def main() -> int:
             modules, slot_count = canon
             f.write("#define MODULE_REL_MOVABLE 1\n")
             f.write(f"#define MODULE_REL_SLOT_COUNT {max(slot_count, 1)}u\n")
+            # All modules' canonical code, where no run-time pc is: above RAM, or below
+            # 0x80000000 when there is too much of it (rel_link.py).
+            code = [(start, start + size) for m in modules for _, _, start, size, exe, _ in m[7] if exe]
+            f.write(f"#define MODULE_REL_CANON_START 0x{min(a for a, _ in code):08X}u\n")
+            f.write(f"#define MODULE_REL_CANON_SIZE 0x{max(b for _, b in code) - min(a for a, _ in code):08X}u\n")
+            code_slots = sorted(slot for m in modules for slot, _, _, _, exe, _ in m[7] if exe)
+            f.write("static const u32 s_rel_code_slots[] = {" +
+                    ", ".join(f"{slot}u" for slot in code_slots) + "};\n")
+            f.write(f"#define MODULE_REL_CODE_SLOT_COUNT {len(code_slots)}u\n")
             f.write("static const StaticRecompRelSection s_rel_sections[] = {\n")
             for mid, _, _, _, _, _, _, secs in modules:
                 for slot, index, start, size, exe, _ in secs:

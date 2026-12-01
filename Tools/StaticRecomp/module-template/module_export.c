@@ -28,8 +28,6 @@ char* dolrecomp_stack_floor;
 // Modules compiled at canonical addresses (rel_link.py): the run-time start of each of their
 // sections, which their code reads (DolRecomp --rel-layout) and the chassis writes.
 u32 dolrecomp_rel_base[MODULE_REL_SLOT_COUNT];
-#define MODULE_REL_CANON_START 0x81800000u
-#define MODULE_REL_CANON_SIZE 0x00800000u
 
 static u32 chunk_index_search(u32 address)
 {
@@ -48,11 +46,11 @@ static u32 chunk_index_search(u32 address)
 // The canonical address of a run-time address in a linked module's code, or 0.
 static u32 rel_canonical(u32 address)
 {
-    for (u32 slot = 0; slot < MODULE_REL_SLOT_COUNT; ++slot)
+    for (u32 i = 0; i < MODULE_REL_CODE_SLOT_COUNT; ++i)
     {
+        const u32 slot = s_rel_code_slots[i];
         const StaticRecompRelSlot* s = &s_rel_slots[slot];
-        if (s->canonical_start - MODULE_REL_CANON_START < MODULE_REL_CANON_SIZE &&
-            dolrecomp_rel_base[slot] != 0 && address - dolrecomp_rel_base[slot] < s->size)
+        if (dolrecomp_rel_base[slot] != 0 && address - dolrecomp_rel_base[slot] < s->size)
             return s->canonical_start + (address - dolrecomp_rel_base[slot]);
     }
     return 0;

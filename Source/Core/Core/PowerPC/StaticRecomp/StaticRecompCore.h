@@ -236,6 +236,13 @@ private:
   const StaticRecompRelLayout* m_rel_layout = nullptr;
   bool m_rel_movable = false;
   void UpdateRelBases(const std::vector<u32>& header_offsets);
+  // A linked module with a section still at 0: OSLink enqueues a module before it writes its
+  // sections' addresses (the bss last), so a refresh in between sees the bss at 0 (Sonic Adventure
+  // 2 Battle's advertise module: its code then wrote its 400 KB of bss at address 0 and the title
+  // screen came up as noise). The list is read again, and before a module chunk first runs, until
+  // every base is known (a bounded number of times per change, in case one never is).
+  bool m_rel_bases_incomplete = false;
+  u32 m_rel_incomplete_rereads = 0;
   bool LineInActiveRelCode(u32 address) const
   {
     for (const ActiveRelSection& section : m_active_rel_sections)
@@ -255,7 +262,9 @@ private:
   std::vector<int> m_chunk_lookup_table;
   u32 m_lookup_ram_size = 0;
   u32 m_lookup_exram_size = 0;
-  // Canonical REL code (0x81800000, past MEM1) of a movable-REL module, after RAM and EXRAM.
+  // Canonical REL code of a movable-REL module (past MEM1, or below 0x80000000 when big), after
+  // RAM and EXRAM. It never overlaps either.
+  u32 m_lookup_canon_start = 0;
   u32 m_lookup_canon_size = 0;
   int GetAddressLookupIndex(u32 address) const;
   void InitLookupTable(u32 ram_size, u32 exram_size);

@@ -802,10 +802,10 @@ index 55122bd..f05dad6 100644
  
  #endif
 diff --git a/src/backend/emitter.c b/src/backend/emitter.c
-index 1cae76f..7fcc07a 100644
+index 1cae76f..1034eb3 100644
 --- a/src/backend/emitter.c
 +++ b/src/backend/emitter.c
-@@ -4,6 +4,179 @@
+@@ -4,6 +4,188 @@
  #include "emitter.h"
  #include "backend/c_cfg.h"
  
@@ -835,6 +835,10 @@ index 1cae76f..7fcc07a 100644
 +static u32 g_rel_code_slot_count = 0;
 +static RelReloc* g_rel_relocs = NULL;
 +static u32 g_rel_reloc_count = 0;
++/* All modules' canonical code (rel_link.py puts it above RAM, or below 0x80000000 when it is too
++ * big for the room there): no run-time pc is in it. */
++static u32 g_rel_code_start = 0;
++static u32 g_rel_code_size = 0;
 +/* The instruction being emitted, its relocation and whether an emitter used it. */
 +/* Per thread: codegen.c emits chunks on worker threads. */
 +static _Thread_local const RelReloc* g_cur_reloc = NULL;
@@ -881,6 +885,11 @@ index 1cae76f..7fcc07a 100644
 +    }
 +    fclose(layout);
 +    qsort(g_rel_code_slots, g_rel_code_slot_count, sizeof(RelCodeSlot), compare_code_slots);
++    if (g_rel_code_slot_count) {
++        const RelCodeSlot* last = &g_rel_code_slots[g_rel_code_slot_count - 1u];
++        g_rel_code_start = g_rel_code_slots[0].start;
++        g_rel_code_size = last->start + last->size - g_rel_code_start;
++    }
 +
 +    if (relocs_path) {
 +        FILE* relocs = fopen(relocs_path, "r");
@@ -985,7 +994,7 @@ index 1cae76f..7fcc07a 100644
  static u32 cr_field_shift(u8 crf) {
      return 4u * (7u - (u32)crf);
  }
-@@ -90,6 +263,14 @@ static void emit_fcompare(FILE* out, const PPCInst* inst) {
+@@ -90,6 +272,14 @@ static void emit_fcompare(FILE* out, const PPCInst* inst) {
  }
  
  static void emit_dform_ea(FILE* out, u8 ra, s16 simm, bool update) {
@@ -1000,7 +1009,7 @@ index 1cae76f..7fcc07a 100644
      if (ra == 0 && !update) {
          fprintf(out, "(u32)(s32)(%d)", (int)simm);
      } else {
-@@ -247,9 +428,9 @@ static void emit_psq_load(FILE* out, const PPCInst* inst, bool indexed,
+@@ -247,9 +437,9 @@ static void emit_psq_load(FILE* out, const PPCInst* inst, bool indexed,
          emit_dform_ea(out, inst->rA, inst->simm, update);
      }
      fprintf(out, ";\n");
@@ -1012,7 +1021,7 @@ index 1cae76f..7fcc07a 100644
      fprintf(out, "        if (ctx->exception) return;\n");
      if (update) {
          fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
-@@ -267,9 +448,9 @@ static void emit_psq_store(FILE* out, const PPCInst* inst, bool indexed,
+@@ -267,9 +457,9 @@ static void emit_psq_store(FILE* out, const PPCInst* inst, bool indexed,
          emit_dform_ea(out, inst->rA, inst->simm, update);
      }
      fprintf(out, ";\n");
@@ -1024,7 +1033,7 @@ index 1cae76f..7fcc07a 100644
      fprintf(out, "        if (ctx->exception) return;\n");
      if (update) {
          fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
-@@ -317,6 +498,18 @@ static bool branch_target_is_local(u32 func_start, u32 func_end, u32 target) {
+@@ -317,6 +507,18 @@ static bool branch_target_is_local(u32 func_start, u32 func_end, u32 target) {
  // branch takes the safe return-to-chassis path.
  static const u32* g_chunk_starts = NULL;
  static u32 g_chunk_count = 0;
@@ -1043,7 +1052,7 @@ index 1cae76f..7fcc07a 100644
  
  void emit_set_chunk_table(const u32* starts, u32 count) {
      g_chunk_starts = count ? starts : NULL;
-@@ -340,6 +533,93 @@ static u32 chunk_start_for(u32 addr) {
+@@ -340,6 +542,93 @@ static u32 chunk_start_for(u32 addr) {
      return lo ? g_chunk_starts[lo - 1u] : 0;
  }
  
@@ -1137,7 +1146,7 @@ index 1cae76f..7fcc07a 100644
  
  // A cross-chunk `bl` whose target chunk is known: call it directly instead of
  // returning to the chassis. The chassis round trip costs two rel-section scans,
-@@ -363,13 +643,19 @@ static bool emit_cross_chunk_call(FILE* out, const PPCInst* inst,
+@@ -363,13 +652,19 @@ static bool emit_cross_chunk_call(FILE* out, const PPCInst* inst,
      if (!branch_target_is_local(func_start, func_end, continuation))
          return false;
  
@@ -1161,7 +1170,7 @@ index 1cae76f..7fcc07a 100644
      fprintf(out, "            }\n");
      fprintf(out, "            return;\n");
      return true;
-@@ -381,17 +667,17 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+@@ -381,17 +676,17 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
      bool local_backward = local_target && inst->branch_target <= inst->address;
  
      if (inst->lk) {
@@ -1182,7 +1191,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "            return;\n");
          }
          return;
-@@ -399,18 +685,18 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+@@ -399,18 +694,18 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
      if (local_backward) {
          if (direct_backedge) {
              fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {\n");
@@ -1205,7 +1214,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "            return;\n");
      }
  }
-@@ -418,19 +704,41 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+@@ -418,19 +713,41 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
  static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
                                  const char* target_expr,
                                  bool route_local_returns,
@@ -1251,7 +1260,7 @@ index 1cae76f..7fcc07a 100644
      fprintf(out, "        }\n");
      fprintf(out, "    }\n");
  }
-@@ -485,6 +793,7 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -485,6 +802,7 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "\n"
          "#define DOLRECOMP_CPU_%s 1\n"
          "#define DOLRECOMP_CPU_NAME \"%s\"\n"
@@ -1259,7 +1268,7 @@ index 1cae76f..7fcc07a 100644
          "\n"
          "#include <string.h>\n"
          "#include <math.h>\n"
-@@ -508,6 +817,18 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -508,6 +826,18 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "#ifndef DOLRECOMP_C_MAX_CALL_DEPTH\n"
          "#define DOLRECOMP_C_MAX_CALL_DEPTH 24\n"
          "#endif\n"
@@ -1278,7 +1287,7 @@ index 1cae76f..7fcc07a 100644
          "extern unsigned dolrecomp_call_depth;\n"
          "static inline int dolrecomp_call_enter(void) {\n"
          "    if (dolrecomp_call_depth >= (unsigned)DOLRECOMP_C_MAX_CALL_DEPTH)\n"
-@@ -519,14 +840,26 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -519,14 +849,26 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "    if (dolrecomp_call_depth)\n"
          "        dolrecomp_call_depth--;\n"
          "}\n"
@@ -1306,7 +1315,7 @@ index 1cae76f..7fcc07a 100644
          "    u64 x = bits;\n"
          "    u64 exp = (x >> 23) & 0xFFu;\n"
          "    u64 frac = x & 0x007FFFFFu;\n"
-@@ -555,6 +888,15 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -555,6 +897,15 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          "    return value;\n"
          "}\n"
          "\n"
@@ -1322,7 +1331,7 @@ index 1cae76f..7fcc07a 100644
          "static inline u32 dolrecomp_f32_to_bits(f64 value) {\n"
          "    u64 bits;\n"
          "    memcpy(&bits, &value, sizeof(bits));\n"
-@@ -597,7 +939,20 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+@@ -597,7 +948,20 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
          ,
          emit_cpu_label(cpu),
          emit_cpu_macro(cpu),
@@ -1331,20 +1340,20 @@ index 1cae76f..7fcc07a 100644
 +        g_function_chunks_emit ? "#define DOLRECOMP_FUNCTION_CHUNKS 1\n" : "");
 +    if (g_rel_code_slot_count) {
 +        fprintf(out,
-+            "/* DolphinXR --rel-layout: modules compiled at canonical addresses (code from 0x81800000)\n"
++            "/* DolphinXR --rel-layout: modules compiled at canonical addresses (their code here)\n"
 +            "   run wherever the game links them: the runtime keeps each module section's run-time\n"
 +            "   start in dolrecomp_rel_base[slot] (rel_link.py's .rels). A module function's entry\n"
 +            "   switch takes either its run-time or its canonical address. */\n"
 +            "extern u32 dolrecomp_rel_base[];\n"
 +            "#define DOLRECOMP_REL_CANON(pc, slot, canon) \\\n"
-+            "    ((u32)((pc) - 0x81800000u) < 0x00800000u ? (u32)(pc) \\\n"
-+            "                                             : (u32)(pc) - dolrecomp_rel_base[slot] + (canon))\n"
-+            "\n");
++            "    ((u32)((pc) - 0x%08Xu) < 0x%08Xu ? (u32)(pc) \\\n"
++            "                                     : (u32)(pc) - dolrecomp_rel_base[slot] + (canon))\n"
++            "\n", g_rel_code_start, g_rel_code_size);
 +    }
  }
  
  void emit_header(FILE* out) {
-@@ -608,10 +963,33 @@ void emit_footer(FILE* out) {
+@@ -608,10 +972,33 @@ void emit_footer(FILE* out) {
      fprintf(out, "\n#endif /* RECOMP_GENERATED_H */\n\n// end\n");
  }
  
@@ -1378,7 +1387,7 @@ index 1cae76f..7fcc07a 100644
      char disasm[64];
      ppc_disasm(disasm, sizeof(disasm), inst);
      fprintf(out, "    // %08X: %s\n", inst->address, disasm);
-@@ -622,7 +1000,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -622,7 +1009,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      }
  
      if (ppc_op_uses_fpu(inst->op))
@@ -1387,7 +1396,7 @@ index 1cae76f..7fcc07a 100644
  
      switch (inst->op) {
      case PPC_OP_MULLI:
-@@ -640,7 +1018,14 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -640,7 +1027,14 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_ADDI:
@@ -1403,7 +1412,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%d);\n",
                      inst->rD, (int)inst->simm);
          } else {
-@@ -653,7 +1038,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -653,7 +1047,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_ADDIC_DOT:
          fprintf(out, "    {\n");
          fprintf(out, "        u64 a = ctx->gpr[%u];\n", inst->rA);
@@ -1415,7 +1424,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "        u64 res = a + b;\n");
          fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
          fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
-@@ -664,7 +1052,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -664,7 +1061,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_ADDIS:
@@ -1435,7 +1444,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%d) << 16);\n",
                      inst->rD, (int)inst->simm);
          } else {
-@@ -712,7 +1111,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -712,7 +1120,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_ORI:
@@ -1447,7 +1456,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "    // nop\n");
          } else {
              fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | 0x%04Xu;\n",
-@@ -721,6 +1123,16 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -721,6 +1132,16 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_ORIS:
@@ -1464,7 +1473,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (0x%04Xu << 16);\n",
                  inst->rA, inst->rS, inst->uimm);
          break;
-@@ -992,10 +1404,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -992,10 +1413,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
  
      case PPC_OP_CNTLZW:
          fprintf(out, "    {\n");
@@ -1477,7 +1486,7 @@ index 1cae76f..7fcc07a 100644
          emit_record_if_needed(out, inst, inst->rA);
          fprintf(out, "    }\n");
          break;
-@@ -1530,8 +1940,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1530,8 +1949,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
              fprintf(out, "        for (u32 r = 0; r < reg_count; r++) {\n");
              fprintf(out, "            u32 reg = (%uu + r) & 31u;\n", inst->rD);
              fprintf(out, "            if (reg == %uu || reg == %uu) {\n", inst->rA, inst->rB);
@@ -1488,7 +1497,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "                return;\n");
              fprintf(out, "            }\n");
              fprintf(out, "        }\n");
-@@ -1602,7 +2012,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1602,7 +2021,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -1497,7 +1506,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "        if (ctx->exception) return;\n");
          fprintf(out, "    }\n");
          break;
-@@ -1611,8 +2021,29 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1611,8 +2030,29 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_DCBF:
      case PPC_OP_DCBI:
      case PPC_OP_ICBI:
@@ -1529,7 +1538,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    return;\n");
          break;
  
-@@ -1662,17 +2093,17 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1662,17 +2102,17 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
  
      case PPC_OP_BCLR:
          emit_dynamic_branch(out, inst, "ctx->lr & ~3u",
@@ -1550,7 +1559,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "        return;\n");
          fprintf(out, "    }\n");
          break;
-@@ -1680,18 +2111,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1680,18 +2120,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      case PPC_OP_TW:
          fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], ctx->gpr[%u])) {\n",
                  inst->to, inst->rA, inst->rB);
@@ -1572,7 +1581,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    return;\n");
          break;
  
-@@ -1772,8 +2203,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1772,8 +2212,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          break;
  
      case PPC_OP_MFTB:
@@ -1583,7 +1592,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    if (ctx->exception) return;\n");
          break;
  
-@@ -1786,8 +2217,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1786,8 +2226,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 27: fprintf(out, "    ctx->gpr[%u] = ctx->srr1;\n", inst->rD); break;
          case 268:
          case 269:
@@ -1594,7 +1603,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "    if (ctx->exception) return;\n");
              break;
          case 912: fprintf(out, "    ctx->gpr[%u] = ctx->gqr[0];\n", inst->rD); break;
-@@ -1801,8 +2232,23 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1801,8 +2241,23 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 282: fprintf(out, "    ctx->gpr[%u] = ctx->ear;\n", inst->rD); break;
          case 920: fprintf(out, "    ctx->gpr[%u] = ctx->hid2;\n", inst->rD); break;
          default:
@@ -1620,7 +1629,7 @@ index 1cae76f..7fcc07a 100644
              fprintf(out, "    return;\n");
              break;
          }
-@@ -1826,15 +2272,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1826,15 +2281,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          case 919: fprintf(out, "    ctx->gqr[7] = ctx->gpr[%u];\n", inst->rS); break;
          case 920: fprintf(out, "    ctx->hid2 = ctx->gpr[%u];\n", inst->rS); break;
          default:
@@ -1639,7 +1648,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    if (ctx->exception) return;\n");
          break;
  
-@@ -1850,7 +2296,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1850,7 +2305,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -1648,7 +1657,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "        if (ctx->exception) return;\n");
          fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
          fprintf(out, "    }\n");
-@@ -1861,15 +2307,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+@@ -1861,15 +2316,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
          fprintf(out, "        u32 ea = ");
          emit_xform_ea(out, inst->rA, inst->rB, false);
          fprintf(out, ";\n");
@@ -1668,7 +1677,7 @@ index 1cae76f..7fcc07a 100644
          fprintf(out, "    return;\n");
          break;
      }
-@@ -1892,11 +2338,11 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
+@@ -1892,11 +2347,11 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
      fprintf(out, "    ctx->downcount -= %u;\n", cfg->block_cycles[first]);
      for (u32 i = first; i <= last; ++i) {
          if (cfg->materialize_pc[i])
@@ -1682,7 +1691,7 @@ index 1cae76f..7fcc07a 100644
      fprintf(out, "}\n\n");
  }
  
-@@ -1921,7 +2367,9 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1921,7 +2376,9 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
      }
  
      fprintf(out, "void func_%08X(CPUState* ctx) {\n", func_addr);
@@ -1693,7 +1702,7 @@ index 1cae76f..7fcc07a 100644
      for (u32 i = 0; i < count; i++) {
          fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
                  insts[i].address, insts[i].address);
-@@ -1935,14 +2383,14 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1935,14 +2392,14 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
              u32 continuation = insts[cfg.loop_ends[i]].address + 4u;
              fprintf(out, "    loop_%08X(ctx);\n", insts[i].address);
              if (continuation < func_end) {
@@ -1711,7 +1720,7 @@ index 1cae76f..7fcc07a 100644
          if (cfg.leaders[i] && cfg.block_cycles[i] != 0)
              fprintf(out, "    ctx->downcount -= %u;\n", cfg.block_cycles[i]);
          emit_instruction_with_range(
-@@ -1951,12 +2399,13 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+@@ -1951,12 +2408,13 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
              has_local_returns);
      }
  

@@ -43,11 +43,13 @@ import re
 import struct
 import sys
 
-# Canonical layout: above the 24 MB of RAM, where no guest address points. The code stays within a
-# relative branch (32 MB) of the DOL's; data and bss go anywhere, since nothing runs there.
-TEXT_BASE = 0x81800000
+# Canonical layout: where no guest code runs. The code goes above the 24 MB of RAM (8 MB there,
+# within a relative branch (32 MB) of the DOL's), or, when there is more of it (Sonic Adventure 2
+# Battle: 22 MB in 76 modules), just below 0x80000000, still within a branch of the DOL. Data and
+# bss follow from 0x82000000: nothing runs there, and only their run-time addresses are used.
+TEXT_BASE_HIGH = 0x81800000
+TEXT_HIGH_LIMIT = 0x82000000
 DATA_BASE = 0x82000000
-BSS_BASE = 0x83000000
 
 R_PPC_NONE, R_PPC_ADDR32, R_PPC_ADDR24, R_PPC_ADDR16, R_PPC_ADDR16_LO = 0, 1, 2, 3, 4
 R_PPC_ADDR16_HI, R_PPC_ADDR16_HA, R_PPC_ADDR14, R_PPC_REL24, R_PPC_REL14 = 5, 6, 7, 10, 11
@@ -61,6 +63,7 @@ class Rel:
         self.data = data
         (self.id, _, _, nsec, self.sec_off, _, _, self.version) = struct.unpack_from('>8I', data, 0)
         self.prolog_sec, self.epilog_sec, self.unres_sec, self.bss_sec = struct.unpack_from('>4B', data, 0x30)
+        self.prolog, self.epilog, self.unresolved = struct.unpack_from('>3I', data, 0x34)
         imp_off, imp_size = struct.unpack_from('>2I', data, 0x28)
         self.sections = []  # (file offset or 0, size, executable)
         for k in range(nsec):
@@ -163,34 +166,58 @@ def link(in_dol, out_dol, symdir, paths):
                 missing = sorted(m for m, _ in r.imports if m and m not in have)
                 print(f'note: {r.name} left out: it imports from module(s) {missing}', file=sys.stderr)
         rels = keep
+    # Modules by id. Two may share one (Sonic Adventure 2 Battle's Chao modules, never linked
+    # together): a module's imports from its own id are its own; an import from a shared id
+    # elsewhere would be ambiguous.
     ids = {}
     for r in rels:
-        if r.id in ids:
-            sys.exit(f'error: {r.name} and {ids[r.id].name} share module id {r.id}')
-        ids[r.id] = r
+        ids.setdefault(r.id, []).append(r)
 
-    # Canonical addresses and slots for every section of every module.
-    text_at, data_at, bss_at = TEXT_BASE, DATA_BASE, BSS_BASE
+    def target_module(r, mod):
+        if mod == r.id:
+            return r
+        if len(ids[mod]) > 1:
+            sys.exit(f'error: {r.name} imports from module id {mod}, which '
+                     f'{", ".join(m.name for m in ids[mod])} share')
+        return ids[mod][0]
+
+    # Canonical addresses and slots for every section of every module: the code first (its base
+    # depends on its size), then the data, then the bss.
+    text_size = 0
+    for r in rels:
+        for k, (off, size, exe) in enumerate(r.sections):
+            if size and exe and not r.is_bss(k):
+                text_size = ((text_size + 31) & ~31) + size
+    if TEXT_BASE_HIGH + text_size <= TEXT_HIGH_LIMIT:
+        text_base = TEXT_BASE_HIGH
+    else:
+        text_base = (0x80000000 - text_size) & ~0xFFFFF
+    text_at = text_base
     slot = 0
     for r in rels:
-        r.canon = []
+        r.canon = [0] * len(r.sections)
         r.first_slot = slot
         slot += len(r.sections)
         for k, (off, size, exe) in enumerate(r.sections):
-            if not size:
-                r.canon.append(0)
-            elif r.is_bss(k):
-                bss_at = (bss_at + 31) & ~31
-                r.canon.append(bss_at)
-                bss_at += size
-            elif exe:
+            if size and exe and not r.is_bss(k):
                 text_at = (text_at + 31) & ~31
-                r.canon.append(text_at)
+                r.canon[k] = text_at
                 text_at += size
-            else:
+    data_at = DATA_BASE
+    for r in rels:
+        for k, (off, size, exe) in enumerate(r.sections):
+            if size and not exe and not r.is_bss(k):
                 data_at = (data_at + 31) & ~31
-                r.canon.append(data_at)
+                r.canon[k] = data_at
                 data_at += size
+    bss_base = bss_at = max(0x83000000, (data_at + 0xFFFFF) & ~0xFFFFF)
+    for r in rels:
+        for k, (off, size, exe) in enumerate(r.sections):
+            if size and r.is_bss(k):
+                bss_at = (bss_at + 31) & ~31
+                r.canon[k] = bss_at
+                bss_at += size
+    for r in rels:
         r.image = [bytearray(r.data[off:off + size]) if off and size else None
                    for off, size, _ in r.sections]
 
@@ -208,7 +235,7 @@ def link(in_dol, out_dol, symdir, paths):
                 if mod == 0:
                     target = addend
                 else:
-                    target = ids[mod].canon[tsec] + addend
+                    target = target_module(r, mod).canon[tsec] + addend
                 if typ == R_PPC_ADDR32:
                     struct.pack_into('>I', buf, off, target & 0xFFFFFFFF)
                     if exe and mod != 0:
@@ -227,7 +254,8 @@ def link(in_dol, out_dol, symdir, paths):
                     if mod != 0 and exe:
                         kind = {R_PPC_ADDR16_LO: 'LO', R_PPC_ADDR16: 'LO',
                                 R_PPC_ADDR16_HI: 'HI', R_PPC_ADDR16_HA: 'HA'}[typ]
-                        relocs.append((where & ~3, kind, ids[mod].first_slot + tsec, addend))
+                        relocs.append((where & ~3, kind, target_module(r, mod).first_slot + tsec,
+                                       addend))
                         masks.add(where & ~3)
                 elif typ in (R_PPC_REL24, R_PPC_REL14):
                     if typ == R_PPC_REL24:
@@ -258,10 +286,10 @@ def link(in_dol, out_dol, symdir, paths):
                 for where in range((end + 3) & ~3, (end + 31) & ~31, 4):
                     masks.add(where)
 
-    if text_at > DATA_BASE:
+    if text_base == TEXT_BASE_HIGH and text_at > TEXT_HIGH_LIMIT:
         sys.exit('error: the modules\' code does not fit below the canonical data')
     secs, bss, entry = read_dol_sections(in_dol)
-    text = bytearray(text_at - TEXT_BASE)
+    text = bytearray(text_at - text_base)
     data = bytearray(data_at - DATA_BASE)
     for r in rels:
         for k, (off, size, exe) in enumerate(r.sections):
@@ -269,11 +297,11 @@ def link(in_dol, out_dol, symdir, paths):
                 continue
             c = r.canon[k]
             if exe:
-                text[c - TEXT_BASE:c - TEXT_BASE + size] = r.image[k]
+                text[c - text_base:c - text_base + size] = r.image[k]
             else:
                 data[c - DATA_BASE:c - DATA_BASE + size] = r.image[k]
     if text:
-        secs.append((TEXT_BASE, bytes(text), True))
+        secs.append((text_base, bytes(text), True))
     if data:
         secs.append((DATA_BASE, bytes(data), False))
     write_dol(out_dol, secs, bss, entry)
@@ -290,6 +318,7 @@ def link(in_dol, out_dol, symdir, paths):
                     f.write(f'section {r.first_slot + s} {s} {r.canon[s]:X} {size:X} {int(exe)} '
                             f'{int(r.is_bss(s))}\n')
         f.write(f'slots {slot}\n')
+        f.write(f'code {text_base:X} {text_at:X}\n')
     with open(out_dol + '.relocs', 'w') as f:
         for where, kind, s, addend in sorted(relocs):
             f.write(f'{where:X} {kind} {s} {addend:X}\n')
@@ -297,7 +326,18 @@ def link(in_dol, out_dol, symdir, paths):
         for where in sorted(masks):
             f.write(f'{where:X}\n')
 
+    # Every module's code starts a function, and so do its entry points: without them a module's
+    # last function runs on into the next module's code (DolRecomp starts functions at call
+    # targets), and that chunk can never match RAM, where only one of the two modules is.
     funcs = set()
+    for r in rels:
+        for k, (off, size, exe) in enumerate(r.sections):
+            if exe and size:
+                funcs.add(r.canon[k])
+        for sec, off in ((r.prolog_sec, r.prolog), (r.epilog_sec, r.epilog),
+                         (r.unres_sec, r.unresolved)):
+            if 0 < sec < len(r.sections) and r.sections[sec][2] and off < r.sections[sec][1]:
+                funcs.add(r.canon[sec] + off)
     if symdir:
         for r in rels:
             sp = os.path.join(symdir, r.name + '.txt')
@@ -318,8 +358,8 @@ def link(in_dol, out_dol, symdir, paths):
         for a in sorted(funcs):
             f.write(f'{a:X}\n')
 
-    print(f'{len(rels)} modules: code {TEXT_BASE:08X}-{text_at:08X}, data {DATA_BASE:08X}-{data_at:08X}, '
-          f'bss {BSS_BASE:08X}-{bss_at:08X}; {len(relocs)} relocated instructions, '
+    print(f'{len(rels)} modules: code {text_base:08X}-{text_at:08X}, data {DATA_BASE:08X}-{data_at:08X}, '
+          f'bss {bss_base:08X}-{bss_at:08X}; {len(relocs)} relocated instructions, '
           f'{len(masks)} masked words, {len(funcs)} function starts, {slot} slots')
 
 

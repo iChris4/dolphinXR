@@ -137,7 +137,11 @@ void StaticRecompCore::RefreshRelSections()
     m_rel_list_tail = list_tail;
   }
   if (m_rel_movable)
+  {
     UpdateRelBases(header_offsets);
+    if (m_rel_bases_incomplete && ++m_rel_incomplete_rereads <= 4096)
+      m_rel_list_seen = false;  // read the list again next time, even unchanged
+  }
 
   const bool changed = discovered.size() != m_active_rel_sections.size() ||
                        !std::equal(discovered.begin(), discovered.end(),
@@ -183,39 +187,51 @@ void StaticRecompCore::RefreshRelSections()
 // offsets into the module.
 void StaticRecompCore::UpdateRelBases(const std::vector<u32>& header_offsets)
 {
+  // Slots are numbered module after module, each module's section_count of them, in the
+  // descriptor's order (rel_link.py's): a module's slots are its own even when another module
+  // shares its id (Sonic Adventure 2 Battle's Chao modules).
   const u8* ram = m_guest.ram;
-  for (u32 slot = 0; slot < m_rel_layout->num_slots; ++slot)
+  u32 first_slot = 0;
+  bool incomplete = false;
+  for (u32 module_index = 0; module_index < m_module->num_rel_modules; ++module_index)
   {
-    const StaticRecompRelSlot& info = m_rel_layout->slots[slot];
-    u32 base = 0;
-    for (u32 module_index = 0; info.module_id != 0 && module_index < m_module->num_rel_modules;
-         ++module_index)
+    const StaticRecompRelModule& module = m_module->rel_modules[module_index];
+    const u32 header_offset = header_offsets[module_index];
+    for (u32 section = 0; section < module.section_count; ++section)
     {
-      const StaticRecompRelModule& module = m_module->rel_modules[module_index];
-      if (module.module_id != info.module_id || header_offsets[module_index] == ~0u)
-        continue;
-      const u32 header_offset = header_offsets[module_index];
+      const u32 slot = first_slot + section;
+      if (slot >= m_rel_layout->num_slots)
+        return;
+      const StaticRecompRelSlot& info = m_rel_layout->slots[slot];
+      u32 base = 0;
       const u64 entry = static_cast<u64>(header_offset) + module.section_info_offset +
-                        static_cast<u64>(info.section_index) * 8u;
-      if (entry + 8u > m_guest.ram_size)
-        break;
-      u32 start = ReadGuestBE32(ram + entry) & ~1u;
-      if (start != 0 && start < module.file_size)
-        start += 0x80000000u + header_offset;
-      else if (start != 0 && start < m_guest.ram_size)
-        start |= 0x80000000u;
-      base = start;
-      break;
-    }
-    if (m_rel_layout->bases[slot] != base)
-    {
-      if (base != 0)
+                        static_cast<u64>(section) * 8u;
+      if (info.module_id != 0 && header_offset != ~0u && entry + 8u <= m_guest.ram_size)
       {
-        NOTICE_LOG_FMT(POWERPC, "StaticRecomp: REL {} section {} at {:08x}", info.module_id,
-                       info.section_index, base);
+        base = ReadGuestBE32(ram + entry) & ~1u;
+        if (base != 0 && base < module.file_size)
+          base += 0x80000000u + header_offset;
+        else if (base != 0 && base < m_guest.ram_size)
+          base |= 0x80000000u;
+        incomplete = incomplete || base == 0;
       }
-      m_rel_layout->bases[slot] = base;
+      if (m_rel_layout->bases[slot] != base)
+      {
+        if (base != 0)
+        {
+          NOTICE_LOG_FMT(POWERPC, "StaticRecomp: REL {} section {} at {:08x}", module.module_id,
+                         section, base);
+        }
+        m_rel_layout->bases[slot] = base;
+      }
     }
+    first_slot += module.section_count;
+  }
+  if (incomplete != m_rel_bases_incomplete)
+  {
+    m_rel_bases_incomplete = incomplete;
+    if (!incomplete)
+      m_rel_incomplete_rereads = 0;
   }
 }
 
@@ -355,10 +371,10 @@ int StaticRecompCore::GetAddressLookupIndex(u32 address) const
     return static_cast<int>((address - 0x80000000u) >> 2);
   if (address >= 0x90000000u && address < 0x90000000u + m_lookup_exram_size)
     return static_cast<int>((m_lookup_ram_size >> 2) + ((address - 0x90000000u) >> 2));
-  if (address - 0x81800000u < m_lookup_canon_size && 0x80000000u + m_lookup_ram_size <= 0x81800000u)
+  if (address - m_lookup_canon_start < m_lookup_canon_size)
   {
     return static_cast<int>((m_lookup_ram_size >> 2) + (m_lookup_exram_size >> 2) +
-                            ((address - 0x81800000u) >> 2));
+                            ((address - m_lookup_canon_start) >> 2));
   }
   return -1;
 }
@@ -383,15 +399,15 @@ void StaticRecompCore::InitLookupTable(u32 ram_size, u32 exram_size)
   for (u32 i = 0; i < m_module->num_chunk_ranges; ++i)
   {
     const auto& chunk = m_module->chunk_ranges[i];
-    int start_idx = GetAddressLookupIndex(chunk.start);
-    int end_idx = GetAddressLookupIndex(chunk.end);
-
-    if (start_idx >= 0 && end_idx >= start_idx)
+    // From the chunk's start, its length (its end may be just past its region: the last chunk
+    // of MEM1, or of the canonical REL code).
+    const int start_idx = GetAddressLookupIndex(chunk.start);
+    if (start_idx >= 0 && GetAddressLookupIndex(chunk.end - 4u) >= start_idx)
     {
-      for (int idx = start_idx; idx < end_idx; ++idx)
-      {
+      const u64 end_idx = std::min<u64>(static_cast<u64>(start_idx) + ((chunk.end - chunk.start) >> 2),
+                                        m_chunk_lookup_table.size());
+      for (u64 idx = static_cast<u64>(start_idx); idx < end_idx; ++idx)
         m_chunk_lookup_table[idx] = static_cast<int>(i);
-      }
     }
   }
 }
@@ -431,7 +447,13 @@ bool StaticRecompCore::DispatchableAt(u32 address)
   if (index < 0)
     return false;
   if (m_chunk_state[index] == CHUNK_UNVERIFIED)
+  {
+    // A module chunk about to run for the first time since its module was linked: its bases
+    // must all be known by now (OSLink has returned).
+    if (m_rel_bases_incomplete && m_chunk_rel_sections[index] >= 0)
+      RefreshRelSections();
     VerifyChunk(static_cast<u32>(index));
+  }
   return m_chunk_state[index] == CHUNK_VERIFIED;
 }
 
