@@ -273,6 +273,23 @@ ToolResult GetStatus(const ToolArgs&)
                                  "no OpenXR session",
                         Config::Get(Config::MAIN_GFX_BACKEND), g_ActiveConfig.iEFBScale,
                         system.IsDualCoreMode() ? "dual" : "single");
+    // Dual core in a game whose shipped profile turns it off (FIFO errors upstream: Super Monkey
+    // Ball): the CPU pauses of the agent's tools shift the CPU and GPU threads and break such a
+    // game within seconds (it stops drawing, its memory is wiped), where single core holds.
+    if (system.IsDualCoreMode())
+    {
+      const auto shipped = Config::GetLayer(Config::LayerType::GlobalGame);
+      const std::optional<bool> shipped_dual_core =
+          shipped ? shipped->Get<bool>(Config::MAIN_CPU_THREAD.GetLocation()) : std::nullopt;
+      if (shipped_dual_core == false)
+      {
+        text += "\nWarning: dual core is on (the user's settings), but this game's shipped "
+                "profile turns it off (FIFO errors in dual core). Tools that pause the CPU "
+                "(memory reads, captures, frame steps, input) make it stop drawing or wipe its "
+                "memory within seconds. Ask the user to run it in single core before such work.";
+        structured["dual_core_against_profile"] = JsonBool(true);
+      }
+    }
     if (vr)
     {
       const auto look = VR::g_openxr->GetAgentLookOffset();
