@@ -220,7 +220,7 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
       transform for the heading (a body root turns more smoothly than a head). False (one warning
       per load) when a matrix is not readable or not a transform. Call it every field while the
       view should be in the head; a field without it publishes no anchor (the engine holds the last
-      one 15 frames, then glides back to the game camera).
+      one 15 frames, then goes back to the game camera, at the Camera Anchor Smoothing).
   vr.set_camera_anchor(r00, r01, r02, tx, r10, r11, r12, ty, r20, r21, r22, tz)   -- an anchor
       the patch composed itself: the rig in game view space (columns = its axes, translation = its
       position, game units). No smoothing; upm from the options.

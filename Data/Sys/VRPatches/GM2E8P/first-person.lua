@@ -43,8 +43,8 @@ patch = {
        .. "headset does all the turning."},
     {name = "events", label = "Goal and replays", type = "choice",
      options = {"The game's camera", "AiAi's head"}, default = 0,
-     description = "The game's camera: the view glides out of AiAi's head when he reaches the "
-       .. "goal and back when the next stage starts. AiAi's head: also at the goal and in the "
+     description = "The game's camera: the view leaves AiAi's head when he reaches the goal "
+       .. "and comes back when the next stage starts. AiAi's head: also at the goal and in the "
        .. "replay."},
     {name = "stick", label = "Stick forward", type = "choice",
      options = {"AiAi's facing", "The game's camera"}, default = 0,

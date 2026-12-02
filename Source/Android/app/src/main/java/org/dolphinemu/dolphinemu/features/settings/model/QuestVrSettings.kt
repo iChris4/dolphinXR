@@ -74,7 +74,7 @@ object QuestVrSettings {
 
     fun enableCameraAnchorSetting() = vrBooleanSetting("EnableCameraAnchor", false)
 
-    fun cameraAnchorSmoothingSetting() = vrFloatSetting("CameraAnchorSmoothing", 0.85f)
+    fun cameraAnchorSmoothingSetting() = vrFloatSetting("CameraAnchorSmoothing", 0.0f)
 
     fun enableControllerAnchorSetting() = vrBooleanSetting("EnableControllerAnchor", false)
 

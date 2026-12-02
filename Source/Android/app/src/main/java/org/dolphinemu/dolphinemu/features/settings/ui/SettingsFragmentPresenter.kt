@@ -2967,7 +2967,7 @@ class SettingsFragmentPresenter(
         )
         builder.float(
             "CameraAnchorSmoothing",
-            0.85f,
+            0.0f,
             R.string.quest_camera_anchor_smoothing,
             R.string.quest_camera_anchor_smoothing_description,
             0.0f,

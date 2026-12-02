@@ -387,7 +387,7 @@ struct VideoConfig final
   // (e.g. a character's head for first-person view). Smoothing = fraction of the previous
   // camera position kept each frame (0 = hard lock to the element).
   bool vr_enable_camera_anchor = true;
-  float vr_camera_anchor_smoothing = 0.85f;
+  float vr_camera_anchor_smoothing = 0.0f;
   // Controller Anchor: reposition elements flagged by a ControllerAnchor override to a VR
   // controller (e.g. a sword on the right hand). Translation only; no smoothing (hands 1:1).
   bool vr_enable_controller_anchor = true;
