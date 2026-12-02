@@ -26,7 +26,7 @@
 patch = {
   title = "First-person view",
   author = "DolphinXR",
-  version = "1.0",
+  version = "1.1",
   description = "With Camera Anchor on, the VR camera is in AiAi's head: level, turning with AiAi "
     .. "whatever the game's camera does. For Super Monkey Ball NTSC-U.",
   games = {"GMBE8P"},
@@ -76,9 +76,11 @@ local GAME_MODE = 0x801EEC70
 local PLAY_STATE = 0x801EECDC
 local PAUSE = 0x802F1EE0
 local BALL_FLAG = "GMB.hide_ball"
--- The ball's pixel shader family: centred around AiAi's head, kept out of the head's hide (the
--- profile's "Ball (first person)" skips it under BALL_FLAG instead).
-local BALL_SHADER = "49e5f87e14eb6b09"
+-- The ball's vertex shader families (its shell and its gloss; its pixel shaders change with each
+-- floor's lighting): centred around AiAi's head, kept out of the head's hide. The profile's "Ball
+-- (first person)" entries skip them under BALL_FLAG instead. The ring between the shell's halves
+-- shares its family with AiAi's eyes on some floors: the head's hide takes it.
+local BALL_SHADERS = {"decd2752d1819f21", "9edcade3e8a01e51"}
 
 local function apply_options()
   local upm = settings.upm
@@ -87,7 +89,7 @@ local function apply_options()
     up = settings.eye_up / upm, forward = settings.eye_forward / upm, upm = upm,
     smoothing = settings.smoothing >= 0 and settings.smoothing or nil,
     hide_radius = settings.hide_radius, hide_below = settings.hide_below,
-    hide_keep = {BALL_SHADER},
+    hide_keep = BALL_SHADERS,
     stick = settings.stick == 1 and "camera" or "facing",
     up_axis = "y", forward_axis = "-x",
   }
