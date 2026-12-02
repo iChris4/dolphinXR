@@ -172,6 +172,9 @@ struct DrawRecord
   // (perspective in stereo, orthographic on the virtual screen), -1 virtual screen, 0 fullscreen
   // (native per eye), -2/-3 head-locked, 2/3 screen pane.
   float stereo_override = std::numeric_limits<float>::quiet_NaN();
+  // The texgen computed with each eye's projection (PerEyeScreenTexCoords: its texture coordinates
+  // are its place on the game's screen, read from a screen copy), -1 = none.
+  s32 screen_texgen = -1;
   float element_depth = -1.0f;
   float units_per_meter = -1.0f;
   // Camera depth of the vertices in game units (what min_depth / max_depth overrides compare),

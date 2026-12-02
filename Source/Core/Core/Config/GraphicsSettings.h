@@ -332,6 +332,10 @@ static constexpr int GFX_VR_GAZE_RAM_COPIES_VIEW = 2;
 // around a point: Metroid Prime's charged shots): each eye's block and draw are moved to where
 // that eye sees the block's centre, head turn included. Per game.
 extern const Info<bool> GFX_VR_PER_EYE_SCREEN_COPIES;
+// 3D draws that sample a copy of the screen at their own place on it (a reflective floor: the
+// texture coordinates are the game camera's projection of each vertex) compute that projection
+// with each eye's, so each eye reads its own copy where it sees the draw. Per game.
+extern const Info<bool> GFX_VR_PER_EYE_SCREEN_TEX_COORDS;
 extern const Info<bool> GFX_VR_PASSTHROUGH;
 // Passthrough around the flat screen. On by default; the in-game VR menu changes it for the
 // session only, and turning the flat screen off from the menu resets it.

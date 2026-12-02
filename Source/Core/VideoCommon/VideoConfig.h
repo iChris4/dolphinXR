@@ -447,6 +447,8 @@ struct VideoConfig final
   int vr_gaze_ram_copies = 0;
   // Small EFB copies drawn back in place follow each eye (GFX_VR_PER_EYE_SCREEN_COPIES).
   bool vr_per_eye_screen_copies = false;
+  // Screen-projected texture coordinates follow each eye (GFX_VR_PER_EYE_SCREEN_TEX_COORDS).
+  bool vr_per_eye_screen_tex_coords = true;
   bool vr_passthrough = false;  // Show the headset camera feed behind unrendered (transparent) areas
   // Show the headset camera feed around the flat screen (GFX_VR_FLAT_SCREEN_PASSTHROUGH).
   bool vr_flat_screen_passthrough = true;

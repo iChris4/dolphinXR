@@ -134,10 +134,11 @@ void GenerateMultiviewStereoOffset(ShaderCode& out);
 // Emits the multiview VR position block: declares `bool vr_pos_replaced` and replaces
 // o.pos with per-eye clip coordinates selected via gl_ViewIndex (perspective VR,
 // head-locked perspective HUD, head-locked 2D, orthographic virtual screen).
-// `view_space_pos` is the expression holding the view-space (pre-projection) position.
+// `view_space_pos` is the expression holding the view-space (pre-projection) position, and
+// `num_texgens` the number of o.tex outputs (for PerEyeScreenTexCoords).
 // Callers must suppress the trailing depth-range/pixel-center fixups and neutralize
 // clip distances when `vr_pos_replaced` is true. Mirrors GeometryShaderGen's stereo
 // paths — any change here must be kept in sync with the GS.
 void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
                                      const ShaderHostConfig& host_config,
-                                     std::string_view view_space_pos);
+                                     std::string_view view_space_pos, u32 num_texgens);

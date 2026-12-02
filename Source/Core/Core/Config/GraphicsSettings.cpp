@@ -305,6 +305,8 @@ const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX{
 const Info<int> GFX_VR_GAZE_RAM_COPIES{{System::GFX, "VR", "GazeRamCopies"},
                                        GFX_VR_GAZE_RAM_COPIES_OFF};
 const Info<bool> GFX_VR_PER_EYE_SCREEN_COPIES{{System::GFX, "VR", "PerEyeScreenCopies"}, false};
+const Info<bool> GFX_VR_PER_EYE_SCREEN_TEX_COORDS{{System::GFX, "VR", "PerEyeScreenTexCoords"},
+                                                  true};
 const Info<bool> GFX_VR_PASSTHROUGH{{System::GFX, "VR", "Passthrough"}, false};
 const Info<bool> GFX_VR_FLAT_SCREEN_PASSTHROUGH{{System::GFX, "VR", "FlatScreenPassthrough"}, true};
 const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG{

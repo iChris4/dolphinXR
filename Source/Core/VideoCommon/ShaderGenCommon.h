@@ -217,6 +217,12 @@ void GenerateVSLineExpansion(ShaderCode& object, std::string_view indent, u32 te
 
 void GenerateVSPointExpansion(ShaderCode& object, std::string_view indent, u32 texgens);
 
+// VR, perspective route (PerEyeScreenTexCoords): the texgen flagged in cvr_screen_texgen is the
+// vertex's place on the game's screen; recompute it with the eye's projection (vp, row0, row1 and
+// zrow in scope where this is emitted) and write it to <output>.tex<i>.
+void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::string_view output,
+                            u32 texgens);
+
 // We use the flag "centroid" to fix some MSAA rendering bugs. With MSAA, the
 // pixel shader will be executed for each pixel which has at least one passed sample.
 // So there may be rendered pixels where the center of the pixel isn't in the primitive.
@@ -315,6 +321,7 @@ void WriteSwitch(ShaderCode& out, APIType ApiType, std::string_view variable,
 #define I_VR_PIXELCENTER "cvr_pixelcenter"
 #define I_VR_PANE_REMAP "cvr_pane_remap"
 #define I_VR_PANE_CLIP "cvr_pane_clip"
+#define I_VR_SCREEN_TEXGEN "cvr_screen_texgen"
 
 static const char s_shader_uniforms[] = "\tuint    components;\n"
                                         "\tuint    xfmem_dualTexInfo;\n"
@@ -371,4 +378,5 @@ static const char s_geometry_shader_uniforms[] = "\tfloat4 " I_STEREOPARAMS ";\n
                                                  "\tfloat4 " I_HEAD_PARAMS ";\n"
                                                  "\tfloat4 " I_VR_PIXELCENTER ";\n"
                                                  "\tfloat4 " I_VR_PANE_REMAP ";\n"
-                                                 "\tfloat4 " I_VR_PANE_CLIP ";\n";
+                                                 "\tfloat4 " I_VR_PANE_CLIP ";\n"
+                                                 "\tfloat4 " I_VR_SCREEN_TEXGEN "[3];\n";

@@ -237,6 +237,8 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
         constants.vr_pane_remap = {1.0f, 1.0f, 0.0f, 0.0f};
         constants.vr_pane_clip = {-VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN,
                                   -VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN};
+        constants.vr_screen_texgen = {};
+        const std::optional<VRScreenTexGen> screen_texgen = std::exchange(vr_screen_texgen, {});
         const bool pane_screen_override = vr_pane_screen_override;
         vr_pane_screen_override = false;  // consume
         const bool flat_screen_pane_override = vr_flat_screen_pane_override;
@@ -524,6 +526,21 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
             constants.eye_projection[eye * 2] = {vr_fullscreen_eye_offsets[eye][0],
                                                  vr_fullscreen_eye_offsets[eye][1], 0.0f, 0.0f};
           }
+        }
+        // A texgen that is the vertex's place on the game's screen, on the perspective route: the
+        // shaders compute it with each eye's clip position (PerEyeScreenTexCoords).
+        if (screen_texgen && vr_rows && constants.stereoparams[3] > 0.5f &&
+            constants.stereoparams[3] < 1.5f)
+        {
+          for (size_t row = 0; row < 3; ++row)
+          {
+            constants.vr_screen_texgen[row] = {screen_texgen->rows[row][0],
+                                               screen_texgen->rows[row][1],
+                                               screen_texgen->rows[row][2], 0.0f};
+          }
+          constants.vr_screen_texgen[0][3] = static_cast<float>(screen_texgen->texgen + 1);
+          constants.vr_screen_texgen[1][3] = screen_texgen->mirror_x ? 1.0f : 0.0f;
+          constants.vr_screen_texgen[2][3] = screen_texgen->mirror_y ? 1.0f : 0.0f;
         }
 
         const bool perspective_hud =

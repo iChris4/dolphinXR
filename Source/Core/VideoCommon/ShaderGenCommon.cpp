@@ -410,6 +410,34 @@ void GenerateVSPointExpansion(ShaderCode& object, std::string_view indent, u32 t
   }
 }
 
+void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::string_view output,
+                            u32 texgens)
+{
+  if (texgens == 0)
+    return;
+  // A mirrored axis (cvr_screen_texgen[1].w for x, [2].w for y): the eye's clip position of the
+  // vertex mirrored in view space, as the game mirrored its reflection pass, mirrored back.
+  object.Write("{0}if (" I_VR_SCREEN_TEXGEN "[0].w > 0.5)\n"
+               "{0}{{\n"
+               "{0}  float2 vr_screen_sign = float2(1.0 - 2.0 * " I_VR_SCREEN_TEXGEN
+               "[1].w, 1.0 - 2.0 * " I_VR_SCREEN_TEXGEN "[2].w);\n"
+               "{0}  float4 vr_screen_vp = float4(vp.xy * vr_screen_sign, vp.z, vp.w);\n"
+               "{0}  float3 vr_screen_clip = float3(dot(row0, vr_screen_vp) * vr_screen_sign.x, "
+               "dot(row1, vr_screen_vp) * vr_screen_sign.y, -dot(zrow, vr_screen_vp));\n"
+               "{0}  float3 vr_screen_tc = float3(dot(" I_VR_SCREEN_TEXGEN
+               "[0].xyz, vr_screen_clip), dot(" I_VR_SCREEN_TEXGEN
+               "[1].xyz, vr_screen_clip), dot(" I_VR_SCREEN_TEXGEN "[2].xyz, vr_screen_clip));\n"
+               "{0}  int vr_screen_texgen_index = int(" I_VR_SCREEN_TEXGEN "[0].w + 0.5) - 1;\n",
+               indent);
+  for (u32 i = 0; i < texgens; ++i)
+  {
+    object.Write("{0}  if (vr_screen_texgen_index == {1})\n"
+                 "{0}    {2}.tex{1} = vr_screen_tc;\n",
+                 indent, i, output);
+  }
+  object.Write("{}}}\n", indent);
+}
+
 const char* GetInterpolationQualifier(bool msaa, bool ssaa, bool in_glsl_interface_block, bool in)
 {
   if (!msaa)

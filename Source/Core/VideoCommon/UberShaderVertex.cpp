@@ -14,7 +14,7 @@
 
 namespace UberShader
 {
-static constexpr u32 UBER_VERTEX_SHADER_CODE_VERSION = 10;
+static constexpr u32 UBER_VERTEX_SHADER_CODE_VERSION = 12;
 
 VertexShaderUid GetVertexShaderUid()
 {
@@ -436,7 +436,7 @@ float3 load_input_float3_rawtex(uint vtx_offset, uint attr_offset) {{
   // below to avoid double-remapping — same structure as the specialized VS.
   if (vr_multiview_vs)
   {
-    GenerateVRMultiviewVSProjection(out, api_type, host_config, "pos");
+    GenerateVRMultiviewVSProjection(out, api_type, host_config, "pos", num_texgen);
     // The expansion offset the game's clip position, which the VR block replaced: offset the
     // per-eye position by the same NDC amount (see the specialized VS).
     if (vs_expand)

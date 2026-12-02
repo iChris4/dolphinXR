@@ -68,6 +68,7 @@
 #include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
+#include "VideoCommon/VR/ScreenTexGen.h"
 #endif
 
 std::unique_ptr<VertexManagerBase> g_vertex_manager;
@@ -1225,6 +1226,100 @@ static bool DetectVRSkybox(const DrawDepthSource& draw_depth, bool after_sky)
     return false;
   const DrawDistanceRange& distance = draw_depth.GetDistance();
   return distance.valid && IsSkyboxDraw(matrix, distance.min, near_z, after_sky);
+}
+
+// Whether one of the texture maps in the mask holds a layered EFB copy: each eye's layer is what
+// that eye saw.
+static bool BindsStereoEFBCopy(u32 texmap_mask)
+{
+  for (u32 map = 0; map < 8; ++map)
+  {
+    if ((texmap_mask & (1u << map)) == 0)
+      continue;
+    const RcTcacheEntry entry = g_texture_cache->GetBoundEntry(map);
+    if (entry && entry->is_efb_copy && !entry->is_xfb_copy && entry->texture &&
+        entry->texture->GetConfig().layers >= 2)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+// PerEyeScreenTexCoords: the first texgen of the draw being flushed that is its vertex's place on
+// the game's screen (the camera's projection in its matrix: a reflective floor, Super Monkey
+// Ball's bonus floors) and reads a layered EFB copy. The shaders then compute it with each eye's
+// clip position, so each eye reads its own layer where it sees the vertex.
+static std::optional<GeometryShaderManager::VRScreenTexGen>
+FindVRScreenTexGen(const VertexShaderConstants& vs_constants)
+{
+  const u32 num_texgens = xfmem.numTexGen.numTexGens;
+  const u32 components = VertexLoaderManager::g_current_components;
+  if (num_texgens == 0 || xfmem.projection.type != ProjectionType::Perspective ||
+      (components & VB_HAS_POSMTXIDX) != 0)
+  {
+    return std::nullopt;
+  }
+
+  // The texture maps each texture coordinate is read with, by the TEV and indirect stages.
+  std::array<u32, 8> texmaps_of_coord{};
+  const u32 num_stages = bpmem.genMode.numtevstages + 1;
+  for (u32 stage = 0; stage < num_stages; ++stage)
+  {
+    const auto& order = bpmem.tevorders[stage / 2];
+    const int odd = static_cast<int>(stage & 1);
+    if (order.getEnable(odd))
+      texmaps_of_coord[order.getTexCoord(odd)] |= 1u << order.getTexMap(odd);
+  }
+  for (u32 stage = 0; stage < bpmem.genMode.numindstages; ++stage)
+  {
+    texmaps_of_coord[bpmem.tevindref.getTexCoord(static_cast<int>(stage))] |=
+        1u << bpmem.tevindref.getTexMap(static_cast<int>(stage));
+  }
+
+  VR::ScreenTexGen::Matrix34 position{};
+  for (size_t row = 0; row < 3; ++row)
+    position[row] = vs_constants.posnormalmatrix[row];
+
+  for (u32 i = 0; i < num_texgens; ++i)
+  {
+    const TexMtxInfo info = xfmem.texMtxInfo[i];
+    if (info.texgentype != TexGenType::Regular || info.sourcerow != SourceRow::Geom ||
+        info.projection != TexSize::STQ || info.inputform != TexInputForm::ABC1 ||
+        (components & (VB_HAS_TEXMTXIDX0 << i)) != 0 || !BindsStereoEFBCopy(texmaps_of_coord[i]))
+    {
+      continue;
+    }
+    VR::ScreenTexGen::Matrix34 tex{};
+    for (size_t row = 0; row < 3; ++row)
+      tex[row] = vs_constants.texmatrices[3 * i + row];
+    if (xfmem.dualTexTrans.enabled)
+    {
+      // The post matrix, as the vertex shader applies it: result' = P.xyz . result + P.w.
+      const PostMtxInfo post = xfmem.postMtxInfo[i];
+      if (post.normalize)
+        continue;
+      VR::ScreenTexGen::Matrix34 combined{};
+      for (u32 row = 0; row < 3; ++row)
+      {
+        const auto& p = vs_constants.posttransformmatrices[(post.index + row) & 0x3f];
+        for (size_t col = 0; col < 4; ++col)
+        {
+          combined[row][col] = p[0] * tex[0][col] + p[1] * tex[1][col] + p[2] * tex[2][col] +
+                               (col == 3 ? p[3] : 0.0f);
+        }
+      }
+      tex = combined;
+    }
+    if (const auto rows =
+            VR::ScreenTexGen::FitScreenTexGen(xfmem.projection.rawProjection, position, tex))
+    {
+      const VR::ScreenTexGen::MirroredAxes mirrored = VR::ScreenTexGen::GetMirroredAxes(*rows);
+      return GeometryShaderManager::VRScreenTexGen{
+          .texgen = i, .rows = *rows, .mirror_x = mirrored.x, .mirror_y = mirrored.y};
+    }
+  }
+  return std::nullopt;
 }
 #endif
 
@@ -2571,6 +2666,21 @@ void VertexManagerBase::Flush()
               if (agent_record) [[unlikely]]
                 agent_record->stereo_override = geometry_shader_manager.vr_stereo_override;
               break;
+            }
+          }
+          // A reflective floor: texture coordinates that are the vertex's place on the game's
+          // screen, read from a screen copy each eye rendered; computed with each eye's projection
+          // (kept by GeometryShaderManager on the perspective route only).
+          if (g_ActiveConfig.vr_per_eye_screen_tex_coords &&
+              g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              xfmem.projection.type == ProjectionType::Perspective)
+          {
+            geometry_shader_manager.vr_screen_texgen =
+                FindVRScreenTexGen(vertex_shader_manager.constants);
+            if (agent_record && geometry_shader_manager.vr_screen_texgen) [[unlikely]]
+            {
+              agent_record->screen_texgen =
+                  static_cast<s32>(geometry_shader_manager.vr_screen_texgen->texgen);
             }
           }
 #endif

@@ -171,4 +171,10 @@ struct alignas(16) GeometryShaderConstants
   // top}, the game's scissor (VR::CalculateVRPaneClip). Wide open for every other draw.
   // Rebuilt for every draw, so GeometryShaderManager::DoState leaves it out.
   float4 vr_pane_clip{-1.0e6f, 1.0e6f, -1.0e6f, 1.0e6f};
+  // A texgen that is the vertex's place on the game's screen (cvr_screen_texgen in shaders,
+  // PerEyeScreenTexCoords): (s, t, q) = rows[i].xyz . (clip_x, clip_y, clip_w), computed with each
+  // eye's clip position on the perspective route. rows[0].w = 1 + the texgen's index, 0 = none;
+  // rows[1].w, rows[2].w = 1 when the game mirrors x, y (the eye's clip position is then taken of
+  // the vertex mirrored in view space, and mirrored back). Rebuilt for every draw.
+  std::array<float4, 3> vr_screen_texgen{};
 };

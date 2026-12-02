@@ -759,7 +759,13 @@ std::string DescribeRoute(const DrawRecord& draw)
       }
       if (render_target)
         return "native (render to texture)";
-      return draw.skybox ? "stereo 3D, skybox (head rotation only)" : "stereo 3D";
+      std::string route_name = draw.skybox ? "stereo 3D, skybox (head rotation only)" : "stereo 3D";
+      if (draw.screen_texgen >= 0)
+      {
+        route_name += fmt::format(", texcoord {} projected per eye (PerEyeScreenTexCoords)",
+                                  draw.screen_texgen);
+      }
+      return route_name;
     }
     if (!draw.virtual_screen)
       return "2D per eye, head-locked (VirtualScreen is off)";

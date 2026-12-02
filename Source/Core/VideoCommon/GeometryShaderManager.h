@@ -119,6 +119,18 @@ public:
   // Per eye, the NDC offset (x, y up) of a VR_STEREO_FULLSCREEN_PER_EYE draw: a block of the
   // scene the game copied and draws back in place, taken where each eye sees it.
   std::array<std::array<float, 2>, 2> vr_fullscreen_eye_offsets{};
+  // PerEyeScreenTexCoords, for the next draw: a texgen that is the vertex's place on the game's
+  // screen (its index and its rows on clip x, y and w). Kept on the perspective route only, where
+  // the shaders compute it from each eye's clip position (constants.vr_screen_texgen).
+  struct VRScreenTexGen
+  {
+    u32 texgen = 0;
+    std::array<std::array<float, 3>, 3> rows{};
+    // The axes the game mirrors (VR::ScreenTexGen::GetMirroredAxes).
+    bool mirror_x = false;
+    bool mirror_y = false;
+  };
+  std::optional<VRScreenTexGen> vr_screen_texgen;
   // Detect Skybox's verdict for the next draw (IsSkyboxDraw), set by VertexManagerBase before
   // every draw.
   bool vr_skybox_draw = false;

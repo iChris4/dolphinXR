@@ -105,6 +105,9 @@ const std::vector<VRSetting>& GetVRSettings()
             "read where the left eye shows them"),
       Entry(Config::GFX_VR_PER_EYE_SCREEN_COPIES,
             "small screen copies drawn back in place follow each eye (Metroid's charged shots)"),
+      Entry(Config::GFX_VR_PER_EYE_SCREEN_TEX_COORDS,
+            "3D draws that sample a screen copy where the game camera projects them (reflective "
+            "floors) project with each eye's camera"),
       Entry(Config::GFX_VR_CLEAR_EFB_COPIES, "EFB copy width threshold, 0 = off"),
       Entry(Config::GFX_VR_GAMMA),
       Entry(Config::GFX_VR_USE_VULKAN_MULTIVIEW, "restart the game"),

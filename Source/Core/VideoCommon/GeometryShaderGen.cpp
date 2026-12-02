@@ -53,7 +53,7 @@ GeometryShaderUid GetGeometryShaderUid(PrimitiveType primitive_type)
   GeometryShaderUid out;
 
   geometry_shader_uid_data* const uid_data = out.GetUidData();
-  uid_data->code_version = 43;
+  uid_data->code_version = 45;
   uid_data->primitive_type = static_cast<u32>(primitive_type);
   uid_data->numTexGens = xfmem.numTexGen.numTexGens;
 
@@ -392,6 +392,9 @@ ShaderCode GenerateGeometryShaderCode(APIType api_type, const ShaderHostConfig& 
       out.Write("\t\tfloat clip_y = dot(row1, vp);\n");
       out.Write("\t\tfloat clip_w = -z_eye;\n");
       out.Write("\t\tfloat clip_z = " I_VR_DEPTH ".x * z_eye + " I_VR_DEPTH ".y;\n");
+      // A texgen that is the vertex's place on the game's screen reads each eye's layer of a
+      // screen copy where this eye sees the vertex (a reflective floor).
+      GenerateVRScreenTexGen(out, "\t\t", "f", uid_data->numTexGens);
       if (!host_config.fast_depth_calc)
         out.Write("\t\tf.clipPos = float4(clip_x, clip_y, clip_z, clip_w);\n");
       out.Write("\t\tf.pos = float4(clip_x, clip_y, clip_z, clip_w);\n");

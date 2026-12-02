@@ -14,7 +14,7 @@
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/XFMemory.h"
 
-static constexpr u32 VERTEX_SHADER_CODE_VERSION = 26;
+static constexpr u32 VERTEX_SHADER_CODE_VERSION = 28;
 
 VertexShaderUid GetVertexShaderUid()
 {
@@ -394,7 +394,7 @@ void GenerateMultiviewStereoOffset(ShaderCode& out)
 // console-convention clip distances.
 void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
                                      const ShaderHostConfig& host_config,
-                                     std::string_view view_space_pos)
+                                     std::string_view view_space_pos, u32 num_texgens)
 {
   out.Write("\tbool vr_pos_replaced = false;\n");
   // Screen Pane clip rectangle (cvr_pane_clip) as clip distances {left, right, bottom, top}.
@@ -477,6 +477,8 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\tfloat clip_y = dot(row1, vp);\n");
   out.Write("\t\tfloat clip_w = -z_eye;\n");
   out.Write("\t\tfloat clip_z = " I_VR_DEPTH ".x * z_eye + " I_VR_DEPTH ".y;\n");
+  // A texgen that is the vertex's place on the game's screen (see the GS path).
+  GenerateVRScreenTexGen(out, "\t\t", "o", num_texgens);
   out.Write("\t\to.pos = float4(clip_x, clip_y, clip_z, clip_w);\n");
   out.Write("\t\to.pos.z = o.pos.w * " I_VR_DEPTH ".w - o.pos.z * " I_VR_DEPTH ".z;\n");
   // The trailing vr_depth capture is skipped for VR-replaced positions, so keep the
@@ -1087,7 +1089,8 @@ ShaderCode GenerateVertexShaderCode(APIType api_type, const ShaderHostConfig& ho
   // double-remapping.
   if (UseVRMultiviewVSProjection(api_type, host_config))
   {
-    GenerateVRMultiviewVSProjection(out, api_type, host_config, "vertex_output.position");
+    GenerateVRMultiviewVSProjection(out, api_type, host_config, "vertex_output.position",
+                                    uid_data->numTexGens);
     // The line/point expansion above offset the game's clip position, which the VR block
     // replaced: offset the per-eye position by the same NDC amount, or the expanded quad folds
     // back onto its line (Metroid Prime's map outlines and electric effects vanished).

@@ -264,6 +264,8 @@ add_library(videocommon
   VR/PatchFlags.h
   VR/PatchHides.cpp
   VR/PatchHides.h
+  VR/ScreenTexGen.cpp
+  VR/ScreenTexGen.h
   VR/VRFrameRegion.cpp
   VR/VRFrameRegion.h
   VR/XFBFrameTracker.cpp
