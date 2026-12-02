@@ -66,6 +66,14 @@ namespace
 constexpr size_t MAX_RECORDED_DRAWS = 16384;
 // Two seals closer than this belong to one picture made of several XFB copies.
 constexpr u64 MIN_SEAL_INTERVAL_US = 4000;
+// A game that draws many pictures per headset frame (Scarface's loading screens: 142 XFB copies a
+// field, each picture redrawn whole) has nothing to interpolate: this many such seals within the
+// window keep the replays off for FAST_FRAMES_HOLD_US. The headset's pacing then waits for the
+// game's frames: its frame-first cycles, xrEndFrame every display period while the GPU was
+// seconds behind, lost the Vulkan device on Virtual Desktop.
+constexpr u32 FAST_FRAMES_SEALS = 10;
+constexpr u64 FAST_FRAMES_WINDOW_US = 100'000;
+constexpr u64 FAST_FRAMES_HOLD_US = 1'000'000;
 constexpr u64 LOG_INTERVAL_US = 1'000'000;
 
 // A vertex constant block as the frame uploaded it.
@@ -889,6 +897,10 @@ struct State
   u64 overload_window_replay_us = 0;
   // The matches completed in the window, their time on the worker.
   u64 overload_window_match_us = 0;
+  // Pictures drawn faster than the headset shows them (FAST_FRAMES_SEALS): no replays until then.
+  u64 fast_frames_until_us = 0;
+  u64 fast_frames_window_start_us = 0;
+  u32 fast_frames_seals = 0;
 };
 
 State s_state;
@@ -943,8 +955,9 @@ void UpdateAvailability()
   State& s = s_state;
   if (!g_openxr)
     return;
+  const u64 now = Common::Timer::NowUs();
   g_openxr->SetReplayAvailable(s.active && !s.self_test && s.sealed_valid && s.emulation_running &&
-                               Common::Timer::NowUs() >= s.backoff_until_us);
+                               now >= s.backoff_until_us && now >= s.fast_frames_until_us);
 }
 
 // The sealed frame's match given up (the frames go): waits for the worker, accounts nothing.
@@ -995,6 +1008,8 @@ void StopRecording()
   // A new scene (a savestate, another game) gets its own chance: no GPU overload backoff.
   s.backoff_until_us = 0;
   s.backoff_us = 0;
+  s.fast_frames_until_us = 0;
+  s.fast_frames_seals = 0;
   s.speed_without_replays = -1.0;
   s.speed_settles_us = Common::Timer::NowUs() + SpeedWindowUs();
   if (g_vertex_manager)
@@ -4784,9 +4799,29 @@ void Seal(bool ends_frame)
   }
 
   if (frame.xfb_copies == 0)
+  {
     MarkUnsafe(frame, UnsafeReason::NoXFBCopy);
+  }
   else if (frame.xfb_copies > 1 || now - s.last_seal_us < MIN_SEAL_INTERVAL_US)
+  {
     MarkUnsafe(frame, UnsafeReason::MultipleXFBCopies);
+    if (now - s.fast_frames_window_start_us > FAST_FRAMES_WINDOW_US)
+    {
+      s.fast_frames_window_start_us = now;
+      s.fast_frames_seals = 0;
+    }
+    if (++s.fast_frames_seals >= FAST_FRAMES_SEALS)
+    {
+      if (now >= s.fast_frames_until_us)
+      {
+        INFO_LOG_FMT(OPENXR,
+                     "VR frame interpolation: the game draws {} pictures in {} ms: its own "
+                     "frames until it slows down.",
+                     s.fast_frames_seals, (now - s.fast_frames_window_start_us) / 1000);
+      }
+      s.fast_frames_until_us = now + FAST_FRAMES_HOLD_US;
+    }
+  }
   {
     Stats& st = s.stats;
     const double interval = static_cast<double>(now - s.last_seal_us);
@@ -4936,9 +4971,10 @@ void ServiceReplayRequest()
   // On a monitor: the pacer's request. Not during a backoff: the game's present shows the window.
   if (s.desktop && s.pacer.TakeRequest())
   {
+    const u64 now = Common::Timer::NowUs();
     ServeReplay(ReplayKind::Desktop, nullptr,
-                s.active && s.sealed_valid && s.emulation_running &&
-                    Common::Timer::NowUs() >= s.backoff_until_us);
+                s.active && s.sealed_valid && s.emulation_running && now >= s.backoff_until_us &&
+                    now >= s.fast_frames_until_us);
   }
   if (!g_openxr || !g_openxr->HasPendingReplayRequest())
     return;
@@ -4956,8 +4992,9 @@ void ServiceReplayRequest()
 bool ReplacesWindowPresent()
 {
   const State& s = s_state;
+  const u64 now = Common::Timer::NowUs();
   return s.active && s.desktop && s.sealed_valid && s.emulation_running &&
-         Common::Timer::NowUs() >= s.backoff_until_us;
+         now >= s.backoff_until_us && now >= s.fast_frames_until_us;
 }
 
 bool ReplacesNativePublish()
