@@ -326,6 +326,34 @@ TEST(VRFrameRegion, ViewportClipIsTheViewportCutByTheScissor)
   EXPECT_FLOAT_EQ(none[3], VR::VR_PANE_CLIP_OPEN);
 }
 
+TEST(VRFrameRegion, CoversTheFrame)
+{
+  // Scarface: The World Is Yours' alpha masks: x 0..640, y 0..480 of an ortho 0..640 x 0..480
+  // (NDC Y up), in a 640x480 viewport at the EFB origin 342,342 (its centre at 239.5 lines).
+  const VR::VRFrameRegion frame{0, 0, 640, 480, true};
+  Viewport screen = MakeViewport(342, 342, 640, 480);
+  screen.yOrig -= 0.5f;
+  const std::array<float, 4> whole{-1.0f, 1.0f, -1.0f, 1.0f};
+  EXPECT_TRUE(VR::CoversVRFrame(whole, screen, 342, 342, 981, 821, 342, 342, frame));
+  // Bigger than the frame and cut by the scissor.
+  EXPECT_TRUE(
+      VR::CoversVRFrame({-3.0f, 3.0f, -2.0f, 2.0f}, screen, 342, 342, 981, 821, 342, 342, frame));
+
+  // A quad of the minimap's corner (x 115..175, y 340..415) does not.
+  const std::array<float, 4> corner{(115.0f - 320.0f) / 320.0f, (175.0f - 320.0f) / 320.0f,
+                                    -(415.0f - 240.0f) / 240.0f, -(340.0f - 240.0f) / 240.0f};
+  EXPECT_FALSE(VR::CoversVRFrame(corner, screen, 342, 342, 981, 821, 342, 342, frame));
+  // Nor does the whole quad cut by a scissor of the top half, or drawn in a quarter viewport.
+  EXPECT_FALSE(VR::CoversVRFrame(whole, screen, 342, 342, 981, 581, 342, 342, frame));
+  EXPECT_FALSE(VR::CoversVRFrame(whole, MakeViewport(342, 342, 320, 240), 342, 342, 981, 821, 342,
+                                 342, frame));
+  // A frame of 448 lines (Metroid Prime Trilogy's scene) is covered by the 480-line quad.
+  EXPECT_TRUE(VR::CoversVRFrame(whole, screen, 342, 342, 981, 821, 342, 342,
+                                VR::VRFrameRegion{0, 16, 640, 448, true}));
+  // No frame.
+  EXPECT_FALSE(VR::CoversVRFrame(whole, screen, 342, 342, 981, 821, 342, 342, {}));
+}
+
 TEST(VRFrameRegion, ScreenPaneReferenceUsesProjectionForPerVertexMatrixDraws)
 {
   EXPECT_FLOAT_EQ(VR::CalculateVRPaneReferenceW(-25.0f, 0.5f, 10.0f), 25.0f);

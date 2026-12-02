@@ -2428,6 +2428,37 @@ void VertexManagerBase::Flush()
           }
         }
 
+        // Destination alpha: an ortho draw over the whole frame that writes alpha and no colour
+        // (an alpha clear, a mask from an EFB copy, a reset of depth and alpha) leaves the alpha
+        // the draws after it blend with. On the virtual screen it set that alpha only inside the
+        // screen's rectangle, and the shading made with it changed at the rectangle's edges
+        // (Scarface: The World Is Yours' shadows and lighting): draw it in both eye layers.
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+            g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
+            std::isnan(geometry_shader_manager.vr_stereo_override) &&
+            xfmem.projection.type != ProjectionType::Perspective && !bpmem.blendmode.color_update &&
+            bpmem.blendmode.alpha_update)
+        {
+          const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
+          const DrawViewBounds* bounds = frame.valid ? &draw_depth.GetViewBounds() : nullptr;
+          if (bounds && bounds->valid)
+          {
+            const float* p = xfmem.projection.rawProjection.data();
+            const float x0 = p[0] * bounds->min[0] + p[1];
+            const float x1 = p[0] * bounds->max[0] + p[1];
+            const float y0 = p[2] * bounds->min[1] + p[3];
+            const float y1 = p[2] * bounds->max[1] + p[3];
+            if (VR::CoversVRFrame(
+                    {std::min(x0, x1), std::max(x0, x1), std::min(y0, y1), std::max(y0, y1)},
+                    xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+                    bpmem.scissorBR.y, bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1,
+                    frame))
+            {
+              geometry_shader_manager.vr_stereo_override = 0.0f;
+            }
+          }
+        }
+
         // Exact virtual-screen depth: swap in the depth-exporting PS variant for draws that land
         // on the VR virtual screen (Screen/HeadLocked overrides and natural ortho draws). The PS
         // then writes the game's flat-screen depth from the flat-interpolated VS capture,

@@ -528,6 +528,33 @@ std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int sciss
   return clip;
 }
 
+bool CoversVRFrame(const std::array<float, 4>& ndc_box, const Viewport& viewport, int scissor_left,
+                   int scissor_top, int scissor_right, int scissor_bottom, int x_off, int y_off,
+                   const VRFrameRegion& frame)
+{
+  if (!frame.valid || frame.width <= 0 || frame.height <= 0)
+    return false;
+
+  // Where the viewport puts the box, in EFB pixels (ht is negative: NDC Y up, EFB Y down).
+  const float center_x = viewport.xOrig - static_cast<float>(x_off);
+  const float center_y = viewport.yOrig - static_cast<float>(y_off);
+  const float x0 = center_x + ndc_box[0] * viewport.wd;
+  const float x1 = center_x + ndc_box[1] * viewport.wd;
+  const float y0 = center_y + ndc_box[2] * viewport.ht;
+  const float y1 = center_y + ndc_box[3] * viewport.ht;
+  // Cut by the scissor (its bottom-right corner is inclusive).
+  const float left = std::max(std::min(x0, x1), static_cast<float>(scissor_left - x_off));
+  const float right = std::min(std::max(x0, x1), static_cast<float>(scissor_right - x_off + 1));
+  const float top = std::max(std::min(y0, y1), static_cast<float>(scissor_top - y_off));
+  const float bottom = std::min(std::max(y0, y1), static_cast<float>(scissor_bottom - y_off + 1));
+
+  constexpr float TOLERANCE = 1.0f;
+  return left <= static_cast<float>(frame.left) + TOLERANCE &&
+         right >= static_cast<float>(frame.left + frame.width) - TOLERANCE &&
+         top <= static_cast<float>(frame.top) + TOLERANCE &&
+         bottom >= static_cast<float>(frame.top + frame.height) - TOLERANCE;
+}
+
 float CalculateVRPaneReferenceW(float model_origin_view_z, float projection_z, float projection_w)
 {
   if (std::isfinite(model_origin_view_z) && model_origin_view_z < -1.0e-4f)

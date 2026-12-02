@@ -129,6 +129,13 @@ std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int sciss
                                              int scissor_top, int scissor_right, int scissor_bottom,
                                              int x_off, int y_off);
 
+// Whether a draw whose vertices span `ndc_box` ({left, right, bottom, top} in its NDC, Y up) covers
+// the whole displayed frame once its viewport places it and its scissor cuts it (a pixel of
+// tolerance on each edge). False without a frame.
+bool CoversVRFrame(const std::array<float, 4>& ndc_box, const Viewport& viewport, int scissor_left,
+                   int scissor_top, int scissor_right, int scissor_bottom, int x_off, int y_off,
+                   const VRFrameRegion& frame);
+
 // Reference clip W for the perspective Screen Pane 3D transform. Most draws expose their model
 // origin through the current position matrix. Skinned/per-vertex-matrix draws do not, so use the
 // geometric centre of the projection's near/far range as a stable positive fallback.

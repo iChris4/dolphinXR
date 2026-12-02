@@ -771,10 +771,16 @@ std::string DescribeRoute(const DrawRecord& draw)
   {
     if (draw.handling != NO_HANDLING)
       return "fullscreen";
-    // VertexManagerBase's depth resets write only depth; its EFB effects write color.
-    return !draw.perspective && !draw.color_update && !draw.alpha_update && draw.zupdate ?
-               "fullscreen (auto depth reset)" :
-               "fullscreen (auto EFB effect)";
+    // VertexManagerBase's depth resets write only depth, its destination alpha draws alpha and no
+    // color; its EFB effects write color.
+    if (!draw.perspective && !draw.color_update)
+    {
+      if (draw.alpha_update)
+        return "fullscreen (auto destination alpha)";
+      if (draw.zupdate)
+        return "fullscreen (auto depth reset)";
+    }
+    return "fullscreen (auto EFB effect)";
   }
   if (route == GeometryShaderManager::VR_STEREO_FULLSCREEN_PER_EYE)
     return "fullscreen, moved per eye (PerEyeScreenCopies)";

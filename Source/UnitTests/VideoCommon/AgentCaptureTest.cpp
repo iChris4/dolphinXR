@@ -337,6 +337,12 @@ TEST(AgentCapture, DescribesRoutes)
   EXPECT_EQ(DescribeRoute(draw), "virtual screen");
   draw.stereo_override = 0.0f;
   EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
+  draw.zupdate = true;
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto depth reset)");
+  draw.alpha_update = true;
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto destination alpha)");
+  draw.color_update = true;
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
   draw.handling = 2;
   EXPECT_EQ(DescribeRoute(draw), "fullscreen");
   draw.stereo_override = -2.0f;
