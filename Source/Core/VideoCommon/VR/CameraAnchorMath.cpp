@@ -381,6 +381,7 @@ std::optional<Anchor> Compose(const Mtx34& head, const Mtx34* heading, const Mtx
   anchor.hide_center = TransformPoint(view, head_position);
   anchor.hide_radius = std::max(options.hide_radius, 0.0f);
   anchor.hide_below = options.hide_below;
+  anchor.hide_keep = options.hide_keep;
   Vec3 up = Rotate(view_rotation, AxisVector(options.up_axis));
   if (Normalize(&up))
     anchor.hide_up = up;

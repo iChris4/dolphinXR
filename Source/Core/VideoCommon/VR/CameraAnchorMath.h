@@ -84,6 +84,9 @@ enum class Axis : u8
   NegZ,
 };
 
+// Shader families an anchor's hide region can leave alone (Options::hide_keep).
+inline constexpr size_t MAX_HIDE_KEEP = 4;
+
 struct Options
 {
   Rotation rotation = Rotation::Level;
@@ -105,6 +108,9 @@ struct Options
   // none. hide_below < 0: no limit.
   float hide_radius = 0.0f;
   float hide_below = -1.0f;
+  // Shader family signatures (VS, PS or GS; 0 = unused) of draws the region never hides: what sits
+  // around the head and must stay, such as the ball a monkey's head is in (Super Monkey Ball).
+  std::array<u64, MAX_HIDE_KEEP> hide_keep{};
   Stick stick = Stick::Camera;
   // Camera updates the game's control angle is ahead of the camera matrix the patch reads when it
   // reads the stick: the camera's last turn is added that many times. Zelda games (Wind Waker,
@@ -155,6 +161,8 @@ struct Anchor
   Vec3 hide_up{0.0f, 1.0f, 0.0f};
   float hide_radius = 0.0f;
   float hide_below = -1.0f;
+  // Options::hide_keep: shader families whose draws the region never hides.
+  std::array<u64, MAX_HIDE_KEEP> hide_keep{};
   // The main stick: whether it is turned, the rig's heading from the game camera's about the
   // world's up (radians, + = left), and whether the headset's yaw adds to it (Stick::Head, or View
   // with Fixed).

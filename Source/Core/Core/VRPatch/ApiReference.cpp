@@ -165,7 +165,7 @@ vr (OpenXR reference space: meters, right-handed, +Y up, -Z forward; hand = "lef
 Camera Anchor (first-person view: the VR camera in a character's head, from the game's memory)
   vr.set_camera_anchor_options{rotation=, yaw=, right=, up=, forward=, upm=, up_axis=,
       forward_axis=, bone_up_axis=, smoothing=, heading_smoothing=, hide_radius=, hide_below=,
-      stick=, stick_lead=, stick_turn_speed=}   -- in on_load and
+      hide_keep=, stick=, stick_lead=, stick_turn_speed=}   -- in on_load and
       on_setting_changed; restarts the smoothing. rotation:
         "level" (default): level, turned with the character's heading (forward_axis of the heading
                  bone laid on the ground plane): the game camera's swings do not move the view
@@ -186,6 +186,10 @@ Camera Anchor (first-person view: the VR camera in a character's head, from the 
       changes them with its expression. The head's parts sit above its bone (the bone is at the
       neck), the body below: e.g. hide_radius 40, hide_below 5 for Wind Waker's Link. Measure the
       draws' centres from the head bone with get_draw before choosing.
+      hide_keep: up to 4 shader family signatures (16 hex digits, get_draw's Families line: VS, PS
+      or GS) whose draws the region never hides: what is centred around the head and must stay
+      (Super Monkey Ball: the ball AiAi's head is in). A patch can still hide them on its own
+      terms with a flag (vr.set_flag) and a skip entry conditioned on it.
       stick: what up on the first GameCube controller's main stick means while the anchor holds
       the camera (games move their character relative to their own camera, which no longer turns
       the view): "camera" (default: the game's own), "facing" (where the character faces: the

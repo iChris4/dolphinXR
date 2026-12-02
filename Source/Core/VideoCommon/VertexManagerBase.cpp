@@ -1647,10 +1647,14 @@ void VertexManagerBase::Flush()
         const bool anchor_bone_hide = g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
                                       VR::g_openxr && VR::g_openxr->HasCameraAnchorBoneHide() &&
                                       xfmem.projection.type == ProjectionType::Perspective;
+        // The anchor's region leaves some shader families alone (hide_keep): the draw's are needed.
+        const bool anchor_hide_keeps =
+            anchor_bone_hide && VR::g_openxr->GetCameraAnchorHide().hide_keep[0] != 0;
 #else
         constexpr bool agent_capturing = false;
         constexpr bool agent_preview_active = false;
         constexpr bool anchor_bone_hide = false;
+        constexpr bool anchor_hide_keeps = false;
 #endif
         // In flat 2D "cinema" mode the game renders mono exactly like a normal flat game. The
         // Shader/Elements/Textures overrides (and the hunter) only skip or reproject draws for
@@ -1707,7 +1711,8 @@ void VertexManagerBase::Flush()
           u64 gs_family = 0;
           const bool hunter_or_elements_need_families =
               hunter_enabled || hunter_needs_families || elements_runtime_active;
-          if (hunter_or_elements_need_families || agent_capturing || agent_preview_active)
+          if (hunter_or_elements_need_families || agent_capturing || agent_preview_active ||
+              anchor_hide_keeps)
           {
             const auto uid_family = [](CachedShaderIds& ids, ShaderHunter::ShaderType type,
                                        const u8* data, size_t size) {
@@ -1928,7 +1933,17 @@ void VertexManagerBase::Flush()
           // A VR patch's Camera Anchor hides the head the view is in: the draws centred in its
           // region around the head bone (in the game's view; the region also covers the field
           // the anchor may lag behind). One vertex first, a few more only for draws near it.
-          if (anchor_bone_hide && !hunter_skip && !elements_skip && !texmgr_skip)
+          const auto anchor_keeps_draw = [&] {
+            for (const u64 family : VR::g_openxr->GetCameraAnchorHide().hide_keep)
+            {
+              if (family != 0 &&
+                  (family == vs_family || family == ps_family || family == gs_family))
+                return true;
+            }
+            return false;
+          };
+          if (anchor_bone_hide && !hunter_skip && !elements_skip && !texmgr_skip &&
+              !(anchor_hide_keeps && anchor_keeps_draw()))
           {
             const VR::CameraAnchorMath::Anchor& hide = VR::g_openxr->GetCameraAnchorHide();
             const DrawViewCentre& vertex = draw_depth.GetOneVertex();

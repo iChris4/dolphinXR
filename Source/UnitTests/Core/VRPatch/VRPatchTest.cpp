@@ -1119,6 +1119,34 @@ TEST(VRPatch, CameraAnchorHideRadius)
   ExpectFrame("assert(not pcall(vr.set_camera_anchor_options, {hide_radius = 'big'}))");
 }
 
+// hide_keep: the shader families the hide region leaves alone travel with the anchor.
+TEST(VRPatch, CameraAnchorHideKeep)
+{
+  Harness h;
+  WriteMtx(h.memory, 0x80010000, {1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3});
+  WriteMtx(h.memory, 0x80010100, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -10});
+  PatchScript script("anchor");
+  ASSERT_TRUE(h.Load(script, R"(
+    function on_load()
+      vr.set_camera_anchor_options{hide_radius = 5, hide_keep = {"49e5f87e14eb6b09", "00000000000000AB"}}
+    end
+    function on_frame() vr.set_camera_anchor_matrices(0x80010000, 0x80010100) end
+  )")) << script.Error();
+  ASSERT_TRUE(script.Call(Hook::OnLoad, h.env)) << script.Error();
+  ASSERT_TRUE(script.Call(Hook::OnFrame, h.env)) << script.Error();
+  const auto anchor = script.TakeCameraAnchor();
+  ASSERT_TRUE(anchor);
+  EXPECT_EQ(anchor->hide_keep[0], 0x49e5f87e14eb6b09u);
+  EXPECT_EQ(anchor->hide_keep[1], 0xABu);
+  EXPECT_EQ(anchor->hide_keep[2], 0u);
+  ExpectFrame("assert(not pcall(vr.set_camera_anchor_options, {hide_keep = {'49e5f87e'}}))");
+  ExpectFrame(
+      "assert(not pcall(vr.set_camera_anchor_options, {hide_keep = {'zze5f87e14eb6b09'}}))");
+  ExpectFrame("assert(not pcall(vr.set_camera_anchor_options, {hide_keep = '49e5f87e14eb6b09'}))");
+  ExpectFrame("assert(not pcall(vr.set_camera_anchor_options, {hide_keep = {'1111111111111111', "
+              "'2222222222222222', '3333333333333333', '4444444444444444', '5555555555555555'}}))");
+}
+
 // stick = "view": the anchor turns the stick from the game camera's heading to the view's, on the
 // fields the patch lets it (vr.set_camera_anchor_stick).
 TEST(VRPatch, CameraAnchorStick)

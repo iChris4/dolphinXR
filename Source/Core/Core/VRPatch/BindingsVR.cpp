@@ -475,10 +475,48 @@ bool ReadNumberField(lua_State* L, const char* key, std::optional<double>* out)
   return ok;
 }
 
+// The list field `key` of the table at 1: shader family signatures, 16 hexadecimal digits each,
+// at most out->size(). False when it is not such a list. No C++ object outlives a Lua error here.
+bool ReadShaderFamilyList(lua_State* L, const char* key, std::array<u64, CAM::MAX_HIDE_KEEP>* out)
+{
+  out->fill(0);
+  const int type = lua_getfield(L, 1, key);
+  bool ok = type == LUA_TNIL;
+  if (type == LUA_TTABLE)
+  {
+    const lua_Integer count = luaL_len(L, -1);
+    ok = count >= 0 && static_cast<size_t>(count) <= out->size();
+    for (lua_Integer i = 1; ok && i <= count; ++i)
+    {
+      lua_geti(L, -1, i);
+      size_t length = 0;
+      const char* text = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+      u64 value = 0;
+      ok = text != nullptr && length == 16;
+      for (size_t c = 0; ok && c < length; ++c)
+      {
+        const char ch = text[c];
+        const int digit = ch >= '0' && ch <= '9' ? ch - '0' :
+                          ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 :
+                          ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 :
+                                                   -1;
+        ok = digit >= 0;
+        value = (value << 4) | static_cast<u64>(digit & 0xF);
+      }
+      ok = ok && value != 0;
+      if (ok)
+        (*out)[static_cast<size_t>(i - 1)] = value;
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+  return ok;
+}
+
 // vr.set_camera_anchor_options{rotation=, yaw=, right=, up=, forward=, upm=, up_axis=,
 // forward_axis=, bone_up_axis=, smoothing=, heading_smoothing=, hide_radius=, hide_below=,
-// stick=, stick_lead=, stick_turn_speed=}: how the anchors of vr.set_camera_anchor_matrices are
-// composed. Restarts the smoothing.
+// hide_keep=, stick=, stick_lead=, stick_turn_speed=}: how the anchors of
+// vr.set_camera_anchor_matrices are composed. Restarts the smoothing.
 int VRSetCameraAnchorOptions(lua_State* L)
 {
   luaL_checktype(L, 1, LUA_TTABLE);
@@ -522,6 +560,12 @@ int VRSetCameraAnchorOptions(lua_State* L)
   options.yaw_deg = static_cast<float>(yaw.value_or(0.0));
   options.hide_radius = static_cast<float>(hide_radius.value_or(0.0));
   options.hide_below = static_cast<float>(hide_below.value_or(-1.0));
+  if (!ReadShaderFamilyList(L, "hide_keep", &options.hide_keep))
+  {
+    return luaL_argerror(L, 1,
+                         "hide_keep is a list of up to 4 shader family signatures (16 "
+                         "hexadecimal digits each)");
+  }
   options.stick_lead = static_cast<float>(std::clamp(stick_lead.value_or(0.0), 0.0, 4.0));
   options.stick_turn_speed =
       static_cast<float>(std::clamp(stick_turn_speed.value_or(0.0), 0.0, 720.0));
