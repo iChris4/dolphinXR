@@ -385,6 +385,12 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
                 constants.stereoparams[3] = -1.0f;  // virtual-screen (Screen) route
                 constants.vr_pane_remap =
                     VR::CalculateVRPaneRemap(xfmem.viewport, pane_x_off, pane_y_off, frame);
+                // Clipped to its pane, as the console's viewport and scissor clip it: the road
+                // of Scarface: The World Is Yours' minimap runs far beyond its pane, and showed
+                // beside the screen.
+                constants.vr_pane_clip = VR::CalculateVRPaneRect(
+                    xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+                    bpmem.scissorBR.y, pane_x_off, pane_y_off, frame);
               }
               else if (g_ActiveConfig.vr_detect_render_targets &&
                        (vp_class == VR::VRViewportClass::RenderToTexture ||
@@ -468,8 +474,8 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           vr_stereo_override = std::numeric_limits<float>::quiet_NaN();
         }
 
-        // An orthographic pane on the virtual screen: its NDC spans its viewport only. The pane
-        // clip is exact where the shaders apply it (the multiview VS); the scissor
+        // An orthographic pane on the virtual screen: its NDC spans its viewport only. The shaders
+        // clip it exactly (OpenGL's GS only at its left and right edges); the scissor
         // VertexManagerBase sets covers the pane in both eyes.
         if (std::exchange(vr_ortho_pane, false) && !perspective &&
             constants.stereoparams[3] == -1.0f)
@@ -483,8 +489,8 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
                                       bpmem.scissorBR.x, bpmem.scissorBR.y, x_off, y_off, frame);
         }
         // Any other orthographic draw on the virtual screen: what the console shows of it, its
-        // viewport cut by its scissor. The multiview VS clips to it exactly; the GS drops the
-        // triangles wholly beyond one of its edges (parts of a menu waiting beside the screen).
+        // viewport cut by its scissor (parts of a menu waiting beside the screen). The shaders
+        // clip to it exactly, OpenGL's GS only at its left and right edges.
         else if (!perspective && constants.stereoparams[3] == -1.0f)
         {
           constants.vr_pane_clip = VR::CalculateVRViewportClip(
