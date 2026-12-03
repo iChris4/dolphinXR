@@ -1237,6 +1237,7 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
   record->sky_passthrough = (sky || sky_in_level || record->sky_dressing) && VRPassthroughSky();
   record->sky_up_axis = static_cast<s8>(sky_up_axis.Axis());
   record->sky_up_flipped = sky_up_axis.Flipped();
+  record->sky_whole = g_ActiveConfig.vr_passthrough_whole_sky;
   record->shared_translation = {pnm[0][3], pnm[1][3], pnm[2][3]};
   record->shared_diagonal = {pnm[0][0], pnm[1][1], pnm[2][2]};
   record->per_vertex_matrix = draw_depth.HasPerVertexMatrix();
@@ -1296,7 +1297,8 @@ static bool DetectVRSkyInLevel(const DrawDepthSource& draw_depth, float near_z, 
   }
   const float* matrix = draw_depth.FirstVertexMatrix();
   return matrix != nullptr &&
-         VR::SkyDetection::IsCentredSky(matrix, bounds.min, bounds.max, closest, near_z);
+         VR::SkyDetection::IsCentredSky(matrix, bounds.min, bounds.max, closest, near_z,
+                                        g_ActiveConfig.vr_sky_max_relative_offset);
 }
 
 // Sky as Passthrough: a draw drawn with the sky, after it and before the level (a cloud card, the
@@ -2875,8 +2877,9 @@ void VertexManagerBase::Flush()
             pixel_shader_manager.SetVRPassthroughAlpha(0.0f);
             // Only above the horizon: the sky model's up axis (VR::SkyDetection::UpAxisEstimator,
             // a column of its matrix, in the game's view space); RenderDrawCall turns it into each
-            // eye's horizon line. A draw drawn with the sky has the sky's horizon.
-            if (m_vr_sky_dressing)
+            // eye's horizon line. A draw drawn with the sky has the sky's horizon, and a game in
+            // space (PassthroughWholeSky) has none: all its sky is above.
+            if (m_vr_sky_dressing || g_ActiveConfig.vr_passthrough_whole_sky)
             {
               m_vr_sky_horizon_pending = true;
             }
@@ -3505,9 +3508,13 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
   if (m_vr_sky_horizon_pending)
   {
     const GeometryShaderConstants& gs = geometry_shader_manager.constants;
-    if (const auto lines = VR::SkyHorizon::ComputeLines(gs.eye_projection, gs.eye_z_row,
-                                                        gs.pixel_center_correction, m_vr_sky_up,
-                                                        pixel_shader_manager.GetVRViewport()))
+    if (g_ActiveConfig.vr_passthrough_whole_sky)
+    {
+      pixel_shader_manager.SetVRSkyHorizon(VR::SkyHorizon::WHOLE_SKY_LINES);
+    }
+    else if (const auto lines = VR::SkyHorizon::ComputeLines(
+                 gs.eye_projection, gs.eye_z_row, gs.pixel_center_correction, m_vr_sky_up,
+                 pixel_shader_manager.GetVRViewport()))
     {
       pixel_shader_manager.SetVRSkyHorizon(*lines);
     }

@@ -1059,7 +1059,12 @@ std::string FormatDrawDetails(const DrawRecord& draw)
                                               "not a skybox",
                         draw.skybox ? "; rendered with head rotation only" : "",
                         draw.sky_passthrough ? "; a passthrough window" : "");
-    if (draw.sky_passthrough)
+    if (draw.sky_passthrough && draw.sky_whole)
+    {
+      text += "  Its horizon: none, the whole sky is a camera window (the game's "
+              "PassthroughWholeSky)\n";
+    }
+    else if (draw.sky_passthrough)
     {
       text += fmt::format(
           "  Its horizon: the model's {}{} axis is up (estimated over the frames)\n",

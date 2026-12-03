@@ -207,6 +207,8 @@ struct DrawRecord
   // when flipped.
   s8 sky_up_axis = 1;
   bool sky_up_flipped = false;
+  // The game's PassthroughWholeSky: no horizon, the whole sky is a camera window.
+  bool sky_whole = false;
   std::array<float, 3> shared_translation{};
   std::array<float, 3> shared_diagonal{};
   bool per_vertex_matrix = false;

@@ -44,7 +44,7 @@ bool IsSkyEnclosure(const Point& view_min, const Point& view_max, float closest,
 }
 
 bool IsCentredSky(const float* matrix, const Point& view_min, const Point& view_max, float closest,
-                  float near_z)
+                  float near_z, float max_relative_offset)
 {
   if (IsIdentityRotation(matrix) || !SurroundsCamera(view_min, view_max) ||
       !(closest >= SKY_ENCLOSURE_MIN_NEAR_PLANES * near_z))
@@ -52,7 +52,7 @@ bool IsCentredSky(const float* matrix, const Point& view_min, const Point& view_
     return false;
   }
   const SkyboxOffset offset = GetSkyboxOffset(matrix);
-  return offset.horizontal <= VR_SKYBOX_MAX_RELATIVE_OFFSET * closest &&
+  return offset.horizontal <= max_relative_offset * closest &&
          std::fabs(offset.vertical) <= VR_SKYBOX_MAX_RELATIVE_HEIGHT * closest;
 }
 

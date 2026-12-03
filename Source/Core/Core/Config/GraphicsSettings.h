@@ -315,6 +315,10 @@ extern const Info<bool> GFX_VR_DETECT_SKYBOX;
 // How far a sky's origin may be from the camera for Detect Skybox and Sky as Passthrough, in game
 // units (0: the near plane). A per-game profile value (GeometryShaderManager.h, IsSkyboxDraw).
 extern const Info<float> GFX_VR_SKYBOX_MAX_OFFSET;
+// Sky as Passthrough: how far a sky in the level may be off the camera across its up axis, as a
+// fraction of its closest vertex's distance (0.1). A per-game profile value
+// (VR/SkyDetection.h, IsCentredSky).
+extern const Info<float> GFX_VR_SKY_MAX_RELATIVE_OFFSET;
 extern const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL;
 extern const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX;
 extern const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX;
@@ -346,6 +350,9 @@ extern const Info<bool> GFX_VR_FLAT_SCREEN_PASSTHROUGH;
 // The sky the skybox detection finds becomes a passthrough window (with or without Detect
 // Skybox).
 extern const Info<bool> GFX_VR_PASSTHROUGH_SKY;
+// Sky as Passthrough makes the whole sky a camera window, below its horizon too: for games in
+// space, whose sky has no ground under it (Super Mario Galaxy). A per-game profile value.
+extern const Info<bool> GFX_VR_PASSTHROUGH_WHOLE_SKY;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS;
 extern const Info<float> GFX_VR_PASSTHROUGH_SCENE_OPACITY;

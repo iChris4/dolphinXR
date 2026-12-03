@@ -202,6 +202,7 @@ static void ClearAppliedVRSettings(bool emulation_started)
   ClearAppliedVRSetting("OrthoScissorFix", Config::GFX_VR_ORTHO_SCISSOR_FIX);
   ClearAppliedVRSetting("DetectSkybox", Config::GFX_VR_DETECT_SKYBOX);
   ClearAppliedVRSetting("SkyboxMaxOffset", Config::GFX_VR_SKYBOX_MAX_OFFSET);
+  ClearAppliedVRSetting("SkyMaxRelativeOffset", Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET);
   ClearAppliedVRSetting("SkipBackgroundFill", Config::GFX_VR_SKIP_BACKGROUND_FILL);
   ClearAppliedVRSetting("MetroidThermalVisorFix", Config::GFX_VR_METROID_THERMAL_VISOR_FIX);
   ClearAppliedVRSetting("MetroidD3DThermalPaletteFix",
@@ -220,6 +221,7 @@ static void ClearAppliedVRSettings(bool emulation_started)
   ClearAppliedVRSetting("Passthrough", Config::GFX_VR_PASSTHROUGH);
   ClearAppliedVRSetting("ARMode", Config::GFX_VR_PASSTHROUGH);
   ClearAppliedVRSetting("PassthroughSky", Config::GFX_VR_PASSTHROUGH_SKY);
+  ClearAppliedVRSetting("PassthroughWholeSky", Config::GFX_VR_PASSTHROUGH_WHOLE_SKY);
   ClearAppliedVRSetting("PassthroughRemoveBlackBackground",
                         Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   ClearAppliedVRSetting("PassthroughRemoveBlackEFBClears",
@@ -318,6 +320,7 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
   ApplyVRSetting(values, "OrthoScissorFix", Config::GFX_VR_ORTHO_SCISSOR_FIX);
   ApplyVRSetting(values, "DetectSkybox", Config::GFX_VR_DETECT_SKYBOX);
   ApplyVRSetting(values, "SkyboxMaxOffset", Config::GFX_VR_SKYBOX_MAX_OFFSET);
+  ApplyVRSetting(values, "SkyMaxRelativeOffset", Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET);
   ApplyVRSetting(values, "SkipBackgroundFill", Config::GFX_VR_SKIP_BACKGROUND_FILL);
   const bool has_d3d_thermal_palette_fix =
       values.find("MetroidD3DThermalPaletteFix") != values.end();
@@ -351,6 +354,7 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
   if (!has_passthrough)
     ApplyVRSetting(values, "ARMode", Config::GFX_VR_PASSTHROUGH);
   ApplyVRSetting(values, "PassthroughSky", Config::GFX_VR_PASSTHROUGH_SKY);
+  ApplyVRSetting(values, "PassthroughWholeSky", Config::GFX_VR_PASSTHROUGH_WHOLE_SKY);
   ApplyVRSetting(values, "PassthroughRemoveBlackBackground",
                  Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   ApplyVRSetting(values, "PassthroughRemoveBlackEFBClears",

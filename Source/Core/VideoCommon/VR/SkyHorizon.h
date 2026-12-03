@@ -31,4 +31,8 @@ std::optional<std::array<Row, 2>> ComputeLines(const std::array<Row, 4>& eye_pro
                                                const Row& pixel_center,
                                                const std::array<float, 3>& up,
                                                const std::array<float, 4>& viewport);
+
+// Lines that put every pixel above the horizon: the whole sky is a camera window (a game's
+// PassthroughWholeSky, for a sky in space with no ground under it).
+constexpr std::array<Row, 2> WHOLE_SKY_LINES{{{0.0f, 0.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}}};
 }  // namespace VR::SkyHorizon

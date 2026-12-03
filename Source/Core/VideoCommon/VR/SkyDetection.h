@@ -55,12 +55,19 @@ bool IsSkyFar(float closest, float near_z, float far_z, float scene_far_z);
 bool IsSkyEnclosure(const Point& view_min, const Point& view_max, float closest, float near_z,
                     float far_z, float scene_far_z);
 
+// How far a centred sky's origin may be from the camera across its up axis, as a fraction of its
+// closest vertex's distance. A game whose camera moves around a dome fixed in the level changes it
+// (SkyMaxRelativeOffset): Melee's camera follows the fighters 270 units off the centre of Peach's
+// Castle's dome, whose closest vertex is 1484 units away.
+constexpr float SKY_CENTRED_MAX_RELATIVE_OFFSET = 0.1f;
+
 // A sky centred on the camera: `matrix` (3x4 row-major position matrix) puts the model's origin
-// within a tenth of the closest vertex's distance across the model's up axis (its Y column), and
-// within that distance along it, as SkyboxMaxOffset allows (GetSkyboxOffset), and the vertices
-// surround the camera. A rotation-free matrix is not a sky's (draws already in view space).
+// within max_relative_offset of the closest vertex's distance across the model's up axis (its Y
+// column), and within that distance along it, as SkyboxMaxOffset allows (GetSkyboxOffset), and the
+// vertices surround the camera. A rotation-free matrix is not a sky's (draws already in view
+// space).
 bool IsCentredSky(const float* matrix, const Point& view_min, const Point& view_max, float closest,
-                  float near_z);
+                  float near_z, float max_relative_offset = SKY_CENTRED_MAX_RELATIVE_OFFSET);
 
 // Which axis of the sky model points up, for its horizon (VR/SkyHorizon). Most games model their
 // world with Y up, Metroid Prime's engine with Z up: its sky's Y axis is horizontal, and the

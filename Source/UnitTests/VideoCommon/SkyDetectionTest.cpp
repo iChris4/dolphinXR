@@ -233,6 +233,25 @@ TEST(SkyDetection, DomeCentredOnTheCameraIsASky)
   EXPECT_FALSE(IsCentredSky(identity.data(), lo, hi, 1.614e4f, 1.0f));
 }
 
+// Melee's camera follows the fighters around Peach's Castle's dome, fixed in the level: its
+// origin 270 units across the ground from the camera for a closest vertex 1484 units away, and 57
+// units a few seconds later. The game's SkyMaxRelativeOffset keeps it a sky.
+TEST(SkyDetection, GameWidensTheCentredSkyOffset)
+{
+  using VR::SkyDetection::IsCentredSky;
+  Matrix m = CameraMatrix(0.2f, 0.05f, false);
+  for (int r = 0; r < 3; ++r)
+    m[r * 4 + 3] = m[r * 4 + 0] * 270.8f - m[r * 4 + 1] * 151.3f;
+  const Point lo = {-1.4e3f, -1.5e2f, -1.4e3f};
+  const Point hi = {1.4e3f, 1.2e3f, 1.4e3f};
+  EXPECT_FALSE(IsCentredSky(m.data(), lo, hi, 1484.0f, 0.1f));
+  EXPECT_TRUE(IsCentredSky(m.data(), lo, hi, 1484.0f, 0.1f, 0.25f));
+  // Still off the centre by more than that: a level piece.
+  for (int r = 0; r < 3; ++r)
+    m[r * 4 + 3] = m[r * 4 + 0] * 400.0f;
+  EXPECT_FALSE(IsCentredSky(m.data(), lo, hi, 1484.0f, 0.1f, 0.25f));
+}
+
 TEST(SkyDetection, VerdictsAreTestedAFewDrawsAFrame)
 {
   using VR::SkyDetection::SkyVerdictCache;

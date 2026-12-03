@@ -444,6 +444,9 @@ struct VideoConfig final
   // How far a sky's origin may be from the camera across its up axis, in game units
   // (GFX_VR_SKYBOX_MAX_OFFSET; along that axis, as far as its closest vertex).
   float vr_skybox_max_offset = 0.0f;
+  // How far a sky in the level may be off the camera, as a fraction of its distance
+  // (GFX_VR_SKY_MAX_RELATIVE_OFFSET).
+  float vr_sky_max_relative_offset = 0.1f;
   bool vr_metroid_thermal_visor_fix = false;  // Preserve thermal EFB copy layers for MP1 Vulkan
   bool vr_metroid_d3d_thermal_palette_fix = false;  // Layered MP1 thermal palette conversion on D3D11
   // Small EFB copies to RAM read where the left eye shows them (GFX_VR_GAZE_RAM_COPIES_*).
@@ -460,6 +463,8 @@ struct VideoConfig final
   bool vr_passthrough_remove_black_bg = true;
   // The detected sky becomes a camera window (GFX_VR_PASSTHROUGH_SKY).
   bool vr_passthrough_sky = false;
+  // Below its horizon too (GFX_VR_PASSTHROUGH_WHOLE_SKY, games in space).
+  bool vr_passthrough_whole_sky = false;
   // (Near-)black EFB color clears mark their region as unrendered instead of covered, so
   // menus and skyless scenes (games clear fullscreen to black every frame) reveal the
   // camera feed. Non-black clears always cover.
