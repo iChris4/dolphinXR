@@ -163,8 +163,8 @@ private:
                       const AbstractShader* geometry_shader, const AbstractShader* pixel_shader,
                       const RasterizationState& rasterization_state, const DepthState& depth_state,
                       const BlendingState& blending_state,
-                      VRPassthroughCoverageShaderMode vr_coverage_mode,
-                      AbstractPipelineUsage usage);
+                      VRPassthroughCoverageShaderMode vr_coverage_mode, AbstractPipelineUsage usage,
+                      VRCoverageGlow vr_coverage_glow = VRCoverageGlow::None);
   std::optional<AbstractPipelineConfig> GetGXPipelineConfig(const GXPipelineUid& uid);
   std::optional<AbstractPipelineConfig> GetGXPipelineConfig(const GXUberPipelineUid& uid);
   const AbstractPipeline* InsertGXPipeline(const GXPipelineUid& config,

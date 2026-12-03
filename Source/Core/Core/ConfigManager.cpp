@@ -222,6 +222,7 @@ static void ClearAppliedVRSettings(bool emulation_started)
   ClearAppliedVRSetting("ARMode", Config::GFX_VR_PASSTHROUGH);
   ClearAppliedVRSetting("PassthroughSky", Config::GFX_VR_PASSTHROUGH_SKY);
   ClearAppliedVRSetting("PassthroughWholeSky", Config::GFX_VR_PASSTHROUGH_WHOLE_SKY);
+  ClearAppliedVRSetting("PassthroughGlows", Config::GFX_VR_PASSTHROUGH_GLOWS);
   ClearAppliedVRSetting("PassthroughRemoveBlackBackground",
                         Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   ClearAppliedVRSetting("PassthroughRemoveBlackEFBClears",
@@ -355,6 +356,7 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
     ApplyVRSetting(values, "ARMode", Config::GFX_VR_PASSTHROUGH);
   ApplyVRSetting(values, "PassthroughSky", Config::GFX_VR_PASSTHROUGH_SKY);
   ApplyVRSetting(values, "PassthroughWholeSky", Config::GFX_VR_PASSTHROUGH_WHOLE_SKY);
+  ApplyVRSetting(values, "PassthroughGlows", Config::GFX_VR_PASSTHROUGH_GLOWS);
   ApplyVRSetting(values, "PassthroughRemoveBlackBackground",
                  Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   ApplyVRSetting(values, "PassthroughRemoveBlackEFBClears",

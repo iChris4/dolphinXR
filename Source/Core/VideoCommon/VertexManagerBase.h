@@ -306,6 +306,10 @@ private:
                       const AbstractPipeline* current_pipeline);
   void UpdatePipelineConfig();
   void UpdatePipelineObject();
+#ifdef ENABLE_VR
+  // A game's PassthroughGlows: sets the draw's VRCoverageGlow (its PS uid) and its pipeline.
+  VRCoverageGlow SelectVRCoverageGlow(const PixelShaderManager& pixel_shader_manager);
+#endif
 
   // Resolve the game's Metroid VR profile once and cache it. The game ID is constant for this
   // VertexManager's lifetime (a new game re-initializes the video backend), so this avoids a

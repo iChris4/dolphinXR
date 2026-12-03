@@ -77,6 +77,9 @@ struct pixel_shader_uid_data
   u32 tevindref_bc2 : 3;
   u32 tevindref_bi3 : 3;
   u32 tevindref_bc3 : 3;
+  // Passthrough glows (VRCoverageGlow), set per draw by VertexManagerBase; never set by
+  // GetPixelShaderUid. In the spare bits of this word: the fields before it keep their place.
+  VRCoverageGlow vr_coverage_glow : 2;
 
   void SetTevindrefValues(int index, u32 texcoord, u32 texmap)
   {
@@ -181,6 +184,10 @@ void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
 // opaque below its eye's horizon for Sky as Passthrough (cvr_sky_horizon). Needs rawpos and
 // layer.
 void WriteVRPassthroughAlpha(ShaderCode& out, std::string_view indent);
+// A game's PassthroughGlows, after WriteVRPassthroughAlpha and the colour: blackens a camera window
+// and, for an additive draw, sets vr_passthrough_alpha to the light it adds (VRCoverageGlow).
+void WriteVRCoverageGlow(ShaderCode& out, VRCoverageGlow glow, bool use_dual_source,
+                         std::string_view indent);
 void ClearUnusedPixelShaderUidBits(APIType api_type, const ShaderHostConfig& host_config,
                                    PixelShaderUid* uid);
 PixelShaderUid GetPixelShaderUid();

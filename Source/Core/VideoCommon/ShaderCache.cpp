@@ -710,7 +710,7 @@ AbstractPipelineConfig ShaderCache::GetGXPipelineConfig(
     const AbstractShader* geometry_shader, const AbstractShader* pixel_shader,
     const RasterizationState& rasterization_state, const DepthState& depth_state,
     const BlendingState& blending_state, VRPassthroughCoverageShaderMode vr_coverage_mode,
-    AbstractPipelineUsage usage)
+    AbstractPipelineUsage usage, VRCoverageGlow vr_coverage_glow)
 {
   AbstractPipelineConfig config = {};
   config.usage = usage;
@@ -726,7 +726,9 @@ AbstractPipelineConfig ShaderCache::GetGXPipelineConfig(
     // Alpha-blended draws blend their coverage by the fragment alpha (carried in the coverage
     // output's .a) so transparent texels don't stamp full coverage; opaque draws replace it;
     // additive and colour-only blends keep it (GetVRCoverageBlendState).
-    config.additional_blending_state = RenderState::GetVRCoverageBlendState(blending_state);
+    config.additional_blending_state = RenderState::GetVRCoverageBlendState(
+        blending_state, vr_coverage_glow == VRCoverageGlow::AddOne ||
+                            vr_coverage_glow == VRCoverageGlow::AddSrcAlpha);
     config.use_independent_blending = true;
     config.framebuffer_state = g_framebuffer_manager->GetEFBFramebufferState(true);
   }
@@ -800,7 +802,8 @@ ShaderCache::GetGXPipelineConfig(const GXPipelineUid& config_in)
 
   return GetGXPipelineConfig(config.vertex_format, vs, gs, ps, config.rasterization_state,
                              config.depth_state, config.blending_state,
-                             ps_uid.GetUidData()->vr_coverage_mode, AbstractPipelineUsage::GX);
+                             ps_uid.GetUidData()->vr_coverage_mode, AbstractPipelineUsage::GX,
+                             ps_uid.GetUidData()->vr_coverage_glow);
 }
 
 /// Edits the UID based on driver bugs and other special configurations

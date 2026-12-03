@@ -465,6 +465,8 @@ struct VideoConfig final
   bool vr_passthrough_sky = false;
   // Below its horizon too (GFX_VR_PASSTHROUGH_WHOLE_SKY, games in space).
   bool vr_passthrough_whole_sky = false;
+  // Glows show over the camera feed (GFX_VR_PASSTHROUGH_GLOWS).
+  bool vr_passthrough_glows = false;
   // (Near-)black EFB color clears mark their region as unrendered instead of covered, so
   // menus and skyless scenes (games clear fullscreen to black every frame) reveal the
   // camera feed. Non-black clears always cover.

@@ -1100,6 +1100,16 @@ std::string FormatDrawDetails(const DrawRecord& draw)
     text += "Passthrough coverage: a tint over the whole frame (where its alpha is below 0.25 the "
             "camera feed stays clear; from 0.75 it is covered)\n";
   }
+  // A game's PassthroughGlows (VRCoverageGlow).
+  if (draw.coverage_glow == 1)
+  {
+    text += "Passthrough glows: drawn black where it is a camera window (PassthroughGlows)\n";
+  }
+  else if (draw.coverage_glow >= 2)
+  {
+    text += "Passthrough glows: additive, the light it adds covers the camera feed as much "
+            "(PassthroughGlows)\n";
+  }
   text += fmt::format("Override handling: {}{}\n", GetHandlingName(draw.handling),
                       draw.handling_source != HandlingSource::None ?
                           fmt::format(" (from {})", GetHandlingSourceName(draw.handling_source)) :

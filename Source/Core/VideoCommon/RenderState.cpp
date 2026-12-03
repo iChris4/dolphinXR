@@ -393,7 +393,7 @@ BlendingState GetNoBlendingBlendState()
   return state;
 }
 
-BlendingState GetVRCoverageBlendState(const BlendingState& color)
+BlendingState GetVRCoverageBlendState(const BlendingState& color, bool glow)
 {
   // A draw covers what is behind it as much as its colour hides it.
   // - It writes no colour (an alpha or depth pass), or it keeps the colour behind it whole
@@ -405,6 +405,24 @@ BlendingState GetVRCoverageBlendState(const BlendingState& color)
   //   into the coverage output's alpha channel), coverage' = a * target + (1 - a) * coverage,
   //   or the inverse when the destination is kept by the source alpha. Transparent texels leave
   //   passthrough visible; translucent texels over opaque content cannot punch holes (1 stays 1).
+  // - A game's additive glow (PassthroughGlows): the light it adds raises what is left of the
+  //   coverage, coverage' = coverage + w * (1 - coverage), w its brightest channel (the shader's
+  //   coverage value, VRCoverageGlow).
+  if (glow && color.color_update && color.blend_enable && !color.subtract &&
+      color.dst_factor == DstBlendFactor::One)
+  {
+    BlendingState state = {};
+    state.use_dual_src = false;
+    state.blend_enable = true;
+    state.src_factor = SrcBlendFactor::InvDstClr;
+    state.src_factor_alpha = SrcBlendFactor::InvDstAlpha;
+    state.dst_factor = DstBlendFactor::One;
+    state.dst_factor_alpha = DstBlendFactor::One;
+    state.logic_op_enable = false;
+    state.color_update = true;
+    state.alpha_update = true;
+    return state;
+  }
   if (!color.color_update ||
       (color.blend_enable && (color.subtract || color.dst_factor == DstBlendFactor::One ||
                               color.dst_factor == DstBlendFactor::SrcClr ||

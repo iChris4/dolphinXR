@@ -353,6 +353,10 @@ extern const Info<bool> GFX_VR_PASSTHROUGH_SKY;
 // Sky as Passthrough makes the whole sky a camera window, below its horizon too: for games in
 // space, whose sky has no ground under it (Super Mario Galaxy). A per-game profile value.
 extern const Info<bool> GFX_VR_PASSTHROUGH_WHOLE_SKY;
+// Glows (additive draws) show over the camera feed, and camera windows are drawn black so their
+// colour does not show through them (VRCoverageGlow). A per-game profile value: the black sky is
+// in the game's EFB copies too.
+extern const Info<bool> GFX_VR_PASSTHROUGH_GLOWS;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS;
 extern const Info<float> GFX_VR_PASSTHROUGH_SCENE_OPACITY;

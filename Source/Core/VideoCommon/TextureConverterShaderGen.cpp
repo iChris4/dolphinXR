@@ -65,6 +65,7 @@ static void WriteHeader(APIType api_type, ShaderCode& out)
             "  float vr_layer_scale;\n"
             "  float vr_layer_offset_x;\n"
             "  float vr_layer_offset_y;\n"
+            "  float vr_unpremultiply;\n"
             "}};\n");
 }
 
@@ -254,8 +255,14 @@ ShaderCode GeneratePixelShader(APIType api_type, const UidData* uid_data)
   case EFBCopyFormat::XFB:
     if (uid_data->vr_passthrough)
     {
-      out.Write("  ocol0 = float4(float3(texcol_raw.rgb) / 255.0,\n"
-                "                 texture(samp1, v_tex0).r * vr_scene_alpha);\n");
+      // vr_unpremultiply: a game's PassthroughGlows, whose camera windows are black. The colour
+      // over the camera feed is premultiplied by the coverage there: divided back for the
+      // projection layer's unpremultiplied alpha (TextureCacheBase, VRCoverageGlow).
+      out.Write("  float3 vr_rgb = float3(texcol_raw.rgb) / 255.0;\n"
+                "  float vr_coverage = texture(samp1, v_tex0).r;\n"
+                "  if (vr_unpremultiply != 0.0 && vr_coverage > 0.0 && vr_coverage < 1.0)\n"
+                "    vr_rgb = min(vr_rgb / vr_coverage, float3(1.0, 1.0, 1.0));\n"
+                "  ocol0 = float4(vr_rgb, vr_coverage * vr_scene_alpha);\n");
     }
     else
     {

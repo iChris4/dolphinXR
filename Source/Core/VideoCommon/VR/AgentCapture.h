@@ -152,6 +152,8 @@ struct DrawRecord
   // Sky as Passthrough: a 2D tint over the whole frame, whose faint parts leave the passthrough
   // coverage (PixelShaderConstants::vr_coverage_tint).
   bool coverage_tint = false;
+  // A game's PassthroughGlows: the draw's VRCoverageGlow (1 black window, 2 and 3 additive).
+  u8 coverage_glow = 0;
   u8 zfunc = 0;
   // ZTexOp: 0 off, 1 a Z texture adds to the depth, 2 it replaces it.
   u8 ztex_op = 0;

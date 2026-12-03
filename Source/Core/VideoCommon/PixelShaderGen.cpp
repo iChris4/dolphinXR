@@ -164,7 +164,7 @@ constexpr Common::EnumMap<char, ColorChannel::Alpha> rgba_swizzle{'r', 'g', 'b',
 
 // Bumped to 5: force shader regeneration to validate that family-mode overrides survive a
 // code_version change (exact hashes change, semantic family signatures do not).
-static constexpr u32 PIXEL_SHADER_CODE_VERSION = 6;
+static constexpr u32 PIXEL_SHADER_CODE_VERSION = 7;
 
 PixelShaderUid GetPixelShaderUid()
 {
@@ -369,6 +369,30 @@ void WriteVRPassthroughAlpha(ShaderCode& out, std::string_view indent)
             "{0}  }}\n"
             "{0}}}\n",
             indent);
+}
+
+void WriteVRCoverageGlow(ShaderCode& out, VRCoverageGlow glow, bool use_dual_source,
+                         std::string_view indent)
+{
+  // A game's PassthroughGlows (VRCoverageGlow). A camera window is drawn black: a glow added over
+  // it later is its own light, the sky's colour does not show through it.
+  out.Write("{0}if (vr_passthrough_alpha == 0.0)\n"
+            "{0}  ocol0.rgb = float3(0.0, 0.0, 0.0);\n",
+            indent);
+  if (glow != VRCoverageGlow::AddOne && glow != VRCoverageGlow::AddSrcAlpha)
+    return;
+  // An additive draw: its coverage value is the light it adds, its brightest channel (the
+  // pipeline adds it over what is left: coverage + w * (1 - coverage)). The blend alpha is SRC1's
+  // with dual-source blending.
+  out.Write("{0}{{\n"
+            "{0}  float3 vr_added = ocol0.rgb * {1};\n"
+            "{0}  vr_passthrough_alpha = clamp(max(max(vr_added.r, vr_added.g), vr_added.b), 0.0, "
+            "1.0);\n"
+            "{0}}}\n",
+            indent,
+            glow == VRCoverageGlow::AddOne ? "1.0" :
+            use_dual_source                ? "float(ocol1.a)" :
+                                             "float(ocol0.a)");
 }
 
 void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,
@@ -1223,6 +1247,8 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
     WriteVRPassthroughAlpha(out, "\t");
   if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
   {
+    if (uid_data->vr_coverage_glow != VRCoverageGlow::None)
+      WriteVRCoverageGlow(out, uid_data->vr_coverage_glow, use_dual_source, "\t");
     out.Write("\tvr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, vr_coverage_weight);\n");
   }
   else if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::CoverageOnly)

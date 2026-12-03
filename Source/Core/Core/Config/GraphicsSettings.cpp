@@ -313,6 +313,7 @@ const Info<bool> GFX_VR_PASSTHROUGH{{System::GFX, "VR", "Passthrough"}, false};
 const Info<bool> GFX_VR_FLAT_SCREEN_PASSTHROUGH{{System::GFX, "VR", "FlatScreenPassthrough"}, true};
 const Info<bool> GFX_VR_PASSTHROUGH_SKY{{System::GFX, "VR", "PassthroughSky"}, false};
 const Info<bool> GFX_VR_PASSTHROUGH_WHOLE_SKY{{System::GFX, "VR", "PassthroughWholeSky"}, false};
+const Info<bool> GFX_VR_PASSTHROUGH_GLOWS{{System::GFX, "VR", "PassthroughGlows"}, false};
 const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG{
     {System::GFX, "VR", "PassthroughRemoveBlackBackground"}, true};
 const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS{

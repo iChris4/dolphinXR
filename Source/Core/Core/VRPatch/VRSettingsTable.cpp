@@ -122,6 +122,7 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_PASSTHROUGH),
       Entry(Config::GFX_VR_PASSTHROUGH_SKY),
       Entry(Config::GFX_VR_PASSTHROUGH_WHOLE_SKY, "the sky below its horizon too (games in space)"),
+      Entry(Config::GFX_VR_PASSTHROUGH_GLOWS, "additive draws show over the camera feed"),
       Entry(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG),
       Entry(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS),
       Entry(Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY),

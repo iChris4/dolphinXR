@@ -2899,6 +2899,15 @@ void VertexManagerBase::Flush()
           else if (scene_draw_writes_depth && !m_vr_sky_dressing)
             m_vr_sky_background = m_vr_sky_dressing_open = false;
         }
+        // A game's PassthroughGlows: a camera window is drawn black and an additive draw raises
+        // the coverage by the light it adds (VRCoverageGlow), on the few draws it concerns, so the
+        // others keep their pipeline.
+        if (g_ActiveConfig.vr_passthrough_glows)
+        {
+          const VRCoverageGlow glow = SelectVRCoverageGlow(pixel_shader_manager);
+          if (agent_record) [[unlikely]]
+            agent_record->coverage_glow = static_cast<u8>(glow);
+        }
         if (agent_record) [[unlikely]]
         {
           agent_record->sky_dressing = m_vr_sky_dressing;
@@ -3268,6 +3277,43 @@ void VertexManagerBase::UpdatePipelineConfig()
     }
   }
 }
+
+#ifdef ENABLE_VR
+VRCoverageGlow
+VertexManagerBase::SelectVRCoverageGlow(const PixelShaderManager& pixel_shader_manager)
+{
+  // The MRT coverage only (the prepass writes its coverage apart). UpdatePipelineConfig makes the
+  // PS uid again for every draw: a draw without a glow gets back its uid without one.
+  pixel_shader_uid_data* const ps_uid_data = m_current_pipeline_config.ps_uid.GetUidData();
+  if (ps_uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::MRT ||
+      ps_uid_data->uint_output)
+  {
+    return VRCoverageGlow::None;
+  }
+  const BlendingState& blend = m_current_pipeline_config.blending_state;
+  VRCoverageGlow glow = VRCoverageGlow::None;
+  if (blend.color_update && blend.blend_enable && !blend.subtract &&
+      blend.dst_factor == DstBlendFactor::One &&
+      (blend.src_factor == SrcBlendFactor::One || blend.src_factor == SrcBlendFactor::SrcAlpha))
+  {
+    glow = blend.src_factor == SrcBlendFactor::One ? VRCoverageGlow::AddOne :
+                                                     VRCoverageGlow::AddSrcAlpha;
+  }
+  else if (pixel_shader_manager.GetVRPassthroughAlpha() == 0.0f)
+  {
+    // A sky, a draw drawn with it or a Passthrough override: a camera window.
+    glow = VRCoverageGlow::BlackWindow;
+  }
+  if (glow != VRCoverageGlow::None && ps_uid_data->vr_coverage_glow != glow)
+  {
+    ps_uid_data->vr_coverage_glow = glow;
+    m_ps_override_ids = {};
+    m_pipeline_config_changed = true;
+    UpdatePipelineObject();
+  }
+  return glow;
+}
+#endif
 
 void VertexManagerBase::UpdatePipelineObject()
 {

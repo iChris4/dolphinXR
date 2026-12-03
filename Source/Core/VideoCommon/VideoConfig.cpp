@@ -306,6 +306,7 @@ void VideoConfig::Refresh()
   vr_passthrough_remove_black_bg = Config::Get(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   vr_passthrough_sky = Config::Get(Config::GFX_VR_PASSTHROUGH_SKY);
   vr_passthrough_whole_sky = Config::Get(Config::GFX_VR_PASSTHROUGH_WHOLE_SKY);
+  vr_passthrough_glows = Config::Get(Config::GFX_VR_PASSTHROUGH_GLOWS);
   vr_passthrough_remove_black_clears =
       Config::Get(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS);
   vr_passthrough_scene_opacity =

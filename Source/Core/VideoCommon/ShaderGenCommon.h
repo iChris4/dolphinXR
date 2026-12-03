@@ -129,6 +129,21 @@ enum class VRPassthroughCoverageShaderMode : u32
 
 VRPassthroughCoverageShaderMode GetVRPassthroughCoverageShaderMode();
 
+// A game's PassthroughGlows, for the MRT coverage: glows show over the camera feed. Set per draw by
+// VertexManagerBase, on the few draws it concerns (pixel_shader_uid_data::vr_coverage_glow).
+// - A camera window (a sky, a Passthrough override: passthrough alpha 0) is drawn black, so what
+//   is added over it later is the added light alone, without the sky's colour.
+// - An additive draw (destination factor One) raises the coverage by the light it adds (its
+//   brightest channel w): coverage' = coverage + w * (1 - coverage), GetVRCoverageBlendState.
+//   Super Mario Galaxy's path arcs are drawn that way over its sky.
+enum class VRCoverageGlow : u32
+{
+  None = 0,
+  BlackWindow = 1,
+  AddOne = 2,       // source factor One
+  AddSrcAlpha = 3,  // source factor SrcAlpha
+};
+
 /**
  * Generates a shader constant profile which can be used to query which constants are used in a
  * shader

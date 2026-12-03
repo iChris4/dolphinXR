@@ -3692,7 +3692,7 @@ void TextureCacheBase::CopyEFBToCacheEntry(
     float vr_layer_scale;
     float vr_layer_offset_x;
     float vr_layer_offset_y;
-    float padding;
+    float vr_unpremultiply;
   };
   Uniforms uniforms = {};
   const float rcp_efb_width = 1.0f / static_cast<float>(g_framebuffer_manager->GetEFBWidth());
@@ -3723,6 +3723,12 @@ void TextureCacheBase::CopyEFBToCacheEntry(
   uniforms.vr_layer_offset_x =
       (right_framebuffer_rect.left - framebuffer_rect.left) * rcp_efb_width;
   uniforms.vr_layer_offset_y = (right_framebuffer_rect.top - framebuffer_rect.top) * rcp_efb_height;
+  // A game's PassthroughGlows draws its camera windows black: where the camera feed shows
+  // through (coverage below 1), the colour is what was drawn over black, premultiplied by the
+  // coverage. The projection layer's alpha is unpremultiplied: divided back, a glow adds its own
+  // light over the camera feed and a translucent draw keeps its colour (VRCoverageGlow).
+  uniforms.vr_unpremultiply =
+      g_ActiveConfig.VRPassthroughEnabled() && g_ActiveConfig.vr_passthrough_glows ? 1.0f : 0.0f;
   g_vertex_manager->UploadUtilityUniforms(&uniforms, sizeof(uniforms));
 
   // Use the copy pipeline to render the VRAM copy.
