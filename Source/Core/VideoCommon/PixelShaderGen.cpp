@@ -342,6 +342,21 @@ void ClearUnusedPixelShaderUidBits(APIType api_type, const ShaderHostConfig& hos
   }
 }
 
+void WriteVRPassthroughAlpha(ShaderCode& out, std::string_view indent)
+{
+  // Sky as Passthrough: a sky draw is a camera window only above its eye's horizon, a line in
+  // framebuffer pixels (VertexManagerBase::SetVRSkyHorizon). Below it (the dome's lower half,
+  // the floor under the sea) it stays opaque, so the translucent water drawn over it does not
+  // show the camera feed.
+  out.Write("{0}float vr_passthrough_alpha = " I_VR_PASSTHROUGH_ALPHA ";\n"
+            "{0}{{\n"
+            "{0}  float4 vr_horizon = " I_VR_SKY_HORIZON "[clamp(layer, 0, 1)];\n"
+            "{0}  if (vr_horizon.w != 0.0 && dot(vr_horizon.xyz, float3(rawpos.xy, 1.0)) <= 0.0)\n"
+            "{0}    vr_passthrough_alpha = 1.0;\n"
+            "{0}}}\n",
+            indent);
+}
+
 void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,
                                   const ShaderHostConfig& host_config, bool bounding_box)
 {
@@ -409,6 +424,7 @@ void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,
             "\tfloat " I_VR_SCREEN_DEPTH_NEAR ";\n"
             "\tfloat " I_VR_SCREEN_DEPTH_RANGE ";\n"
             "\tuint " I_VR_DRAW_ID ";\n"
+            "\tfloat4 " I_VR_SKY_HORIZON "[2];\n"
             "}};\n\n");
   out.Write("#define bpmem_combiners(i) (bpmem_pack1[(i)].xy)\n"
             "#define bpmem_tevind(i) (bpmem_pack1[(i)].z)\n"
@@ -1188,13 +1204,15 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
   // coverage' = a * target + (1 - a) * coverage. Transparent texels leave passthrough
   // visible; translucent texels over opaque content cannot punch holes. Opaque
   // pipelines disable blending on the coverage attachment, so .a is ignored there.
+  if (uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::None)
+    WriteVRPassthroughAlpha(out, "\t");
   if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
   {
-    out.Write("\tvr_coverage = float4(" I_VR_PASSTHROUGH_ALPHA ", 0.0, 0.0, ocol0.a);\n");
+    out.Write("\tvr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
   }
   else if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::CoverageOnly)
   {
-    out.Write("\tocol0 = float4(" I_VR_PASSTHROUGH_ALPHA ", 0.0, 0.0, ocol0.a);\n");
+    out.Write("\tocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
   }
 
   if (uid_data->bounding_box)

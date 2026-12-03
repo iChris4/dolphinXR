@@ -1374,10 +1374,12 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
   // The coverage output carries the fragment's blend alpha in .a so blended draws blend
   // their coverage the same way their color blends (see GetVRCoverageBlendState); opaque
   // pipelines disable blending on the coverage attachment, so .a is ignored there.
+  if (uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::None)
+    WriteVRPassthroughAlpha(out, "  ");
   if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
-    out.Write("  vr_coverage = float4(" I_VR_PASSTHROUGH_ALPHA ", 0.0, 0.0, ocol0.a);\n");
+    out.Write("  vr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
   else if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::CoverageOnly)
-    out.Write("  ocol0 = float4(" I_VR_PASSTHROUGH_ALPHA ", 0.0, 0.0, ocol0.a);\n");
+    out.Write("  ocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
 
   out.Write("}}\n"
             "\n"

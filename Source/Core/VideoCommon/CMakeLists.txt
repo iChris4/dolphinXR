@@ -266,6 +266,8 @@ add_library(videocommon
   VR/PatchHides.h
   VR/ScreenTexGen.cpp
   VR/ScreenTexGen.h
+  VR/SkyHorizon.cpp
+  VR/SkyHorizon.h
   VR/VRFrameRegion.cpp
   VR/VRFrameRegion.h
   VR/XFBFrameTracker.cpp

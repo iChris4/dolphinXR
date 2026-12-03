@@ -765,6 +765,8 @@ std::string DescribeRoute(const DrawRecord& draw)
       if (render_target)
         return "native (render to texture)";
       std::string route_name = draw.skybox ? "stereo 3D, skybox (head rotation only)" : "stereo 3D";
+      if (draw.sky_passthrough)
+        route_name += ", sky as passthrough (a camera window)";
       if (draw.screen_texgen >= 0)
       {
         route_name += fmt::format(", texcoord {} projected per eye (PerEyeScreenTexCoords)",
@@ -1046,10 +1048,12 @@ std::string FormatDrawDetails(const DrawRecord& draw)
       text += fmt::format("; closest vertex {:.4g} game units ({:.3g} near planes)",
                           draw.min_distance, draw.min_distance / std::fabs(p[2]));
     }
-    text += fmt::format("\nDetect Skybox: {}\n",
+    text += fmt::format("\nSkybox detection (Detect Skybox, Sky as Passthrough): {}{}{}\n",
                         !draw.detect_skybox ? "off" :
-                        draw.skybox         ? "a skybox (at the camera and far from it)" :
-                                              "not a skybox");
+                        draw.sky            ? "a skybox (at the camera and far from it)" :
+                                              "not a skybox",
+                        draw.skybox ? "; rendered with head rotation only" : "",
+                        draw.sky_passthrough ? "; a passthrough window" : "");
   }
   text += fmt::format("Render state: color write {}, alpha write {}, z test {} (func {}), z write "
                       "{}{}, blend {}, alpha test {:08x}\n",

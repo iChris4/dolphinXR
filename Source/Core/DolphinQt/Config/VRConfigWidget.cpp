@@ -356,7 +356,9 @@ void VRConfigWidget::CreateWidgets()
   passthrough_layout->addWidget(
       make_bool(tr("Remove Black EFB Clears"), Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS), 2,
       0, 1, 3);
-  add_float(passthrough_layout, 3, tr("Scene Opacity:"),
+  passthrough_layout->addWidget(make_bool(tr("Sky as Passthrough"), Config::GFX_VR_PASSTHROUGH_SKY),
+                                3, 0, 1, 3);
+  add_float(passthrough_layout, 4, tr("Scene Opacity:"),
             Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MIN,
             Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MAX, Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY,
             Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_STEP,
@@ -365,8 +367,8 @@ void VRConfigWidget::CreateWidgets()
       {{tr("Exact"), VRPassthroughCoverageMode::Exact},
        {tr("Fast"), VRPassthroughCoverageMode::Fast}},
       Config::GFX_VR_PASSTHROUGH_COVERAGE_MODE, layer, m_global_layer.get()));
-  passthrough_layout->addWidget(new QLabel(tr("Coverage Mode:")), 4, 0);
-  passthrough_layout->addWidget(coverage_mode, 4, 1, 1, 2);
+  passthrough_layout->addWidget(new QLabel(tr("Coverage Mode:")), 5, 0);
+  passthrough_layout->addWidget(coverage_mode, 5, 1, 1, 2);
 
   auto* tracking_group = new QGroupBox(tr("Tracking"));
   auto* tracking_layout = new QGridLayout(tracking_group);

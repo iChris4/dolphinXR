@@ -157,6 +157,7 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
       new ConfigBool(tr("Reveal Unrendered Areas"), Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
   m_passthrough_remove_black_clears = new ConfigBool(
       tr("Remove Black EFB Clears"), Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS);
+  m_passthrough_sky = new ConfigBool(tr("Sky as Passthrough"), Config::GFX_VR_PASSTHROUGH_SKY);
   m_passthrough_scene_opacity =
       new ConfigFloatSlider(Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MIN,
                             Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MAX,
@@ -545,12 +546,13 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
   passthrough_layout->addWidget(m_passthrough, 0, 0, 1, 3);
   passthrough_layout->addWidget(m_passthrough_remove_black_bg, 1, 0, 1, 3);
   passthrough_layout->addWidget(m_passthrough_remove_black_clears, 2, 0, 1, 3);
+  passthrough_layout->addWidget(m_passthrough_sky, 3, 0, 1, 3);
   passthrough_layout->addWidget(
-      new ConfigFloatLabel(tr("Scene Opacity:"), m_passthrough_scene_opacity), 3, 0);
-  passthrough_layout->addWidget(m_passthrough_scene_opacity, 3, 1);
-  passthrough_layout->addWidget(m_passthrough_scene_opacity_value, 3, 2);
-  passthrough_layout->addWidget(new QLabel(tr("Coverage Mode:")), 4, 0);
-  passthrough_layout->addWidget(m_passthrough_coverage_mode, 4, 1, 1, 2);
+      new ConfigFloatLabel(tr("Scene Opacity:"), m_passthrough_scene_opacity), 4, 0);
+  passthrough_layout->addWidget(m_passthrough_scene_opacity, 4, 1);
+  passthrough_layout->addWidget(m_passthrough_scene_opacity_value, 4, 2);
+  passthrough_layout->addWidget(new QLabel(tr("Coverage Mode:")), 5, 0);
+  passthrough_layout->addWidget(m_passthrough_coverage_mode, 5, 1, 1, 2);
 #if defined(_WIN32)
   // VR stereo passthrough needs Vulkan's coverage target. The flat screen has its own
   // passthrough, on by default and changed from the in-game VR menu.
@@ -922,6 +924,13 @@ void VRPane::AddDescriptions()
       "<br><br>Content the game actually draws — even pure black art, FMVs or letterbox "
       "bars drawn as geometry — is unaffected."
       "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
+  static constexpr char TR_PASSTHROUGH_SKY_DESCRIPTION[] = QT_TR_NOOP(
+      "Shows your surroundings in place of the game's sky: the draws the skybox detection finds "
+      "(the ones <b>Detect Skybox</b> puts at infinity, around the camera and far away) become "
+      "camera windows, whether Detect Skybox is on or not."
+      "<br><br>Some games keep their sky a little off the camera; their profile then sets how far "
+      "(SkyboxMaxOffset)."
+      "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static constexpr char TR_PASSTHROUGH_SCENE_OPACITY_DESCRIPTION[] = QT_TR_NOOP(
       "Blends the entire rendered scene over the camera feed."
       "<br><br>1.00 shows the game fully opaque; lower values make everything on screen "
@@ -970,6 +979,7 @@ void VRPane::AddDescriptions()
   m_load_custom_shaders->SetDescription(tr(TR_LOAD_CUSTOM_SHADERS_DESCRIPTION));
   m_passthrough->SetDescription(tr(TR_PASSTHROUGH_DESCRIPTION));
   m_passthrough_remove_black_bg->SetDescription(tr(TR_PASSTHROUGH_REMOVE_BLACK_BG_DESCRIPTION));
+  m_passthrough_sky->SetDescription(tr(TR_PASSTHROUGH_SKY_DESCRIPTION));
   m_passthrough_remove_black_clears->SetDescription(
       tr(TR_PASSTHROUGH_REMOVE_BLACK_CLEARS_DESCRIPTION));
   m_passthrough_scene_opacity->SetDescription(tr(TR_PASSTHROUGH_SCENE_OPACITY_DESCRIPTION));
@@ -1158,6 +1168,8 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS,
                            Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH_SKY,
+                           Config::GFX_VR_PASSTHROUGH_SKY.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY,
                            Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH_COVERAGE_MODE,

@@ -69,6 +69,7 @@
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/ScreenTexGen.h"
+#include "VideoCommon/VR/SkyHorizon.h"
 #endif
 
 std::unique_ptr<VertexManagerBase> g_vertex_manager;
@@ -1141,11 +1142,17 @@ static VR::AgentCapture::DrawRecord* BeginAgentDrawRecord(u32 index, u32 sequenc
   return record;
 }
 
+// Sky as Passthrough is on and passthrough shows: the skybox detection runs for it too.
+static bool VRPassthroughSky()
+{
+  return g_ActiveConfig.vr_passthrough_sky && g_ActiveConfig.VRPassthroughEnabled();
+}
+
 static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool agent_preview_skip,
                                   bool background_fill_skip, bool hunter_skip, bool elements_skip,
                                   bool anchor_bone_skip, bool texmgr_skip, bool pink,
                                   const GeometryShaderManager& geometry_shader_manager,
-                                  const DrawDepthSource& draw_depth)
+                                  const DrawDepthSource& draw_depth, bool sky)
 {
   using VR::AgentCapture::SkipReason;
   record->skip = agent_preview_skip   ? SkipReason::AgentPreview :
@@ -1192,8 +1199,10 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
     record->depth_sampled = depth.sampled;
   }
   const auto& pnm = Core::System::GetInstance().GetVertexShaderManager().constants.posnormalmatrix;
-  record->detect_skybox = g_ActiveConfig.vr_detect_skybox;
+  record->detect_skybox = g_ActiveConfig.vr_detect_skybox || VRPassthroughSky();
+  record->sky = sky;
   record->skybox = geometry_shader_manager.vr_skybox_draw;
+  record->sky_passthrough = sky && VRPassthroughSky();
   record->shared_translation = {pnm[0][3], pnm[1][3], pnm[2][3]};
   record->shared_diagonal = {pnm[0][0], pnm[1][1], pnm[2][2]};
   record->per_vertex_matrix = draw_depth.HasPerVertexMatrix();
@@ -1207,11 +1216,13 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
   }
 }
 
-// Detect Skybox's verdict for the draw being flushed (IsSkyboxDraw). The vertices are read only
-// for the few draws whose matrix passes IsSkyboxCandidate.
+// The skybox detection's verdict for the draw being flushed (IsSkyboxDraw), for Detect Skybox and
+// Sky as Passthrough. The vertices are read only for the few draws whose matrix passes
+// IsSkyboxCandidate.
 static bool DetectVRSkybox(const DrawDepthSource& draw_depth, bool after_sky)
 {
-  if (!g_ActiveConfig.vr_detect_skybox || g_ActiveConfig.stereo_mode != StereoMode::OpenXR ||
+  if (!(g_ActiveConfig.vr_detect_skybox || VRPassthroughSky()) ||
+      g_ActiveConfig.stereo_mode != StereoMode::OpenXR ||
       xfmem.projection.type != ProjectionType::Perspective)
   {
     return false;
@@ -1222,10 +1233,11 @@ static bool DetectVRSkybox(const DrawDepthSource& draw_depth, bool after_sky)
   // The near plane, as BeginAgentDrawRecord derives it.
   const float* p = xfmem.projection.rawProjection.data();
   const float near_z = std::fabs(p[5] / (p[4] - 1.0f));
-  if (!IsSkyboxCandidate(matrix, near_z))
+  const float max_offset = g_ActiveConfig.vr_skybox_max_offset;
+  if (!IsSkyboxCandidate(matrix, near_z, max_offset))
     return false;
   const DrawDistanceRange& distance = draw_depth.GetDistance();
-  return distance.valid && IsSkyboxDraw(matrix, distance.min, near_z, after_sky);
+  return distance.valid && IsSkyboxDraw(matrix, distance.min, near_z, after_sky, max_offset);
 }
 
 // Whether one of the texture maps in the mask holds a layered EFB copy: each eye's layer is what
@@ -1459,6 +1471,10 @@ void VertexManagerBase::Flush()
   // VR passthrough: coverage defaults to fully opaque each draw; a matching
   // Passthrough override below replaces it with the element's opacity for this draw.
   pixel_shader_manager.SetVRPassthroughAlpha(1.0f);
+  pixel_shader_manager.ClearVRSkyHorizon();
+#ifdef ENABLE_VR
+  m_vr_sky_horizon_pending = false;
+#endif
 
   if (g_ActiveConfig.bGraphicMods)
   {
@@ -2610,16 +2626,31 @@ void VertexManagerBase::Flush()
 #ifdef ENABLE_VR
         {
           const u32 load = m_frame_projection_loads > 0 ? m_frame_projection_loads - 1 : 0;
-          geometry_shader_manager.vr_skybox_draw =
-              DetectVRSkybox(draw_depth, m_vr_sky_projection_load == load);
-          if (geometry_shader_manager.vr_skybox_draw)
+          m_vr_sky_draw = DetectVRSkybox(draw_depth, m_vr_sky_projection_load == load);
+          if (m_vr_sky_draw)
             m_vr_sky_projection_load = load;
+          // Detect Skybox renders the sky with head rotation only; Sky as Passthrough makes its
+          // pixels a camera window (the Passthrough handling's opacity 0).
+          geometry_shader_manager.vr_skybox_draw = m_vr_sky_draw && g_ActiveConfig.vr_detect_skybox;
+          m_vr_sky_horizon_pending = false;
+          if (m_vr_sky_draw && VRPassthroughSky())
+          {
+            pixel_shader_manager.SetVRPassthroughAlpha(0.0f);
+            // Only above the horizon: the sky model's up axis (its matrix's second column, in the
+            // game's view space); RenderDrawCall turns it into each eye's horizon line.
+            if (const float* matrix = draw_depth.FirstVertexMatrix())
+            {
+              m_vr_sky_up = {matrix[1], matrix[5], matrix[9]};
+              m_vr_sky_horizon_pending = true;
+            }
+          }
         }
         if (agent_record) [[unlikely]]
         {
           FinishAgentDrawRecord(agent_record, agent_preview_skip, background_fill_skip, hunter_skip,
                                 elements_skip, anchor_bone_skip, texmgr_skip,
-                                shader_hunter_force_pink, geometry_shader_manager, draw_depth);
+                                shader_hunter_force_pink, geometry_shader_manager, draw_depth,
+                                m_vr_sky_draw);
         }
 #endif
 
@@ -3211,6 +3242,19 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
 
   // Now we can upload uniforms, as nothing else will override them.
   geometry_shader_manager.SetConstants(primitive_type);
+#ifdef ENABLE_VR
+  // Sky as Passthrough: the horizon of the eye rows this draw renders with.
+  if (m_vr_sky_horizon_pending)
+  {
+    const GeometryShaderConstants& gs = geometry_shader_manager.constants;
+    if (const auto lines = VR::SkyHorizon::ComputeLines(gs.eye_projection, gs.eye_z_row,
+                                                        gs.pixel_center_correction, m_vr_sky_up,
+                                                        pixel_shader_manager.GetVRViewport()))
+    {
+      pixel_shader_manager.SetVRSkyHorizon(*lines);
+    }
+  }
+#endif
   pixel_shader_manager.SetConstants();
   UploadUniforms();
 

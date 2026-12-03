@@ -60,6 +60,7 @@ object QuestGameVrConfigSettings {
         "Passthrough",
         "PassthroughRemoveBlackBackground",
         "PassthroughRemoveBlackEFBClears",
+        "PassthroughSky",
         "PassthroughSceneOpacity",
         "PassthroughCoverageMode"
     )

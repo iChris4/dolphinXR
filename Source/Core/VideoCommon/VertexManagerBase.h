@@ -347,6 +347,12 @@ private:
   u32 m_frame_projection_loads = 0;
   // The projection load of the last draw Detect Skybox made a sky in this frame.
   std::optional<u32> m_vr_sky_projection_load;
+  // The skybox detection's verdict for the draw being flushed (Detect Skybox, Sky as Passthrough).
+  bool m_vr_sky_draw = false;
+  // Sky as Passthrough: the sky model's up axis in the game's view space, and whether the draw
+  // being flushed still needs its horizon (RenderDrawCall, once its eye rows are set).
+  std::array<float, 3> m_vr_sky_up{};
+  bool m_vr_sky_horizon_pending = false;
   std::optional<MetroidElementLayer> m_metroid_load_layer;
   std::optional<std::array<float, 6>> m_vr_scene_projection;
   bool m_unflushed_efb_copy = false;

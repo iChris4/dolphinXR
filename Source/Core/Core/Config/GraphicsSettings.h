@@ -312,6 +312,9 @@ extern const Info<bool> GFX_VR_PANES_ON_SCREEN;
 extern const Info<bool> GFX_VR_DETECT_RENDER_TARGETS;
 extern const Info<bool> GFX_VR_ORTHO_SCISSOR_FIX;
 extern const Info<bool> GFX_VR_DETECT_SKYBOX;
+// How far a sky's origin may be from the camera for Detect Skybox and Sky as Passthrough, in game
+// units (0: the near plane). A per-game profile value (GeometryShaderManager.h, IsSkyboxDraw).
+extern const Info<float> GFX_VR_SKYBOX_MAX_OFFSET;
 extern const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL;
 extern const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX;
 extern const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX;
@@ -340,6 +343,9 @@ extern const Info<bool> GFX_VR_PASSTHROUGH;
 // Passthrough around the flat screen. On by default; the in-game VR menu changes it for the
 // session only, and turning the flat screen off from the menu resets it.
 extern const Info<bool> GFX_VR_FLAT_SCREEN_PASSTHROUGH;
+// The sky the skybox detection finds becomes a passthrough window (with or without Detect
+// Skybox).
+extern const Info<bool> GFX_VR_PASSTHROUGH_SKY;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS;
 extern const Info<float> GFX_VR_PASSTHROUGH_SCENE_OPACITY;

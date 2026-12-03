@@ -90,6 +90,8 @@ object QuestVrSettings {
     fun passthroughRemoveBlackClearsSetting() =
         vrBooleanSetting("PassthroughRemoveBlackEFBClears", true)
 
+    fun passthroughSkySetting() = vrBooleanSetting("PassthroughSky", false)
+
     fun passthroughSceneOpacitySetting() = vrFloatSetting("PassthroughSceneOpacity", 1.0f)
 
     fun passthroughCoverageModeSetting() = vrIntSetting("PassthroughCoverageMode", 0)
@@ -332,6 +334,7 @@ object QuestVrSettings {
             passthroughSetting(),
             passthroughRevealUnrenderedSetting(),
             passthroughRemoveBlackClearsSetting(),
+            passthroughSkySetting(),
             passthroughSceneOpacitySetting(),
             passthroughCoverageModeSetting(),
             // Comfort and debug

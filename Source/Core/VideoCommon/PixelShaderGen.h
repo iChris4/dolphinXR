@@ -177,6 +177,10 @@ void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,
                                   const ShaderHostConfig& host_config, bool bounding_box);
 void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,
                        const pixel_shader_uid_data* uid_data, ShaderCode& out);
+// VR passthrough coverage: declares vr_passthrough_alpha, the draw's passthrough opacity, kept
+// opaque below its eye's horizon for Sky as Passthrough (cvr_sky_horizon). Needs rawpos and
+// layer.
+void WriteVRPassthroughAlpha(ShaderCode& out, std::string_view indent);
 void ClearUnusedPixelShaderUidBits(APIType api_type, const ShaderHostConfig& host_config,
                                    PixelShaderUid* uid);
 PixelShaderUid GetPixelShaderUid();

@@ -58,8 +58,16 @@ public:
   void SetVRScreenDepthRange(float near_depth, float far_depth);
   // Draw-ID pass (VR::AgentCapture): the index of the draw being rendered.
   void SetVRDrawId(u32 id);
+  // Sky as Passthrough: each eye's horizon line in framebuffer pixels (.w 1), or none.
+  void SetVRSkyHorizon(const std::array<float4, 2>& lines);
+  void ClearVRSkyHorizon();
+  // The host viewport BPFunctions::SetScissorAndViewport set last (x, y, width, height in
+  // framebuffer pixels): the CPU maps the horizon from clip space to pixels with it.
+  void SetVRViewport(float x, float y, float width, float height);
+  const std::array<float, 4>& GetVRViewport() const { return m_vr_viewport; }
 
   PixelShaderConstants constants{};
+  std::array<float, 4> m_vr_viewport{};
   bool dirty = false;
 
   // Constants for custom shaders

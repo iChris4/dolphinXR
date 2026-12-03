@@ -292,6 +292,7 @@ void VideoConfig::Refresh()
   vr_detect_render_targets = Config::Get(Config::GFX_VR_DETECT_RENDER_TARGETS);
   vr_ortho_scissor_fix = Config::Get(Config::GFX_VR_ORTHO_SCISSOR_FIX);
   vr_detect_skybox = Config::Get(Config::GFX_VR_DETECT_SKYBOX);
+  vr_skybox_max_offset = std::max(Config::Get(Config::GFX_VR_SKYBOX_MAX_OFFSET), 0.0f);
   vr_skip_background_fill = Config::Get(Config::GFX_VR_SKIP_BACKGROUND_FILL);
   vr_metroid_thermal_visor_fix = Config::Get(Config::GFX_VR_METROID_THERMAL_VISOR_FIX);
   vr_metroid_d3d_thermal_palette_fix =
@@ -302,6 +303,7 @@ void VideoConfig::Refresh()
   vr_passthrough = Config::Get(Config::GFX_VR_PASSTHROUGH);
   vr_flat_screen_passthrough = Config::Get(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH);
   vr_passthrough_remove_black_bg = Config::Get(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG);
+  vr_passthrough_sky = Config::Get(Config::GFX_VR_PASSTHROUGH_SKY);
   vr_passthrough_remove_black_clears =
       Config::Get(Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS);
   vr_passthrough_scene_opacity =

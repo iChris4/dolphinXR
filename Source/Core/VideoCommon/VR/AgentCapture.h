@@ -183,11 +183,15 @@ struct DrawRecord
   float depth_min = std::numeric_limits<float>::quiet_NaN();
   float depth_max = std::numeric_limits<float>::quiet_NaN();
   bool depth_sampled = false;
-  // Detect Skybox (GeometryShaderManager): whether it is on, its verdict, and the shared position
-  // matrix it tests (translation and diagonal). With per_vertex_matrix, the vertices carry their
-  // own matrix index, and vertex_translation is the first vertex's matrix translation.
+  // The skybox detection (GeometryShaderManager): whether it runs (Detect Skybox or Sky as
+  // Passthrough), its verdict, what it did (skybox: rendered with head rotation only;
+  // sky_passthrough: a camera window), and the shared position matrix it tests (translation and
+  // diagonal). With per_vertex_matrix, the vertices carry their own matrix index, and
+  // vertex_translation is the first vertex's matrix translation.
   bool detect_skybox = false;
+  bool sky = false;
   bool skybox = false;
+  bool sky_passthrough = false;
   std::array<float, 3> shared_translation{};
   std::array<float, 3> shared_diagonal{};
   bool per_vertex_matrix = false;

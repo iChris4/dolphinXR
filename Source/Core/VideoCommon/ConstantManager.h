@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 #include "Common/CommonTypes.h"
 
@@ -71,7 +72,14 @@ struct alignas(16) PixelShaderConstants
   float vr_screen_depth_range;
   // Draw-ID pass (VR::AgentCapture): the index the frame's draw-ID uber pixel shader writes.
   u32 vr_draw_id;
+  // Sky as Passthrough: each eye's horizon as a line in framebuffer pixels (x, y, 1), and .w 1 to
+  // test it. Where the line's value is not positive (below the horizon) the coverage stays opaque:
+  // only the sky above the horizon is a camera window. Not in savestates (rebuilt for every draw;
+  // PixelShaderManager::DoState stops before it, which keeps the savestate layout).
+  alignas(16) std::array<float4, 2> vr_sky_horizon;
 };
+static_assert(offsetof(PixelShaderConstants, vr_sky_horizon) % 16 == 0,
+              "std140: a float4 array starts on 16 bytes");
 
 struct alignas(16) VertexShaderConstants
 {

@@ -505,6 +505,10 @@ private:
                           Config::GFX_VR_PASSTHROUGH, touched);
     if (Config::Get(Config::GFX_VR_PASSTHROUGH))
     {
+      MenuWidgets::Checkbox("Sky as Passthrough",
+                            "Show your surroundings in place of the game's sky (the skybox "
+                            "detection's sky).",
+                            Config::GFX_VR_PASSTHROUGH_SKY, touched);
       MenuWidgets::SliderFloat("Scene Opacity", nullptr, Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY,
                                {.min = Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MIN,
                                 .max = Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_MAX,

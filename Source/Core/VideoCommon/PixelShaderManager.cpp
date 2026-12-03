@@ -539,6 +539,27 @@ void PixelShaderManager::SetVRPassthroughAlpha(float alpha)
   dirty = true;
 }
 
+void PixelShaderManager::SetVRSkyHorizon(const std::array<float4, 2>& lines)
+{
+  if (constants.vr_sky_horizon == lines)
+    return;
+  constants.vr_sky_horizon = lines;
+  dirty = true;
+}
+
+void PixelShaderManager::ClearVRSkyHorizon()
+{
+  if (constants.vr_sky_horizon[0][3] == 0.0f && constants.vr_sky_horizon[1][3] == 0.0f)
+    return;
+  constants.vr_sky_horizon = {};
+  dirty = true;
+}
+
+void PixelShaderManager::SetVRViewport(float x, float y, float width, float height)
+{
+  m_vr_viewport = {x, y, width, height};
+}
+
 void PixelShaderManager::SetVRDrawId(u32 id)
 {
   if (constants.vr_draw_id == id)
@@ -566,10 +587,14 @@ void PixelShaderManager::DoState(PointerWrap& p)
   p.Do(m_indirect_dirty);
   p.Do(m_dest_alpha_dirty);
 
-  p.Do(constants);
+  // vr_sky_horizon is rebuilt for every draw. Leaving it out keeps the savestate layout, so
+  // existing savestates still load.
+  p.DoArray(reinterpret_cast<u8*>(&constants),
+            static_cast<u32>(offsetof(PixelShaderConstants, vr_sky_horizon)));
 
   if (p.IsReadMode())
   {
+    constants.vr_sky_horizon = {};
     // Fixup the current state from global GPU state
     // NOTE: This requires that all GPU memory has been loaded already.
     Dirty();

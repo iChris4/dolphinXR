@@ -459,8 +459,9 @@ void SetScissorAndViewport(FramebufferManager* frame_buffer_manager, ScissorPos 
   // screen-handled draws can reproduce the fixed-function viewport transform bit-for-bit.
   if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR)
   {
-    Core::System::GetInstance().GetPixelShaderManager().SetVRScreenDepthRange(near_depth,
-                                                                              far_depth);
+    auto& pixel_shader_manager = Core::System::GetInstance().GetPixelShaderManager();
+    pixel_shader_manager.SetVRScreenDepthRange(near_depth, far_depth);
+    pixel_shader_manager.SetVRViewport(x, y, width, height);
   }
 #endif
 

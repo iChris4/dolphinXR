@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -32,7 +33,12 @@ enum class PrimitiveType : u32;
 //   load, are part of it from fewer near planes: Metroid Prime 3 draws a planet's atmosphere
 //   around the camera after its sky, 13 near planes away (Norion from the gunship, from the
 //   GFS Olympus and in the intro), and it floated in front of the planet the sky put at infinity.
+// - Some games keep their sky dome a little off the camera (Sonic Adventure DX: up to 130 units
+//   below and behind it, its closest vertex 1600 units away or more). A game's SkyboxMaxOffset
+//   (game units, 0 by default) lets the origin be that far from the camera, then within a tenth
+//   of the closest vertex's distance: the camera is still deep inside the dome.
 constexpr float VR_SKYBOX_MAX_RELATIVE_TRANSLATION = 1.0e-3f;
+constexpr float VR_SKYBOX_MAX_RELATIVE_OFFSET = 0.1f;
 constexpr float VR_SKYBOX_MIN_NEAR_PLANES = 20.0f;
 constexpr float VR_SKYBOX_MIN_NEAR_PLANES_AFTER_SKY = 10.0f;
 
@@ -51,21 +57,25 @@ inline bool IsIdentityRotation(const float* matrix)
 }
 
 // The test before reading any vertex: `matrix` is the 3x4 row-major position matrix, its origin
-// must be nearer to the camera than the near plane.
-inline bool IsSkyboxCandidate(const float* matrix, float near_z)
+// must be nearer to the camera than the near plane, or than the game's max_offset.
+inline bool IsSkyboxCandidate(const float* matrix, float near_z, float max_offset = 0.0f)
 {
-  return !IsIdentityRotation(matrix) && SkyboxTranslationLength(matrix) <= near_z;
+  return !IsIdentityRotation(matrix) &&
+         SkyboxTranslationLength(matrix) <= std::max(near_z, max_offset);
 }
 
 // The full test, with the distance of the draw's closest vertex from the camera. after_sky: a sky
 // was drawn earlier in the frame with the same projection load.
 inline bool IsSkyboxDraw(const float* matrix, float min_distance, float near_z,
-                         bool after_sky = false)
+                         bool after_sky = false, float max_offset = 0.0f)
 {
   const float min_near_planes =
       after_sky ? VR_SKYBOX_MIN_NEAR_PLANES_AFTER_SKY : VR_SKYBOX_MIN_NEAR_PLANES;
-  return IsSkyboxCandidate(matrix, near_z) && min_distance >= min_near_planes * near_z &&
-         SkyboxTranslationLength(matrix) <= VR_SKYBOX_MAX_RELATIVE_TRANSLATION * min_distance;
+  const float max_relative =
+      max_offset > 0.0f ? VR_SKYBOX_MAX_RELATIVE_OFFSET : VR_SKYBOX_MAX_RELATIVE_TRANSLATION;
+  return IsSkyboxCandidate(matrix, near_z, max_offset) &&
+         min_distance >= min_near_planes * near_z &&
+         SkyboxTranslationLength(matrix) <= max_relative * min_distance;
 }
 
 // The non-API dependent parts.

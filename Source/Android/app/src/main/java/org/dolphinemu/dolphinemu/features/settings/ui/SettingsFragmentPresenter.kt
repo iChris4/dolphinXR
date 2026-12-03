@@ -3222,6 +3222,12 @@ class SettingsFragmentPresenter(
             R.string.quest_passthrough_remove_black_clears,
             R.string.quest_passthrough_remove_black_clears_description
         )
+        builder.boolean(
+            "PassthroughSky",
+            false,
+            R.string.quest_passthrough_sky,
+            R.string.quest_passthrough_sky_description
+        )
         builder.float(
             "PassthroughSceneOpacity",
             1.0f,
@@ -3738,6 +3744,14 @@ class SettingsFragmentPresenter(
                 QuestVrSettings.passthroughRemoveBlackClearsSetting(),
                 R.string.quest_passthrough_remove_black_clears,
                 R.string.quest_passthrough_remove_black_clears_description
+            )
+        )
+        sl.add(
+            SwitchSetting(
+                context,
+                QuestVrSettings.passthroughSkySetting(),
+                R.string.quest_passthrough_sky,
+                R.string.quest_passthrough_sky_description
             )
         )
         sl.add(

@@ -91,6 +91,7 @@ private:
   ConfigBool* m_passthrough = nullptr;
   ConfigBool* m_passthrough_remove_black_bg = nullptr;
   ConfigBool* m_passthrough_remove_black_clears = nullptr;
+  ConfigBool* m_passthrough_sky = nullptr;
   ConfigFloatSlider* m_passthrough_scene_opacity = nullptr;
   QLabel* m_passthrough_scene_opacity_value = nullptr;
   ConfigChoiceMap<VRPassthroughCoverageMode>* m_passthrough_coverage_mode = nullptr;

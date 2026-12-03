@@ -900,6 +900,8 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="quest_passthrough_reveal_unrendered_description">Reveals EFB regions no game draw or clear touched. Disable to keep the scene opaque and use only Passthrough element overrides.</string>
     <string name="quest_passthrough_remove_black_clears">Remove black EFB clears</string>
     <string name="quest_passthrough_remove_black_clears_description">Treats near-black EFB color clears as unrendered so menus and skyless scenes reveal the camera feed. Colored clears stay opaque.</string>
+    <string name="quest_passthrough_sky">Sky as passthrough</string>
+    <string name="quest_passthrough_sky_description">Shows your surroundings in place of the game\'s sky: the draws the skybox detection finds (around the camera and far away) become camera windows, with or without Detect Skybox.</string>
     <string name="quest_passthrough_scene_opacity">Scene opacity</string>
     <string name="quest_passthrough_scene_opacity_description">Blends the whole rendered scene over the camera feed. 1.0 = fully opaque game, lower values fade everything toward the real world.</string>
     <string name="quest_passthrough_coverage_mode">Coverage Mode</string>

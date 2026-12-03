@@ -110,3 +110,30 @@ TEST(VRSkybox, AFarModelOffTheCameraIsNot)
   EXPECT_FALSE(IsSkyboxCandidate(Matrix(0.0f, 0.0f, -2.028f).data(), 1.0f));
   EXPECT_FALSE(IsSky(0.0f, 0.0f, -2.028f, 3000.0f, 1.0f));
 }
+
+TEST(VRSkybox, AGamesMaxOffsetTakesADomeOffTheCamera)
+{
+  // Sonic Adventure DX keeps its sky dome below and behind the camera (near plane 1): Emerald
+  // Coast's 130 units off, its closest vertex 1647 units away; Station Square's 26 off, 2157 away.
+  constexpr float MAX_OFFSET = 200.0f;
+  const auto emerald_coast = Matrix(0.0f, -129.344f, -15.2236f);
+  EXPECT_FALSE(IsSkyboxCandidate(emerald_coast.data(), 1.0f));
+  EXPECT_FALSE(IsSkyboxDraw(emerald_coast.data(), 1647.0f, 1.0f));
+  EXPECT_TRUE(IsSkyboxCandidate(emerald_coast.data(), 1.0f, MAX_OFFSET));
+  EXPECT_TRUE(IsSkyboxDraw(emerald_coast.data(), 1647.0f, 1.0f, false, MAX_OFFSET));
+  EXPECT_TRUE(
+      IsSkyboxDraw(Matrix(0.0f, -24.7735f, -9.23022f).data(), 2157.0f, 1.0f, false, MAX_OFFSET));
+}
+
+TEST(VRSkybox, AMaxOffsetStillNeedsTheCameraDeepInside)
+{
+  constexpr float MAX_OFFSET = 200.0f;
+  // Level pieces of the same game: a cliff whose origin is 917 units away is not even read.
+  EXPECT_FALSE(IsSkyboxCandidate(Matrix(915.194f, -62.8952f, -9.07955f).data(), 1.0f, MAX_OFFSET));
+  // A piece 150 units off whose closest vertex is 1000 units away: the camera is not deep enough
+  // inside it (a tenth of the distance at most).
+  EXPECT_FALSE(IsSkyboxDraw(Matrix(150.0f, 0.0f, 0.0f).data(), 1000.0f, 1.0f, false, MAX_OFFSET));
+  EXPECT_TRUE(IsSkyboxDraw(Matrix(90.0f, 0.0f, 0.0f).data(), 1000.0f, 1.0f, false, MAX_OFFSET));
+  // A model 130 units off but near: not a sky.
+  EXPECT_FALSE(IsSkyboxDraw(Matrix(0.0f, -129.0f, 0.0f).data(), 15.0f, 1.0f, false, MAX_OFFSET));
+}

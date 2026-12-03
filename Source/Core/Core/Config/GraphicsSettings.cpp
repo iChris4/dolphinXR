@@ -297,6 +297,7 @@ const Info<bool> GFX_VR_PANES_ON_SCREEN{{System::GFX, "VR", "SmallViewportsOnScr
 const Info<bool> GFX_VR_DETECT_RENDER_TARGETS{{System::GFX, "VR", "DetectRenderTargets"}, false};
 const Info<bool> GFX_VR_ORTHO_SCISSOR_FIX{{System::GFX, "VR", "OrthoScissorFix"}, true};
 const Info<bool> GFX_VR_DETECT_SKYBOX{{System::GFX, "VR", "DetectSkybox"}, false};
+const Info<float> GFX_VR_SKYBOX_MAX_OFFSET{{System::GFX, "VR", "SkyboxMaxOffset"}, 0.0f};
 const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL{{System::GFX, "VR", "SkipBackgroundFill"}, false};
 const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX{
     {System::GFX, "VR", "MetroidThermalVisorFix"}, true};
@@ -309,6 +310,7 @@ const Info<bool> GFX_VR_PER_EYE_SCREEN_TEX_COORDS{{System::GFX, "VR", "PerEyeScr
                                                   true};
 const Info<bool> GFX_VR_PASSTHROUGH{{System::GFX, "VR", "Passthrough"}, false};
 const Info<bool> GFX_VR_FLAT_SCREEN_PASSTHROUGH{{System::GFX, "VR", "FlatScreenPassthrough"}, true};
+const Info<bool> GFX_VR_PASSTHROUGH_SKY{{System::GFX, "VR", "PassthroughSky"}, false};
 const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG{
     {System::GFX, "VR", "PassthroughRemoveBlackBackground"}, true};
 const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS{
