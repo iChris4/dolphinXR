@@ -350,6 +350,10 @@ extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG;
 extern const Info<bool> GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS;
 extern const Info<float> GFX_VR_PASSTHROUGH_SCENE_OPACITY;
 extern const Info<VRPassthroughCoverageMode> GFX_VR_PASSTHROUGH_COVERAGE_MODE;
+// Debug, INI or command line only: keeps the passthrough coverage on an OpenXR runtime without
+// passthrough (Virtual Desktop, SteamVR), so the agent's alpha screenshots show what passthrough
+// would show. The headset shows the game opaque, as without passthrough.
+extern const Info<bool> GFX_VR_PASSTHROUGH_WITHOUT_RUNTIME;
 static constexpr float GFX_VR_PASSTHROUGH_SCENE_OPACITY_MIN = 0.0f;
 static constexpr float GFX_VR_PASSTHROUGH_SCENE_OPACITY_MAX = 1.0f;
 static constexpr float GFX_VR_PASSTHROUGH_SCENE_OPACITY_STEP = 0.05f;

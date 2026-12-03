@@ -319,6 +319,8 @@ const Info<float> GFX_VR_PASSTHROUGH_SCENE_OPACITY{
     {System::GFX, "VR", "PassthroughSceneOpacity"}, 1.0f};
 const Info<VRPassthroughCoverageMode> GFX_VR_PASSTHROUGH_COVERAGE_MODE{
     {System::GFX, "VR", "PassthroughCoverageMode"}, VRPassthroughCoverageMode::Fast};
+const Info<bool> GFX_VR_PASSTHROUGH_WITHOUT_RUNTIME{
+    {System::GFX, "VR", "PassthroughWithoutRuntime"}, false};
 const Info<float> GFX_VR_GAMMA{{System::GFX, "VR", "Gamma"}, 1.0f};
 const Info<int> GFX_VR_CLEAR_EFB_COPIES{{System::GFX, "VR", "ClearEFBCopies"}, 0};
 const Info<bool> GFX_VR_USE_VULKAN_MULTIVIEW{{System::GFX, "VR", "UseVulkanMultiview"}, true};

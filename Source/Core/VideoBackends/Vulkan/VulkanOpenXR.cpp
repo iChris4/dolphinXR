@@ -604,9 +604,12 @@ bool VulkanOpenXR::Initialize()
 #if defined(_WIN32) || defined(ANDROID)
   // Windows desktop and Quest standalone: keep coverage only when the OpenXR runtime
   // can actually composite it (XR_FB_passthrough or an ALPHA_BLEND environment). The flat
-  // screen's passthrough has its own setting and needs no coverage.
+  // screen's passthrough has its own setting and needs no coverage. PassthroughWithoutRuntime
+  // keeps it for testing: the projection layer stays opaque (GetProjectionLayerExtraFlags and
+  // GetActiveBlendMode check the runtime), only the agent's alpha screenshots read it.
   g_backend_info.bSupportsVRPassthroughCoverage &=
-      VR::g_openxr->SupportsPassthrough();
+      VR::g_openxr->SupportsPassthrough() ||
+      Config::Get(Config::GFX_VR_PASSTHROUGH_WITHOUT_RUNTIME);
   if (g_ActiveConfig.vr_passthrough && !g_backend_info.bSupportsVRPassthroughCoverage)
   {
     OSD::AddMessage("Passthrough disabled: this OpenXR runtime does not expose a compatible "
