@@ -77,6 +77,12 @@ struct alignas(16) PixelShaderConstants
   // only the sky above the horizon is a camera window. Not in savestates (rebuilt for every draw;
   // PixelShaderManager::DoState stops before it, which keeps the savestate layout).
   alignas(16) std::array<float4, 2> vr_sky_horizon;
+  // Sky as Passthrough: 1 for a 2D draw blended over the whole frame, a tint or a fade. Its
+  // coverage weight rises from 0 at blend alpha 0.25 to 1 at 0.75, so a faint tint leaves the
+  // camera feed clear (Super Mario Sunshine darkens its whole frame by a fifth, which kept a fifth
+  // of the coverage over the sky) and what it makes nearly opaque still covers it. Not in
+  // savestates either (set for every draw).
+  float vr_coverage_tint;
 };
 static_assert(offsetof(PixelShaderConstants, vr_sky_horizon) % 16 == 0,
               "std140: a float4 array starts on 16 bytes");

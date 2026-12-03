@@ -145,6 +145,13 @@ struct DrawRecord
   bool ztest = false;
   bool zupdate = false;
   bool blend = false;
+  // The game's blend factors (SrcBlendFactor, DstBlendFactor) and subtraction, when blend is set.
+  u8 blend_src = 0;
+  u8 blend_dst = 0;
+  bool blend_subtract = false;
+  // Sky as Passthrough: a 2D tint over the whole frame, whose faint parts leave the passthrough
+  // coverage (PixelShaderConstants::vr_coverage_tint).
+  bool coverage_tint = false;
   u8 zfunc = 0;
   // ZTexOp: 0 off, 1 a Z texture adds to the depth, 2 it replaces it.
   u8 ztex_op = 0;

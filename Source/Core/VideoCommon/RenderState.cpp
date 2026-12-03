@@ -393,19 +393,36 @@ BlendingState GetNoBlendingBlendState()
   return state;
 }
 
-BlendingState GetVRCoverageBlendState()
+BlendingState GetVRCoverageBlendState(const BlendingState& color)
 {
-  // "Over" operator driven by the fragment's blend alpha (written into the coverage
-  // output's alpha channel): coverage' = a * target + (1 - a) * coverage. Transparent
-  // texels of blended draws leave passthrough visible; translucent texels over opaque
-  // content cannot punch holes (1 stays 1).
+  // A draw covers what is behind it as much as its colour hides it.
+  // - It writes no colour (an alpha or depth pass), or it keeps the colour behind it whole
+  //   (added, subtracted, multiplied by its own colour: glows, bloom, light): the coverage
+  //   stays. Galaxy's bloom and Metroid Prime's visor are drawn over the whole frame that way,
+  //   and they made the sky's passthrough window opaque again.
+  // - Opaque, or blended with a zero destination factor: it replaces the coverage.
+  // - Blended by its alpha: the "over" operator driven by the fragment's blend alpha (written
+  //   into the coverage output's alpha channel), coverage' = a * target + (1 - a) * coverage,
+  //   or the inverse when the destination is kept by the source alpha. Transparent texels leave
+  //   passthrough visible; translucent texels over opaque content cannot punch holes (1 stays 1).
+  if (!color.color_update ||
+      (color.blend_enable && (color.subtract || color.dst_factor == DstBlendFactor::One ||
+                              color.dst_factor == DstBlendFactor::SrcClr ||
+                              color.dst_factor == DstBlendFactor::InvSrcClr)))
+  {
+    return GetNoColorWriteBlendState();
+  }
+  if (!color.blend_enable || color.dst_factor == DstBlendFactor::Zero)
+    return GetNoBlendingBlendState();
+
   BlendingState state = {};
   state.use_dual_src = false;
   state.blend_enable = true;
-  state.src_factor = SrcBlendFactor::SrcAlpha;
-  state.src_factor_alpha = SrcBlendFactor::SrcAlpha;
-  state.dst_factor = DstBlendFactor::InvSrcAlpha;
-  state.dst_factor_alpha = DstBlendFactor::InvSrcAlpha;
+  const bool kept_by_alpha = color.dst_factor == DstBlendFactor::SrcAlpha;
+  state.src_factor = kept_by_alpha ? SrcBlendFactor::InvSrcAlpha : SrcBlendFactor::SrcAlpha;
+  state.src_factor_alpha = state.src_factor;
+  state.dst_factor = kept_by_alpha ? DstBlendFactor::SrcAlpha : DstBlendFactor::InvSrcAlpha;
+  state.dst_factor_alpha = state.dst_factor;
   state.logic_op_enable = false;
   state.color_update = true;
   state.alpha_update = true;

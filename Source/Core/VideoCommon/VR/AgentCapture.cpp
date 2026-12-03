@@ -15,6 +15,7 @@
 #include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/AbstractStagingTexture.h"
 #include "VideoCommon/AbstractTexture.h"
+#include "VideoCommon/BPMemory.h"
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/GeometryShaderManager.h"
 #include "VideoCommon/Present.h"
@@ -1062,13 +1063,28 @@ std::string FormatDrawDetails(const DrawRecord& draw)
                           draw.sky_offset_horizontal, draw.sky_offset_vertical);
     }
   }
+  std::string blend = draw.blend ? "true" : "false";
+  if (draw.blend_subtract)
+  {
+    blend += " (subtract)";
+  }
+  else if (draw.blend)
+  {
+    blend += fmt::format(" (src {}, dst {})", static_cast<SrcBlendFactor>(draw.blend_src),
+                         static_cast<DstBlendFactor>(draw.blend_dst));
+  }
   text += fmt::format("Render state: color write {}, alpha write {}, z test {} (func {}), z write "
                       "{}{}, blend {}, alpha test {:08x}\n",
                       draw.color_update, draw.alpha_update, draw.ztest, draw.zfunc, draw.zupdate,
                       draw.ztex_op == 1 ? " (a Z texture adds to the depth)" :
                       draw.ztex_op == 2 ? " (the depth from a Z texture)" :
                                           "",
-                      draw.blend, draw.alpha_test);
+                      blend, draw.alpha_test);
+  if (draw.coverage_tint)
+  {
+    text += "Passthrough coverage: a tint over the whole frame (where its alpha is below 0.25 the "
+            "camera feed stays clear; from 0.75 it is covered)\n";
+  }
   text += fmt::format("Override handling: {}{}\n", GetHandlingName(draw.handling),
                       draw.handling_source != HandlingSource::None ?
                           fmt::format(" (from {})", GetHandlingSourceName(draw.handling_source)) :

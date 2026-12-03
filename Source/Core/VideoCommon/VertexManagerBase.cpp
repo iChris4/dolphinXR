@@ -1138,6 +1138,9 @@ static VR::AgentCapture::DrawRecord* BeginAgentDrawRecord(u32 index, u32 sequenc
   record->zfunc = static_cast<u8>(bpmem.zmode.func.Value());
   record->ztex_op = static_cast<u8>(bpmem.ztex2.op.Value());
   record->blend = bpmem.blendmode.blend_enable || bpmem.blendmode.subtract;
+  record->blend_src = static_cast<u8>(bpmem.blendmode.src_factor.Value());
+  record->blend_dst = static_cast<u8>(bpmem.blendmode.dst_factor.Value());
+  record->blend_subtract = bpmem.blendmode.subtract != 0;
   record->alpha_test = bpmem.alpha_test.hex;
   return record;
 }
@@ -1267,6 +1270,52 @@ static bool IsVRWorldRoute(const GeometryShaderManager& geometry_shader_manager)
   return !(g_ActiveConfig.vr_detect_render_targets &&
            (viewport_class == VR::VRViewportClass::RenderToTexture ||
             viewport_class == VR::VRViewportClass::Offscreen));
+}
+
+// Whether the orthographic draw being flushed covers the whole displayed frame (VR::CoversVRFrame),
+// from its vertices (a few for such a draw).
+static bool CoversVRFrameOrtho(const DrawDepthSource& draw_depth)
+{
+  const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
+  if (!frame.valid)
+    return false;
+  const DrawViewBounds& bounds = draw_depth.GetViewBounds();
+  if (!bounds.valid)
+    return false;
+  const float* p = xfmem.projection.rawProjection.data();
+  const float x0 = p[0] * bounds.min[0] + p[1];
+  const float x1 = p[0] * bounds.max[0] + p[1];
+  const float y0 = p[2] * bounds.min[1] + p[3];
+  const float y1 = p[2] * bounds.max[1] + p[3];
+  return VR::CoversVRFrame({std::min(x0, x1), std::max(x0, x1), std::min(y0, y1), std::max(y0, y1)},
+                           xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+                           bpmem.scissorBR.y, bpmem.scissorOffset.x << 1,
+                           bpmem.scissorOffset.y << 1, frame);
+}
+
+// Whether the perspective quad being flushed faces the camera, at one depth, and covers the whole
+// displayed frame: a screen effect drawn in 3D (Wii Sports Resort blends a blurred copy of its
+// frame on a quad 1300 units in front of the camera).
+static bool CoversVRFramePerspectivePane(const DrawDepthSource& draw_depth)
+{
+  const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
+  if (!frame.valid)
+    return false;
+  const DrawViewBounds& bounds = draw_depth.GetViewBounds();
+  if (!bounds.valid)
+    return false;
+  const float z = bounds.max[2];
+  if (!(z < 0.0f) || bounds.max[2] - bounds.min[2] > -z * 0.001f)
+    return false;
+  const float* p = xfmem.projection.rawProjection.data();
+  const float x0 = (p[0] * bounds.min[0] + p[1] * z) / -z;
+  const float x1 = (p[0] * bounds.max[0] + p[1] * z) / -z;
+  const float y0 = (p[2] * bounds.min[1] + p[3] * z) / -z;
+  const float y1 = (p[2] * bounds.max[1] + p[3] * z) / -z;
+  return VR::CoversVRFrame({std::min(x0, x1), std::max(x0, x1), std::min(y0, y1), std::max(y0, y1)},
+                           xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+                           bpmem.scissorBR.y, bpmem.scissorOffset.x << 1,
+                           bpmem.scissorOffset.y << 1, frame);
 }
 
 // Whether one of the texture maps in the mask holds a layered EFB copy: each eye's layer is what
@@ -1501,6 +1550,7 @@ void VertexManagerBase::Flush()
   // Passthrough override below replaces it with the element's opacity for this draw.
   pixel_shader_manager.SetVRPassthroughAlpha(1.0f);
   pixel_shader_manager.ClearVRSkyHorizon();
+  pixel_shader_manager.SetVRCoverageTint(false);
 #ifdef ENABLE_VR
   m_vr_sky_horizon_pending = false;
 #endif
@@ -2594,24 +2644,8 @@ void VertexManagerBase::Flush()
             xfmem.projection.type != ProjectionType::Perspective && !bpmem.blendmode.color_update &&
             bpmem.blendmode.alpha_update)
         {
-          const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
-          const DrawViewBounds* bounds = frame.valid ? &draw_depth.GetViewBounds() : nullptr;
-          if (bounds && bounds->valid)
-          {
-            const float* p = xfmem.projection.rawProjection.data();
-            const float x0 = p[0] * bounds->min[0] + p[1];
-            const float x1 = p[0] * bounds->max[0] + p[1];
-            const float y0 = p[2] * bounds->min[1] + p[3];
-            const float y1 = p[2] * bounds->max[1] + p[3];
-            if (VR::CoversVRFrame(
-                    {std::min(x0, x1), std::max(x0, x1), std::min(y0, y1), std::max(y0, y1)},
-                    xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
-                    bpmem.scissorBR.y, bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1,
-                    frame))
-            {
-              geometry_shader_manager.vr_stereo_override = 0.0f;
-            }
-          }
+          if (CoversVRFrameOrtho(draw_depth))
+            geometry_shader_manager.vr_stereo_override = 0.0f;
         }
 
         // Exact virtual-screen depth: swap in the depth-exporting PS variant for draws that land
@@ -2653,6 +2687,66 @@ void VertexManagerBase::Flush()
         }
 
 #ifdef ENABLE_VR
+        // Passthrough: draws that redraw the frame's own image, or render beside it, leave the
+        // coverage as it was, so the sky's passthrough window and the unrendered areas stay the
+        // camera feed:
+        // - a 2D draw of an EFB copy: the glow and bloom of Wind Waker, Mario Kart: Double
+        //   Dash!! and Super Mario Galaxy blended over the frame, Twilight Princess and
+        //   SpongeBob's Boating Bash drawing their frame again from a copy, and the reduced
+        //   copies of those effects, which Twilight Princess draws in the frame's top-left
+        //   quarter and copies out. Or a quad drawn in perspective that faces the camera and
+        //   covers the frame (Wii Sports Resort's haze);
+        // - a draw into a render target in a corner of the EFB (the same, with a viewport of its
+        //   own).
+        if (g_framebuffer_manager->HasEFBCoverage())
+        {
+          auto* const ps_uid_data = m_current_pipeline_config.ps_uid.GetUidData();
+          auto* const uber_ps_uid_data = m_current_uber_pipeline_config.ps_uid.GetUidData();
+          if (ps_uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::None ||
+              uber_ps_uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::None)
+          {
+            const VR::VRViewportClass viewport_class =
+                VR::ClassifyVRViewport(xfmem.viewport, VR::GetVRScissor(),
+                                       bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
+            bool keep_coverage = viewport_class == VR::VRViewportClass::RenderToTexture ||
+                                 viewport_class == VR::VRViewportClass::Offscreen;
+            const bool perspective = xfmem.projection.type == ProjectionType::Perspective;
+            if (!keep_coverage && (!perspective || (m_index_generator.GetIndexLen() <= 8 &&
+                                                    m_index_generator.GetTriangleCount() == 2)))
+            {
+              for (const u32 i : used_textures)
+              {
+                u32 copy_width = 0;
+                u32 copy_height = 0;
+                if (g_texture_cache->IsBoundEfbCopy(i, &copy_width, &copy_height))
+                {
+                  keep_coverage = !perspective || CoversVRFramePerspectivePane(draw_depth);
+                  break;
+                }
+              }
+            }
+            if (keep_coverage)
+            {
+              ps_uid_data->vr_coverage_mode = VRPassthroughCoverageShaderMode::None;
+              uber_ps_uid_data->vr_coverage_mode = VRPassthroughCoverageShaderMode::None;
+              m_ps_override_ids = {};
+              m_pipeline_config_changed = true;
+              UpdatePipelineObject();
+            }
+            // Sky as Passthrough: a 2D draw blended by its alpha over the whole frame (a tint, a
+            // fade) covers the camera feed only where it is nearly opaque (vr_coverage_tint).
+            else if (!perspective && VRPassthroughSky() &&
+                     RenderState::GetVRCoverageBlendState(m_current_pipeline_config.blending_state)
+                         .blend_enable &&
+                     CoversVRFrameOrtho(draw_depth))
+            {
+              pixel_shader_manager.SetVRCoverageTint(true);
+              if (agent_record) [[unlikely]]
+                agent_record->coverage_tint = true;
+            }
+          }
+        }
+
         {
           const u32 load = m_frame_projection_loads > 0 ? m_frame_projection_loads - 1 : 0;
           m_vr_sky_draw = DetectVRSkybox(draw_depth, m_vr_sky_projection_load == load) &&

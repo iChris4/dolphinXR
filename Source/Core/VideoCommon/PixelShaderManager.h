@@ -61,6 +61,8 @@ public:
   // Sky as Passthrough: each eye's horizon line in framebuffer pixels (.w 1), or none.
   void SetVRSkyHorizon(const std::array<float4, 2>& lines);
   void ClearVRSkyHorizon();
+  // Sky as Passthrough: whether the draw is a 2D tint over the whole frame (vr_coverage_tint).
+  void SetVRCoverageTint(bool tint);
   // The host viewport BPFunctions::SetScissorAndViewport set last (x, y, width, height in
   // framebuffer pixels): the CPU maps the horizon from clip space to pixels with it.
   void SetVRViewport(float x, float y, float width, float height);

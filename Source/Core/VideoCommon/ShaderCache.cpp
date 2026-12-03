@@ -188,11 +188,9 @@ const AbstractPipeline* ShaderCache::GetCoveragePipelineForUid(const GXPipelineU
   ps->logic_op_enable = false;
   ps->bounding_box = false;
   coverage_uid.depth_state.update_enable = false;
-  // Mirror the original draw's transparency: blended draws blend their coverage by the
-  // fragment alpha (see GetVRCoverageBlendState), opaque draws replace it.
-  coverage_uid.blending_state = uid.blending_state.blend_enable ?
-                                    RenderState::GetVRCoverageBlendState() :
-                                    RenderState::GetNoBlendingBlendState();
+  // Mirror the original draw's transparency (GetVRCoverageBlendState): opaque draws replace
+  // the coverage, alpha-blended ones blend it by the fragment alpha, others keep it.
+  coverage_uid.blending_state = RenderState::GetVRCoverageBlendState(uid.blending_state);
   return GetPipelineForUid(coverage_uid);
 }
 
@@ -204,11 +202,9 @@ const AbstractPipeline* ShaderCache::GetCoverageUberPipelineForUid(const GXUberP
   ps->no_dual_src = true;
   ps->uint_output = false;
   coverage_uid.depth_state.update_enable = false;
-  // Mirror the original draw's transparency: blended draws blend their coverage by the
-  // fragment alpha (see GetVRCoverageBlendState), opaque draws replace it.
-  coverage_uid.blending_state = uid.blending_state.blend_enable ?
-                                    RenderState::GetVRCoverageBlendState() :
-                                    RenderState::GetNoBlendingBlendState();
+  // Mirror the original draw's transparency (GetVRCoverageBlendState): opaque draws replace
+  // the coverage, alpha-blended ones blend it by the fragment alpha, others keep it.
+  coverage_uid.blending_state = RenderState::GetVRCoverageBlendState(uid.blending_state);
   return GetUberPipelineForUid(coverage_uid);
 }
 
@@ -727,11 +723,10 @@ AbstractPipelineConfig ShaderCache::GetGXPipelineConfig(
   config.blending_state = blending_state;
   if (vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
   {
-    // Blended draws blend their coverage by the fragment alpha (carried in the coverage
-    // output's .a) so transparent texels don't stamp full coverage; opaque draws replace.
-    config.additional_blending_state = blending_state.blend_enable ?
-                                           RenderState::GetVRCoverageBlendState() :
-                                           RenderState::GetNoBlendingBlendState();
+    // Alpha-blended draws blend their coverage by the fragment alpha (carried in the coverage
+    // output's .a) so transparent texels don't stamp full coverage; opaque draws replace it;
+    // additive and colour-only blends keep it (GetVRCoverageBlendState).
+    config.additional_blending_state = RenderState::GetVRCoverageBlendState(blending_state);
     config.use_independent_blending = true;
     config.framebuffer_state = g_framebuffer_manager->GetEFBFramebufferState(true);
   }

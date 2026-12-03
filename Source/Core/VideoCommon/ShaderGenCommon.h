@@ -295,6 +295,7 @@ void WriteSwitch(ShaderCode& out, APIType ApiType, std::string_view variable,
 #define I_VR_SCREEN_DEPTH_RANGE "cvr_screen_depth_range"
 #define I_VR_DRAW_ID "cvr_draw_id"
 #define I_VR_SKY_HORIZON "cvr_sky_horizon"
+#define I_VR_COVERAGE_TINT "cvr_coverage_tint"
 
 #define I_POSNORMALMATRIX "cpnmtx"
 #define I_PROJECTION "cproj"

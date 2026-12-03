@@ -238,7 +238,8 @@ DepthState GetNoDepthTestingDepthState();
 DepthState GetAlwaysWriteDepthState();
 BlendingState GetInvalidBlendingState();
 BlendingState GetNoBlendingBlendState();
-BlendingState GetVRCoverageBlendState();
+// VR passthrough: the coverage attachment's blending for a draw whose colour blends as `color`.
+BlendingState GetVRCoverageBlendState(const BlendingState& color);
 BlendingState GetNoColorWriteBlendState();
 SamplerState GetInvalidSamplerState();
 SamplerState GetPointSamplerState();

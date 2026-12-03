@@ -1377,9 +1377,9 @@ ShaderCode GenPixelShader(APIType api_type, const ShaderHostConfig& host_config,
   if (uid_data->vr_coverage_mode != VRPassthroughCoverageShaderMode::None)
     WriteVRPassthroughAlpha(out, "  ");
   if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
-    out.Write("  vr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
+    out.Write("  vr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, vr_coverage_weight);\n");
   else if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::CoverageOnly)
-    out.Write("  ocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
+    out.Write("  ocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, vr_coverage_weight);\n");
 
   out.Write("}}\n"
             "\n"

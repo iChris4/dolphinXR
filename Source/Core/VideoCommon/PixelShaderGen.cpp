@@ -348,11 +348,25 @@ void WriteVRPassthroughAlpha(ShaderCode& out, std::string_view indent)
   // framebuffer pixels (VertexManagerBase::SetVRSkyHorizon). Below it (the dome's lower half,
   // the floor under the sea) it stays opaque, so the translucent water drawn over it does not
   // show the camera feed.
+  // Above it the sky replaces the coverage, even translucent: what is behind a sky is the clear
+  // or another sky layer (the depth test keeps it off the level), the background it belongs to.
+  // Super Mario Sunshine draws its dome with alpha 0.8 over the clear, which kept a fifth of the
+  // clear's opaque coverage over the camera feed. vr_coverage_weight is the coverage output's .a,
+  // the weight the coverage blend gives the draw's value (GetVRCoverageBlendState's "over").
+  // A tint over the whole frame (cvr_coverage_tint) weighs 0 up to alpha 0.25 and 1 from 0.75.
   out.Write("{0}float vr_passthrough_alpha = " I_VR_PASSTHROUGH_ALPHA ";\n"
+            "{0}float vr_coverage_weight = float(ocol0.a);\n"
+            "{0}if (" I_VR_COVERAGE_TINT " != 0.0)\n"
+            "{0}  vr_coverage_weight = clamp(vr_coverage_weight * 2.0 - 0.5, 0.0, 1.0);\n"
             "{0}{{\n"
             "{0}  float4 vr_horizon = " I_VR_SKY_HORIZON "[clamp(layer, 0, 1)];\n"
-            "{0}  if (vr_horizon.w != 0.0 && dot(vr_horizon.xyz, float3(rawpos.xy, 1.0)) <= 0.0)\n"
-            "{0}    vr_passthrough_alpha = 1.0;\n"
+            "{0}  if (vr_horizon.w != 0.0)\n"
+            "{0}  {{\n"
+            "{0}    if (dot(vr_horizon.xyz, float3(rawpos.xy, 1.0)) <= 0.0)\n"
+            "{0}      vr_passthrough_alpha = 1.0;\n"
+            "{0}    else\n"
+            "{0}      vr_coverage_weight = 1.0;\n"
+            "{0}  }}\n"
             "{0}}}\n",
             indent);
 }
@@ -425,6 +439,7 @@ void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,
             "\tfloat " I_VR_SCREEN_DEPTH_RANGE ";\n"
             "\tuint " I_VR_DRAW_ID ";\n"
             "\tfloat4 " I_VR_SKY_HORIZON "[2];\n"
+            "\tfloat " I_VR_COVERAGE_TINT ";\n"
             "}};\n\n");
   out.Write("#define bpmem_combiners(i) (bpmem_pack1[(i)].xy)\n"
             "#define bpmem_tevind(i) (bpmem_pack1[(i)].z)\n"
@@ -1208,11 +1223,11 @@ ShaderCode GeneratePixelShaderCode(APIType api_type, const ShaderHostConfig& hos
     WriteVRPassthroughAlpha(out, "\t");
   if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::MRT)
   {
-    out.Write("\tvr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
+    out.Write("\tvr_coverage = float4(vr_passthrough_alpha, 0.0, 0.0, vr_coverage_weight);\n");
   }
   else if (uid_data->vr_coverage_mode == VRPassthroughCoverageShaderMode::CoverageOnly)
   {
-    out.Write("\tocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, ocol0.a);\n");
+    out.Write("\tocol0 = float4(vr_passthrough_alpha, 0.0, 0.0, vr_coverage_weight);\n");
   }
 
   if (uid_data->bounding_box)
