@@ -162,9 +162,11 @@ public:
   PixelFormat GetPrevPixelFormat() const { return m_prev_efb_format; }
   void StorePixelFormat(PixelFormat new_format) { m_prev_efb_format = new_format; }
 
-  // Clears the EFB using shaders.
+  // Clears the EFB using shaders. from_texture_copy: the clear of an EFB copy to a texture, not
+  // to the XFB (passthrough coverage, ClearEFBNow).
   void ClearEFB(const MathUtil::Rectangle<int>& rc, bool clear_color, bool clear_alpha,
-                bool clear_z, u32 color, u32 z, PixelFormat pixel_format);
+                bool clear_z, u32 color, u32 z, PixelFormat pixel_format,
+                bool from_texture_copy = false);
 
   AbstractPipeline* GetClearPipeline(bool clear_color, bool clear_alpha, bool clear_z) const;
 
@@ -376,6 +378,7 @@ protected:
     u32 color;
     u32 z;
     PixelFormat pixel_format;
+    bool from_texture_copy;
   };
   void ClearEFBNow(const DeferredEFBClear& clear);
   bool ReinterpretPixelDataNow(EFBReinterpretType convtype);

@@ -225,8 +225,9 @@ void VKGfx::ClearForcedPipelines()
   m_forced_pipelines.clear();
 }
 
-void VKGfx::ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool color_enable,
-                        bool alpha_enable, bool z_enable, u32 color, u32 z)
+// A clear of the rectangle to an RGBA8 color and a 24-bit depth, nothing selected yet.
+static RecordCommand::ClearRegionCmd MakeClearRegionCmd(const MathUtil::Rectangle<int>& target_rc,
+                                                        u32 color, u32 z)
 {
   RecordCommand::ClearRegionCmd clear{};
   clear.rect = {
@@ -244,6 +245,13 @@ void VKGfx::ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool color_en
 
   // EFB layer count; ClearRegionDirect drops it to 1 for multiview framebuffers.
   clear.layers = g_framebuffer_manager->GetEFBLayers();
+  return clear;
+}
+
+void VKGfx::ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool color_enable,
+                        bool alpha_enable, bool z_enable, u32 color, u32 z)
+{
+  RecordCommand::ClearRegionCmd clear = MakeClearRegionCmd(target_rc, color, z);
 
   // The recorded fast paths clear color+alpha together and depth. Whether a clear render pass
   // or vkCmdClearAttachments is used depends on the render pass state at recording time.
@@ -286,6 +294,30 @@ void VKGfx::ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool color_en
     return;
 
   AbstractGfx::ClearRegion(target_rc, color_enable, alpha_enable, z_enable, color, z);
+}
+
+bool VKGfx::ClearRegionKeepingAdditionalAttachments(const MathUtil::Rectangle<int>& target_rc,
+                                                    bool color_enable, bool z_enable, u32 color,
+                                                    u32 z)
+{
+  // vkCmdClearAttachments only (a clear render pass would clear every attachment), which the
+  // NVIDIA driver gets wrong with MSAA.
+  if (g_ActiveConfig.iMultisamples > 1 &&
+      DriverDetails::HasBug(DriverDetails::BUG_BROKEN_MSAA_CLEAR))
+  {
+    return false;
+  }
+  if (!color_enable && !z_enable)
+    return true;
+
+  RecordCommand command{};
+  command.type = RecordCommandType::ClearRegion;
+  command.clear_region = MakeClearRegionCmd(target_rc, color, z);
+  command.clear_region.clear_color = color_enable;
+  command.clear_region.clear_depth = z_enable;
+  command.clear_region.keep_additional_attachments = true;
+  Record(command);
+  return true;
 }
 
 bool VKGfx::ClearAdditionalColorAttachments(const MathUtil::Rectangle<int>& target_rc, u32 color)
@@ -372,10 +404,13 @@ void VKGfx::ClearRegionDirect(const RecordCommand::ClearRegionCmd& clear)
     clear_attachment.colorAttachment = 0;
     clear_attachment.clearValue = clear.color;
     clear_attachments.push_back(clear_attachment);
-    for (std::size_t i = 0; i < vk_frame_buffer->GetNumberOfAdditonalAttachments(); i++)
+    if (!clear.keep_additional_attachments)
     {
-      clear_attachment.colorAttachment = static_cast<u32>(i + 1);
-      clear_attachments.push_back(clear_attachment);
+      for (std::size_t i = 0; i < vk_frame_buffer->GetNumberOfAdditonalAttachments(); i++)
+      {
+        clear_attachment.colorAttachment = static_cast<u32>(i + 1);
+        clear_attachments.push_back(clear_attachment);
+      }
     }
   }
   if (clear.clear_depth)

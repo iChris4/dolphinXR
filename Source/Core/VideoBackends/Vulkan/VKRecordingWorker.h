@@ -140,6 +140,8 @@ struct RecordCommand
     bool clear_color;
     bool clear_depth;
     bool allow_clear_render_pass;
+    // Clear color attachment 0 only, not the additional ones (the VR passthrough coverage).
+    bool keep_additional_attachments;
   };
   struct DrawCmd
   {

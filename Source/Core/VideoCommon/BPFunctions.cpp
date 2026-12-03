@@ -661,8 +661,8 @@ bool ClearScreen(FramebufferManager* frame_buffer_manager, const MathUtil::Recta
                    alpha_enable, z_enable);
     }
 
-    frame_buffer_manager->ClearEFB(rc, color_enable, alpha_enable, z_enable, color, z,
-                                   pixel_format);
+    frame_buffer_manager->ClearEFB(rc, color_enable, alpha_enable, z_enable, color, z, pixel_format,
+                                   !frame_just_rendered);
     return true;
   }
 

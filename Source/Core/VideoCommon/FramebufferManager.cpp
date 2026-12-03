@@ -1719,9 +1719,10 @@ void FramebufferManager::SkipEFBCacheRefresh(EFBCacheData& data)
 
 void FramebufferManager::ClearEFB(const MathUtil::Rectangle<int>& rc, bool color_enable,
                                   bool alpha_enable, bool z_enable, u32 color, u32 z,
-                                  PixelFormat pixel_format)
+                                  PixelFormat pixel_format, bool from_texture_copy)
 {
-  const DeferredEFBClear clear{rc, color_enable, alpha_enable, z_enable, color, z, pixel_format};
+  DeferredEFBClear clear{rc, color_enable, alpha_enable, z_enable, color, z, pixel_format};
+  clear.from_texture_copy = from_texture_copy;
   // Between an XFB copy and the next frame's first draw a VR clear is pending, and it overwrites
   // every EFB attachment. A game clear issued there (typically the XFB copy's own clear, a
   // full-screen masked draw at high IR) is only observable if the EFB is used before that draw,
@@ -1807,9 +1808,15 @@ void FramebufferManager::ClearEFBNow(const DeferredEFBClear& clear)
   // so menus and skyless scenes (games clear fullscreen to black every frame) reveal
   // the passthrough. The low 3 bits per channel are ignored — they are lost to
   // RGBA6/RGB565 quantization anyway.
+  // A black clear made by a copy to a texture leaves the coverage as it is. Such a clear readies
+  // the EFB for a pass whose picture is copied out, and the game then draws its frame again,
+  // often from a copy made before the clear, which keeps the coverage (VertexManagerBase: 2D
+  // draws of EFB copies). Wii Sports Resort draws its player alone on black that way, and its
+  // whole frame became the camera feed. The frame's background is the XFB copy's clear.
   const bool has_coverage = HasEFBCoverage();
   const bool black_clear = g_ActiveConfig.vr_passthrough_remove_black_clears &&
                            (color & 0x00F8F8F8u) == 0;
+  const bool keeps_coverage = black_clear && clear.from_texture_copy && writes_visual_color;
   const u32 coverage_color = black_clear ? 0x00000000u : 0x00FF0000u;
 
   // Fast route: keep the whole clear inside the shared with-coverage render pass.
@@ -1818,7 +1825,8 @@ void FramebufferManager::ClearEFBNow(const DeferredEFBClear& clear)
   // real value. Only all-or-nothing color masks qualify — partial masks would take
   // ClearRegion's quad fallback, whose pipelines target the single-attachment layout
   // (as can MSAA on drivers with broken attachment clears, so MSAA keeps the old path).
-  if (has_coverage && color_enable == alpha_enable && !g_ActiveConfig.MultisamplingEnabled())
+  if (has_coverage && !keeps_coverage && color_enable == alpha_enable &&
+      !g_ActiveConfig.MultisamplingEnabled())
   {
     BindEFBFramebufferWithCoverage();
     g_gfx->ClearRegion(target_rc, color_enable, alpha_enable, z_enable, color, z);
@@ -1831,11 +1839,20 @@ void FramebufferManager::ClearEFBNow(const DeferredEFBClear& clear)
     }
     return;
   }
+  // A clear that keeps the coverage stays in that render pass too, when the backend can clear
+  // the EFB's own attachments alone.
+  if (has_coverage && keeps_coverage && color_enable == alpha_enable &&
+      !g_ActiveConfig.MultisamplingEnabled())
+  {
+    BindEFBFramebufferWithCoverage();
+    if (g_gfx->ClearRegionKeepingAdditionalAttachments(target_rc, color_enable, z_enable, color, z))
+      return;
+  }
 
   BindEFBFramebuffer();
   g_gfx->ClearRegion(target_rc, color_enable, alpha_enable, z_enable, color, z);
 
-  if (has_coverage && writes_visual_color)
+  if (has_coverage && writes_visual_color && !keeps_coverage)
   {
     BindEFBCoverageFramebuffer();
     g_gfx->ClearRegion(target_rc, true, true, false, coverage_color, 0);

@@ -106,6 +106,17 @@ public:
     return false;
   }
 
+  // Clears the first color attachment (color and alpha together) and/or the depth of the current
+  // framebuffer within its render pass, leaving the additional color attachments as they are (a
+  // clear that keeps the VR passthrough coverage, without a render pass of its own on tilers).
+  // Returns false when the backend cannot.
+  virtual bool ClearRegionKeepingAdditionalAttachments(const MathUtil::Rectangle<int>& target_rc,
+                                                       bool color_enable, bool z_enable, u32 color,
+                                                       u32 z)
+  {
+    return false;
+  }
+
   // The emulated frame about to run is not representative (the agent's draw-ID pass draws with
   // other pipelines into another framebuffer): the selective EFB foveation must neither time its
   // passes nor count them.

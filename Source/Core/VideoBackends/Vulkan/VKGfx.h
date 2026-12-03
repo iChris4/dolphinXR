@@ -69,6 +69,9 @@ public:
                    bool z_enable, u32 color, u32 z) override;
   bool ClearAdditionalColorAttachments(const MathUtil::Rectangle<int>& target_rc,
                                        u32 color) override;
+  bool ClearRegionKeepingAdditionalAttachments(const MathUtil::Rectangle<int>& target_rc,
+                                               bool color_enable, bool z_enable, u32 color,
+                                               u32 z) override;
   void SkipFrameForVRFoveation() override;
 
   void SetPipeline(const AbstractPipeline* pipeline) override;
