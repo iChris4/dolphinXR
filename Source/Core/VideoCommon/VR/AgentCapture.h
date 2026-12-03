@@ -49,8 +49,9 @@ struct EyeCapture
 
 // Video thread. Reads back the XFB the presenter is about to show (both eyes in StereoMode::OpenXR:
 // layer 0 is the left eye, layer 1 the right one), downscaled with a box filter to at most
-// max_width pixels wide.
-EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right);
+// max_width pixels wide. alpha: the XFB's alpha as grey instead of its colour (with passthrough,
+// the opacity the headset gets: white is the game, black the camera feed).
+EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha = false);
 
 // Area-averaging downscale of an RGB8 image (exposed for tests).
 std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, u32 out_width,

@@ -100,7 +100,7 @@ std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, 
   return out;
 }
 
-EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right)
+EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha)
 {
   EyeCapture capture;
   if (!g_presenter || !g_gfx)
@@ -183,6 +183,11 @@ EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right)
       u8* dst = &rgb[static_cast<size_t>(y) * width * 3];
       for (u32 x = 0; x < width; ++x, src += 4, dst += 3)
       {
+        if (alpha)
+        {
+          dst[0] = dst[1] = dst[2] = src[3];
+          continue;
+        }
         dst[0] = bgra ? src[2] : src[0];
         dst[1] = src[1];
         dst[2] = bgra ? src[0] : src[2];

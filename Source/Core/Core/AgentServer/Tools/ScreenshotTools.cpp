@@ -29,10 +29,11 @@ std::optional<std::array<u32, 2>> GetLastScreenshotSize(u32 layer)
   return layer < s_last_size.size() ? s_last_size[layer] : std::nullopt;
 }
 
-std::string AppendScreenshots(ToolResult& result, u32 max_width, bool left, bool right)
+std::string AppendScreenshots(ToolResult& result, u32 max_width, bool left, bool right, bool alpha)
 {
   VR::AgentCapture::EyeCapture capture;
-  RunOnVideoThread([&] { capture = VR::AgentCapture::CaptureEyeImages(max_width, left, right); });
+  RunOnVideoThread(
+      [&] { capture = VR::AgentCapture::CaptureEyeImages(max_width, left, right, alpha); });
   if (!capture.error.empty())
     throw ToolError(capture.error);
 
@@ -46,8 +47,9 @@ std::string AppendScreenshots(ToolResult& result, u32 max_width, bool left, bool
     const char* eye_name = capture.layers < 2 ? "mono" :
                            image.layer == 0   ? "left eye" :
                                                 "right eye";
-    text += fmt::format("{}{}: {}x{} (frame {}x{})", text.empty() ? "" : "; ", eye_name,
-                        image.width, image.height, image.source_width, image.source_height);
+    text += fmt::format("{}{}{}: {}x{} (frame {}x{})", text.empty() ? "" : "; ", eye_name,
+                        alpha ? " alpha" : "", image.width, image.height, image.source_width,
+                        image.source_height);
     result.AddImagePng(*png);
     {
       std::lock_guard lock(s_last_size_mutex);
@@ -84,7 +86,13 @@ ToolResult Screenshot(const ToolArgs& args)
 
   // The text block comes first, then the images.
   ToolResult result = ToolResult::Text("");
-  const std::string text = AppendScreenshots(result, max_width, eyes != "right", eyes != "left");
+  const bool alpha = args.GetBool("alpha", false);
+  std::string text = AppendScreenshots(result, max_width, eyes != "right", eyes != "left", alpha);
+  if (alpha)
+  {
+    text += ". Alpha as grey: with passthrough, the opacity the headset composites (white: the "
+            "game, black: the camera feed)";
+  }
   result.content.front().get<picojson::object>()["text"] =
       JsonString(text + ". " + DescribeEmulationState());
   return result;
@@ -107,6 +115,9 @@ void RegisterScreenshotTools(ToolRegistry& registry, Server&)
                            .String("eyes", "Which eyes (default both).", {"both", "left", "right"})
                            .Integer("max_width", "Maximum width in pixels (default 640).", 64, 1920)
                            .Boolean("advance", "Step one frame first (paused or not).")
+                           .Boolean("alpha", "The frame's alpha as grey instead of its colour: "
+                                             "with passthrough, where each eye shows the game "
+                                             "(white) or the camera feed (black).")
                            .Build(),
        .read_only = true,
        .anytime = true,
