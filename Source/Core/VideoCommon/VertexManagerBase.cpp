@@ -3269,10 +3269,16 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
     // exists — non-MRT pipelines are built against the same attachment layout with a
     // write-masked attachment 1 (see GetGXPipelineConfig), so the render pass never has
     // to restart between draws (a per-switch GMEM store/load on tiler GPUs).
-    if (g_framebuffer_manager->HasEFBCoverage())
+    // A prepass draw targets the EFB without it (ShaderCache::GetGXPipelineConfig).
+    if (g_framebuffer_manager->HasEFBCoverage() &&
+        coverage_mode != VRPassthroughCoverageShaderMode::Prepass)
+    {
       g_framebuffer_manager->BindEFBFramebufferWithCoverage();
+    }
     else
+    {
       g_framebuffer_manager->BindEFBFramebuffer();
+    }
     g_gfx->SetPipeline(current_pipeline);
 
     // Shader Hunter pink highlight: override PS after pipeline is set (like 3DMigoto).

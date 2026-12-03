@@ -739,6 +739,16 @@ AbstractPipelineConfig ShaderCache::GetGXPipelineConfig(
   {
     config.framebuffer_state = g_framebuffer_manager->GetEFBCoverageFramebufferState();
   }
+  else if (vr_coverage_mode == VRPassthroughCoverageShaderMode::Prepass)
+  {
+    // A draw whose coverage the prepass wrote targets the EFB without the coverage attachment:
+    // with dual-source blending, a render pass may have no more color attachments than
+    // maxFragmentDualSrcAttachments (1 on desktop GPUs), write mask or not. With it, the draw
+    // was undefined: on NVIDIA under multiview the right eye lost what was drawn before and
+    // after (Sonic Adventure DX's water: the sea, the sky). The prepass switches framebuffers
+    // around the draw anyway.
+    config.framebuffer_state = g_framebuffer_manager->GetEFBFramebufferState(false);
+  }
   else
   {
     // When the coverage attachment exists, draws that don't produce coverage (color
