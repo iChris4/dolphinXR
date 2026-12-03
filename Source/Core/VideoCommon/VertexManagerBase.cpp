@@ -69,6 +69,7 @@
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/ScreenTexGen.h"
+#include "VideoCommon/VR/SkyDetection.h"
 #include "VideoCommon/VR/SkyHorizon.h"
 #endif
 
@@ -1054,6 +1055,32 @@ bool VertexManagerBase::UploadTexelBuffer(const void* data, u32 data_size, Texel
   return false;
 }
 
+#ifdef ENABLE_VR
+// Sky as Passthrough: the key of the draw being flushed for its learned verdict
+// (VR::SkyDetection::SkyVerdictCache), how it is drawn: its shaders (the CRCs the overrides use,
+// cached until the UIDs change), its first texture's address and its index count.
+u64 VertexManagerBase::VRSkyDrawKey(u32 index_count, BitSet32 used_textures)
+{
+  const auto uid_crc = [](CachedShaderIds& ids, const u8* data, size_t size) {
+    if (!ids.crc)
+      ids.crc = Common::ComputeCRC32(data, static_cast<u32>(size));
+    return *ids.crc;
+  };
+  constexpr u64 FNV_PRIME = 0x100000001B3ull;
+  const auto& vs = m_current_pipeline_config.vs_uid;
+  const auto& ps = m_current_pipeline_config.ps_uid;
+  u64 key = 0xCBF29CE484222325ull;
+  key = (key ^ uid_crc(m_vs_override_ids, vs.GetUidDataRaw(), vs.GetUidDataSize())) * FNV_PRIME;
+  key = (key ^ uid_crc(m_ps_override_ids, ps.GetUidDataRaw(), ps.GetUidDataSize())) * FNV_PRIME;
+  for (const u32 i : used_textures)
+  {
+    key = (key ^ bpmem.tex.GetUnit(i).texImage3.image_base) * FNV_PRIME;
+    break;
+  }
+  return (key ^ index_count) * FNV_PRIME;
+}
+#endif
+
 BitSet32 VertexManagerBase::UsedTextures() const
 {
   BitSet32 usedtextures;
@@ -1155,7 +1182,8 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
                                   bool background_fill_skip, bool hunter_skip, bool elements_skip,
                                   bool anchor_bone_skip, bool texmgr_skip, bool pink,
                                   const GeometryShaderManager& geometry_shader_manager,
-                                  const DrawDepthSource& draw_depth, bool sky)
+                                  const DrawDepthSource& draw_depth, bool sky, bool sky_in_level,
+                                  const VR::SkyDetection::UpAxisEstimator& sky_up_axis)
 {
   using VR::AgentCapture::SkipReason;
   record->skip = agent_preview_skip   ? SkipReason::AgentPreview :
@@ -1204,8 +1232,11 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
   const auto& pnm = Core::System::GetInstance().GetVertexShaderManager().constants.posnormalmatrix;
   record->detect_skybox = g_ActiveConfig.vr_detect_skybox || VRPassthroughSky();
   record->sky = sky;
+  record->sky_in_level = sky_in_level;
   record->skybox = geometry_shader_manager.vr_skybox_draw;
-  record->sky_passthrough = sky && VRPassthroughSky();
+  record->sky_passthrough = (sky || sky_in_level || record->sky_dressing) && VRPassthroughSky();
+  record->sky_up_axis = static_cast<s8>(sky_up_axis.Axis());
+  record->sky_up_flipped = sky_up_axis.Flipped();
   record->shared_translation = {pnm[0][3], pnm[1][3], pnm[2][3]};
   record->shared_diagonal = {pnm[0][0], pnm[1][1], pnm[2][2]};
   record->per_vertex_matrix = draw_depth.HasPerVertexMatrix();
@@ -1247,6 +1278,38 @@ static bool DetectVRSkybox(const DrawDepthSource& draw_depth, bool after_sky)
     return false;
   const DrawDistanceRange& distance = draw_depth.GetDistance();
   return distance.valid && IsSkyboxDraw(matrix, distance.min, near_z, after_sky, max_offset);
+}
+
+// Sky as Passthrough: a sky in the level, around the camera and far from it
+// (VR::SkyDetection::IsSkyEnclosure) or centred on it (IsCentredSky). Its vertices are read: only
+// for the few draws a frame the verdict cache asks for.
+static bool DetectVRSkyInLevel(const DrawDepthSource& draw_depth, float near_z, float far_z,
+                               float scene_far_z)
+{
+  const DrawViewBounds& bounds = draw_depth.GetViewBounds();
+  if (!bounds.valid)
+    return false;
+  const float closest = VR::SkyDetection::ClosestDistance(bounds.points);
+  if (VR::SkyDetection::IsSkyEnclosure(bounds.min, bounds.max, closest, near_z, far_z, scene_far_z))
+  {
+    return true;
+  }
+  const float* matrix = draw_depth.FirstVertexMatrix();
+  return matrix != nullptr &&
+         VR::SkyDetection::IsCentredSky(matrix, bounds.min, bounds.max, closest, near_z);
+}
+
+// Sky as Passthrough: a draw drawn with the sky, after it and before the level (a cloud card, the
+// sun), as far from the camera as a sky in the level (VR::SkyDetection::IsSkyFar) but not around
+// it. Twilight Princess draws a cloud card a quarter of its far plane away right after its sky.
+static bool DetectVRSkyDressing(const DrawDepthSource& draw_depth, float near_z, float far_z,
+                                float scene_far_z)
+{
+  const DrawViewBounds& bounds = draw_depth.GetViewBounds();
+  if (!bounds.valid)
+    return false;
+  const float closest = VR::SkyDetection::ClosestDistance(bounds.points);
+  return VR::SkyDetection::IsSkyFar(closest, near_z, far_z, scene_far_z);
 }
 
 // Whether the draw being flushed is rendered in the 3D world around the player, as
@@ -2753,28 +2816,93 @@ void VertexManagerBase::Flush()
                           IsVRWorldRoute(geometry_shader_manager);
           if (m_vr_sky_draw)
             m_vr_sky_projection_load = load;
-          // Detect Skybox renders the sky with head rotation only; Sky as Passthrough makes its
-          // pixels a camera window (the Passthrough handling's opacity 0).
+          // Sky as Passthrough also finds a sky in the level, among the scene's 3D draws: their
+          // verdicts are learned a few draws a frame, by a key of how they are drawn.
+          m_vr_sky_in_level = false;
+          m_vr_sky_dressing = false;
+          bool scene_draw_writes_depth = false;
+          if (VRPassthroughSky() && g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
+              xfmem.projection.type == ProjectionType::Perspective)
+          {
+            const VR::VRViewportClass viewport_class =
+                VR::ClassifyVRViewport(xfmem.viewport, VR::GetVRScissor(),
+                                       bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
+            if ((viewport_class == VR::VRViewportClass::MainScene ||
+                 viewport_class == VR::VRViewportClass::Letterboxed ||
+                 viewport_class == VR::VRViewportClass::DisplacedScene) &&
+                (m_vr_sky_draw || IsVRWorldRoute(geometry_shader_manager)))
+            {
+              const float* p = xfmem.projection.rawProjection.data();
+              const float near_z = std::fabs(p[5] / (p[4] - 1.0f));
+              const float far_z = p[4] != 0.0f ? std::fabs(p[5] / p[4]) : 0.0f;
+              m_vr_scene_far.AddWorldDraw(far_z);
+              if (!m_vr_sky_draw)
+              {
+                const u64 key = VRSkyDrawKey(m_index_generator.GetIndexLen(), used_textures);
+                switch (m_vr_sky_verdicts.Lookup(key))
+                {
+                case VR::SkyDetection::SkyVerdictCache::Verdict::Sky:
+                  m_vr_sky_in_level = true;
+                  break;
+                case VR::SkyDetection::SkyVerdictCache::Verdict::NotSky:
+                  break;
+                case VR::SkyDetection::SkyVerdictCache::Verdict::Test:
+                  m_vr_sky_in_level =
+                      DetectVRSkyInLevel(draw_depth, near_z, far_z, m_vr_scene_far.Get());
+                  m_vr_sky_verdicts.Store(key, m_vr_sky_in_level);
+                  break;
+                }
+              }
+              // The frame's background: the draws before the first one of the 3D world that
+              // writes depth. After a sky there, a far draw that writes no depth is drawn with it.
+              scene_draw_writes_depth = bpmem.zmode.test_enable && bpmem.zmode.update_enable;
+              if (!m_vr_sky_draw && !m_vr_sky_in_level && m_vr_sky_dressing_open &&
+                  !scene_draw_writes_depth && m_vr_sky_dressing_tests < VR_SKY_DRESSING_TESTS)
+              {
+                ++m_vr_sky_dressing_tests;
+                m_vr_sky_dressing =
+                    DetectVRSkyDressing(draw_depth, near_z, far_z, m_vr_scene_far.Get());
+              }
+            }
+          }
+          // Detect Skybox renders the sky at the camera with head rotation only; Sky as
+          // Passthrough makes the pixels of either sky a camera window (the Passthrough
+          // handling's opacity 0).
           geometry_shader_manager.vr_skybox_draw = m_vr_sky_draw && g_ActiveConfig.vr_detect_skybox;
           m_vr_sky_horizon_pending = false;
-          if (m_vr_sky_draw && VRPassthroughSky())
+          if ((m_vr_sky_draw || m_vr_sky_in_level || m_vr_sky_dressing) && VRPassthroughSky())
           {
             pixel_shader_manager.SetVRPassthroughAlpha(0.0f);
-            // Only above the horizon: the sky model's up axis (its matrix's second column, in the
-            // game's view space); RenderDrawCall turns it into each eye's horizon line.
-            if (const float* matrix = draw_depth.FirstVertexMatrix())
+            // Only above the horizon: the sky model's up axis (VR::SkyDetection::UpAxisEstimator,
+            // a column of its matrix, in the game's view space); RenderDrawCall turns it into each
+            // eye's horizon line. A draw drawn with the sky has the sky's horizon.
+            if (m_vr_sky_dressing)
             {
-              m_vr_sky_up = {matrix[1], matrix[5], matrix[9]};
+              m_vr_sky_horizon_pending = true;
+            }
+            else if (const float* matrix = draw_depth.FirstVertexMatrix())
+            {
+              if (!m_vr_sky_up_observed)
+              {
+                m_vr_sky_up_axis.Observe(matrix);
+                m_vr_sky_up_observed = true;
+              }
+              m_vr_sky_up = m_vr_sky_up_axis.Up(matrix);
               m_vr_sky_horizon_pending = true;
             }
           }
+          if ((m_vr_sky_draw || m_vr_sky_in_level) && m_vr_sky_horizon_pending)
+            m_vr_sky_dressing_open = m_vr_sky_background;
+          else if (scene_draw_writes_depth && !m_vr_sky_dressing)
+            m_vr_sky_background = m_vr_sky_dressing_open = false;
         }
         if (agent_record) [[unlikely]]
         {
+          agent_record->sky_dressing = m_vr_sky_dressing;
           FinishAgentDrawRecord(agent_record, agent_preview_skip, background_fill_skip, hunter_skip,
                                 elements_skip, anchor_bone_skip, texmgr_skip,
                                 shader_hunter_force_pink, geometry_shader_manager, draw_depth,
-                                m_vr_sky_draw);
+                                m_vr_sky_draw, m_vr_sky_in_level, m_vr_sky_up_axis);
         }
 #endif
 
@@ -3298,6 +3426,12 @@ void VertexManagerBase::OnEndFrame()
   m_vr_culled_flushes = 0;
   m_frame_projection_loads = 0;
   m_vr_sky_projection_load.reset();
+  m_vr_scene_far.EndFrame();
+  m_vr_sky_verdicts.BeginFrame();
+  m_vr_sky_up_observed = false;
+  m_vr_sky_background = true;
+  m_vr_sky_dressing_open = false;
+  m_vr_sky_dressing_tests = 0;
   m_last_efb_copy_draw_counter = 0;
   m_scheduled_command_buffer_kicks.clear();
 

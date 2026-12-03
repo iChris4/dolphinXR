@@ -1052,9 +1052,19 @@ std::string FormatDrawDetails(const DrawRecord& draw)
     text += fmt::format("\nSkybox detection (Detect Skybox, Sky as Passthrough): {}{}{}\n",
                         !draw.detect_skybox ? "off" :
                         draw.sky            ? "a skybox (at the camera and far from it)" :
+                        draw.sky_dressing   ? "drawn with the sky (far, writing no depth, after a "
+                                              "sky and before the level)" :
+                        draw.sky_in_level   ? "a sky in the level (around the camera: far from it "
+                                              "or centred on it; learned for draws drawn alike)" :
                                               "not a skybox",
                         draw.skybox ? "; rendered with head rotation only" : "",
                         draw.sky_passthrough ? "; a passthrough window" : "");
+    if (draw.sky_passthrough)
+    {
+      text += fmt::format(
+          "  Its horizon: the model's {}{} axis is up (estimated over the frames)\n",
+          draw.sky_up_flipped ? "-" : "+", "XYZ"[std::clamp<int>(draw.sky_up_axis, 0, 2)]);
+    }
     // What SkyboxMaxOffset compares (IsSkyboxDraw).
     if (draw.detect_skybox && !std::isnan(draw.sky_offset_horizontal))
     {

@@ -191,14 +191,22 @@ struct DrawRecord
   float depth_max = std::numeric_limits<float>::quiet_NaN();
   bool depth_sampled = false;
   // The skybox detection (GeometryShaderManager): whether it runs (Detect Skybox or Sky as
-  // Passthrough), its verdict, what it did (skybox: rendered with head rotation only;
+  // Passthrough), its verdict (sky: at the camera; sky_in_level: a sky placed in the level, which
+  // only Sky as Passthrough looks for, and sky_dressing with it: a far draw drawn with the sky,
+  // before the level), what it did (skybox: rendered with head rotation only;
   // sky_passthrough: a camera window), and the shared position matrix it tests (translation and
   // diagonal). With per_vertex_matrix, the vertices carry their own matrix index, and
   // vertex_translation is the first vertex's matrix translation.
   bool detect_skybox = false;
   bool sky = false;
+  bool sky_in_level = false;
+  bool sky_dressing = false;
   bool skybox = false;
   bool sky_passthrough = false;
+  // The sky model's axis Sky as Passthrough takes as up for the horizon (0 X, 1 Y, 2 Z), negated
+  // when flipped.
+  s8 sky_up_axis = 1;
+  bool sky_up_flipped = false;
   std::array<float, 3> shared_translation{};
   std::array<float, 3> shared_diagonal{};
   bool per_vertex_matrix = false;

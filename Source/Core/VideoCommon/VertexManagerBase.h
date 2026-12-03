@@ -16,6 +16,7 @@
 #include "VideoCommon/IndexGenerator.h"
 #include "VideoCommon/RenderState.h"
 #include "VideoCommon/ShaderCache.h"
+#include "VideoCommon/VR/SkyDetection.h"
 #include "VideoCommon/VideoEvents.h"
 
 class AbstractShader;
@@ -258,6 +259,9 @@ protected:
   void CalculateNormals(NativeVertexFormat* format);
 
   BitSet32 UsedTextures() const;
+#ifdef ENABLE_VR
+  u64 VRSkyDrawKey(u32 index_count, BitSet32 used_textures);
+#endif
 
   u8* m_cur_buffer_pointer = nullptr;
   u8* m_base_buffer_pointer = nullptr;
@@ -349,6 +353,24 @@ private:
   std::optional<u32> m_vr_sky_projection_load;
   // The skybox detection's verdict for the draw being flushed (Detect Skybox, Sky as Passthrough).
   bool m_vr_sky_draw = false;
+  // Sky as Passthrough: the draw being flushed is a sky in the level (VR::SkyDetection:
+  // IsSkyEnclosure, IsCentredSky); the verdicts learned for the scene's 3D draws; the far plane
+  // most of the scene is drawn with.
+  bool m_vr_sky_in_level = false;
+  VR::SkyDetection::SkyVerdictCache m_vr_sky_verdicts;
+  VR::SkyDetection::SceneFarTracker m_vr_scene_far;
+  // Sky as Passthrough: the draw being flushed is drawn with the sky (a cloud card, the sun):
+  // far, writing no depth, after a sky in the frame's background, which lasts until the first draw
+  // of the 3D world that writes depth and is not a sky. Its vertices are read, for at most
+  // VR_SKY_DRESSING_TESTS draws a frame.
+  static constexpr u32 VR_SKY_DRESSING_TESTS = 16;
+  bool m_vr_sky_dressing = false;
+  bool m_vr_sky_background = true;
+  bool m_vr_sky_dressing_open = false;
+  u32 m_vr_sky_dressing_tests = 0;
+  // Which axis of the sky model is up, observed at the frame's first sky.
+  VR::SkyDetection::UpAxisEstimator m_vr_sky_up_axis;
+  bool m_vr_sky_up_observed = false;
   // Sky as Passthrough: the sky model's up axis in the game's view space, and whether the draw
   // being flushed still needs its horizon (RenderDrawCall, once its eye rows are set).
   std::array<float, 3> m_vr_sky_up{};
