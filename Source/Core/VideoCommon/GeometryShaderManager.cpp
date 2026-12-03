@@ -237,6 +237,8 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
         constants.vr_pane_remap = {1.0f, 1.0f, 0.0f, 0.0f};
         constants.vr_pane_clip = {-VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN,
                                   -VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN};
+        // Whether a perspective pane on the virtual screen set its clip, in the frame's NDC.
+        bool pane_clipped = false;
         constants.vr_screen_texgen = {};
         const std::optional<VRScreenTexGen> screen_texgen = std::exchange(vr_screen_texgen, {});
         const bool pane_screen_override = vr_pane_screen_override;
@@ -393,6 +395,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
                 constants.vr_pane_clip = VR::CalculateVRPaneRect(
                     xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
                     bpmem.scissorBR.y, pane_x_off, pane_y_off, frame);
+                pane_clipped = true;
               }
               else if (g_ActiveConfig.vr_detect_render_targets &&
                        (vp_class == VR::VRViewportClass::RenderToTexture ||
@@ -443,9 +446,13 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               constants.stereoparams[3] = VR_STEREO_SCREEN_PANE_3D;
               constants.vr_pane_remap =
                   VR::CalculateVRPaneRemap(xfmem.viewport, pane_x_off, pane_y_off, frame);
-              constants.vr_pane_clip =
-                  VR::CalculateVRPaneClip(bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
-                                          bpmem.scissorBR.y, pane_x_off, pane_y_off, frame);
+              // What the console shows of it: its viewport cut by its scissor. A scissor alone
+              // leaves the frame's edges open, and the background disc of Super Smash Bros.
+              // Melee's versus screen, drawn far beyond the frame, showed above and below it.
+              constants.vr_pane_clip = VR::CalculateVRPaneRect(
+                  xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
+                  bpmem.scissorBR.y, pane_x_off, pane_y_off, frame);
+              pane_clipped = true;
               constants.head_locked_params[2] = 1.0f - std::clamp(pane_depth_strength, 0.0f, 1.0f);
               const float draw_reference_w =
                   pane_reference_w_override > 0.0f ?
@@ -490,10 +497,12 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               VR::CalculateVRPaneRect(xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y,
                                       bpmem.scissorBR.x, bpmem.scissorBR.y, x_off, y_off, frame);
         }
-        // Any other orthographic draw on the virtual screen: what the console shows of it, its
-        // viewport cut by its scissor (parts of a menu waiting beside the screen). The shaders
-        // clip to it exactly, OpenGL's GS only at its left and right edges.
-        else if (!perspective && constants.stereoparams[3] == -1.0f)
+        // Any other draw on the virtual screen (orthographic, or perspective with a screen
+        // override): what the console shows of it, its viewport cut by its scissor (parts of a
+        // menu waiting beside the screen, scenery beyond the camera's view). The shaders clip to it
+        // exactly, OpenGL's GS only at its left and right edges. A perspective pane has its own
+        // clip in the frame (pane_clipped).
+        else if (constants.stereoparams[3] == -1.0f && !(perspective && pane_clipped))
         {
           constants.vr_pane_clip = VR::CalculateVRViewportClip(
               xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
