@@ -196,6 +196,10 @@ struct DrawRecord
   std::array<float, 3> shared_diagonal{};
   bool per_vertex_matrix = false;
   std::array<float, 3> vertex_translation{};
+  // The tested matrix's origin across its up axis and along it (GetSkyboxOffset), NaN when
+  // unknown.
+  float sky_offset_horizontal = std::numeric_limits<float>::quiet_NaN();
+  float sky_offset_vertical = std::numeric_limits<float>::quiet_NaN();
   // Distance of the closest vertex from the camera (game units), NaN when unknown.
   float min_distance = std::numeric_limits<float>::quiet_NaN();
   // View-space extent and centre of the sampled vertices (game units: the camera at the origin

@@ -1206,8 +1206,14 @@ static void FinishAgentDrawRecord(VR::AgentCapture::DrawRecord* record, bool age
   record->shared_translation = {pnm[0][3], pnm[1][3], pnm[2][3]};
   record->shared_diagonal = {pnm[0][0], pnm[1][1], pnm[2][2]};
   record->per_vertex_matrix = draw_depth.HasPerVertexMatrix();
-  if (const float* matrix = draw_depth.FirstVertexMatrix(); matrix && record->per_vertex_matrix)
-    record->vertex_translation = {matrix[3], matrix[7], matrix[11]};
+  if (const float* matrix = draw_depth.FirstVertexMatrix())
+  {
+    if (record->per_vertex_matrix)
+      record->vertex_translation = {matrix[3], matrix[7], matrix[11]};
+    const SkyboxOffset offset = GetSkyboxOffset(matrix);
+    record->sky_offset_horizontal = offset.horizontal;
+    record->sky_offset_vertical = offset.vertical;
+  }
   if (record->perspective)
   {
     const DrawDistanceRange& distance = draw_depth.GetDistance();
@@ -1238,6 +1244,29 @@ static bool DetectVRSkybox(const DrawDepthSource& draw_depth, bool after_sky)
     return false;
   const DrawDistanceRange& distance = draw_depth.GetDistance();
   return distance.valid && IsSkyboxDraw(matrix, distance.min, near_z, after_sky, max_offset);
+}
+
+// Whether the draw being flushed is rendered in the 3D world around the player, as
+// GeometryShaderManager routes it: no override route (screen, screen pane, head-locked,
+// fullscreen), not a small 3D pane on the virtual screen, not a render target. Only such a sky is
+// a skybox: Sonic Adventure DX's character select draws its sky picture far away at the camera,
+// on a screen pane, and it opened a camera window in the menu.
+static bool IsVRWorldRoute(const GeometryShaderManager& geometry_shader_manager)
+{
+  if (!std::isnan(geometry_shader_manager.vr_stereo_override))
+    return false;
+  if (!g_ActiveConfig.vr_panes_on_screen && !g_ActiveConfig.vr_detect_render_targets)
+    return true;
+  const VR::VRViewportClass viewport_class = VR::ClassifyVRViewport(
+      xfmem.viewport, VR::GetVRScissor(), bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
+  if (g_ActiveConfig.vr_panes_on_screen && g_ActiveConfig.vr_virtual_screen &&
+      VR::GetVRFrameRegion().valid && viewport_class == VR::VRViewportClass::HudElement)
+  {
+    return false;
+  }
+  return !(g_ActiveConfig.vr_detect_render_targets &&
+           (viewport_class == VR::VRViewportClass::RenderToTexture ||
+            viewport_class == VR::VRViewportClass::Offscreen));
 }
 
 // Whether one of the texture maps in the mask holds a layered EFB copy: each eye's layer is what
@@ -2626,7 +2655,8 @@ void VertexManagerBase::Flush()
 #ifdef ENABLE_VR
         {
           const u32 load = m_frame_projection_loads > 0 ? m_frame_projection_loads - 1 : 0;
-          m_vr_sky_draw = DetectVRSkybox(draw_depth, m_vr_sky_projection_load == load);
+          m_vr_sky_draw = DetectVRSkybox(draw_depth, m_vr_sky_projection_load == load) &&
+                          IsVRWorldRoute(geometry_shader_manager);
           if (m_vr_sky_draw)
             m_vr_sky_projection_load = load;
           // Detect Skybox renders the sky with head rotation only; Sky as Passthrough makes its

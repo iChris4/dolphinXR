@@ -928,8 +928,8 @@ void VRPane::AddDescriptions()
       "Shows your surroundings in place of the game's sky: the draws the skybox detection finds "
       "(the ones <b>Detect Skybox</b> puts at infinity, around the camera and far away) become "
       "camera windows, whether Detect Skybox is on or not."
-      "<br><br>Some games keep their sky a little off the camera; their profile then sets how far "
-      "(SkyboxMaxOffset)."
+      "<br><br>Some games keep their sky off the camera; their profile then sets how far across "
+      "the ground (SkyboxMaxOffset)."
       "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static constexpr char TR_PASSTHROUGH_SCENE_OPACITY_DESCRIPTION[] = QT_TR_NOOP(
       "Blends the entire rendered scene over the camera feed."

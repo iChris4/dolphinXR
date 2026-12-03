@@ -441,7 +441,8 @@ struct VideoConfig final
   // fill, e.g. Phantasy Star Online). Reprojected in stereo they become an opaque near panel.
   bool vr_skip_background_fill = false;
   bool vr_detect_skybox = false;     // Treat objects drawn at camera origin (0,0,0) as skyboxes
-  // How far a sky's origin may be from the camera, in game units (GFX_VR_SKYBOX_MAX_OFFSET).
+  // How far a sky's origin may be from the camera across its up axis, in game units
+  // (GFX_VR_SKYBOX_MAX_OFFSET; along that axis, as far as its closest vertex).
   float vr_skybox_max_offset = 0.0f;
   bool vr_metroid_thermal_visor_fix = false;  // Preserve thermal EFB copy layers for MP1 Vulkan
   bool vr_metroid_d3d_thermal_palette_fix = false;  // Layered MP1 thermal palette conversion on D3D11

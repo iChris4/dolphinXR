@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 
 #include "VideoCommon/GeometryShaderManager.h"
 
@@ -136,4 +137,32 @@ TEST(VRSkybox, AMaxOffsetStillNeedsTheCameraDeepInside)
   EXPECT_TRUE(IsSkyboxDraw(Matrix(90.0f, 0.0f, 0.0f).data(), 1000.0f, 1.0f, false, MAX_OFFSET));
   // A model 130 units off but near: not a sky.
   EXPECT_FALSE(IsSkyboxDraw(Matrix(0.0f, -129.0f, 0.0f).data(), 15.0f, 1.0f, false, MAX_OFFSET));
+}
+
+TEST(VRSkybox, AMaxOffsetLimitsTheOffsetAcrossTheDomesUpAxis)
+{
+  // Sonic Adventure DX on an Emerald Coast bridge, the camera pitched 18.6 degrees down: the
+  // dome's origin is 428.7 units straight below the camera (its up axis, the matrix's Y column,
+  // tilted towards the camera's back), the closest vertices of its three pieces 1349, 1975 and
+  // 3267 units away. Its whole offset is more than 200 units and a tenth of 1349.
+  constexpr float MAX_OFFSET = 10.0f;
+  const float pitch = std::atan2(136.594f, 406.399f);
+  const float c = std::cos(pitch);
+  const float s = std::sin(pitch);
+  // The dome scaled (0.72, 1.23, 0.72), then the camera's pitch.
+  const std::array<float, 12> bridge = {0.7231f, 0.0f,        0.0f,         0.0f,
+                                        0.0f,    1.2299f * c, -0.7231f * s, -406.399f,
+                                        0.0f,    1.2299f * s, 0.7231f * c,  -136.594f};
+  const SkyboxOffset offset = GetSkyboxOffset(bridge.data());
+  EXPECT_NEAR(offset.horizontal, 0.0f, 0.5f);
+  EXPECT_NEAR(offset.vertical, -428.7f, 0.5f);
+  for (const float min_distance : {1349.0f, 1975.0f, 3267.0f})
+    EXPECT_TRUE(IsSkyboxDraw(bridge.data(), min_distance, 1.0f, false, MAX_OFFSET));
+  // The camera must still be inside the dome: its origin no farther than the closest vertex.
+  EXPECT_FALSE(IsSkyboxDraw(bridge.data(), 420.0f, 1.0f, false, MAX_OFFSET));
+  // Without the game's max offset, the original rule: the whole offset within the near plane.
+  EXPECT_FALSE(IsSkyboxCandidate(bridge.data(), 1.0f));
+  // A level piece 160 units across the ground, under the camera: not a candidate.
+  EXPECT_FALSE(IsSkyboxCandidate(Matrix(160.0f, -400.0f, 0.0f).data(), 1.0f, MAX_OFFSET));
+  EXPECT_TRUE(IsSkyboxCandidate(Matrix(0.0f, -400.0f, 0.0f).data(), 1.0f, MAX_OFFSET));
 }

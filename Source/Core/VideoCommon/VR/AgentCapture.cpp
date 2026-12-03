@@ -1054,6 +1054,13 @@ std::string FormatDrawDetails(const DrawRecord& draw)
                                               "not a skybox",
                         draw.skybox ? "; rendered with head rotation only" : "",
                         draw.sky_passthrough ? "; a passthrough window" : "");
+    // What SkyboxMaxOffset compares (IsSkyboxDraw).
+    if (draw.detect_skybox && !std::isnan(draw.sky_offset_horizontal))
+    {
+      text += fmt::format("  Its origin: {:.4g} game units from the camera across its up axis (the "
+                          "matrix's Y column), {:.4g} along it\n",
+                          draw.sky_offset_horizontal, draw.sky_offset_vertical);
+    }
   }
   text += fmt::format("Render state: color write {}, alpha write {}, z test {} (func {}), z write "
                       "{}{}, blend {}, alpha test {:08x}\n",
