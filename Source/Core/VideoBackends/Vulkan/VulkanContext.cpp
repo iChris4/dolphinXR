@@ -46,6 +46,7 @@ VulkanContext::PhysicalDeviceInfo::PhysicalDeviceInfo(VkPhysicalDevice device)
     // Feature/property structs for EXT extensions may only be chained when the device
     // advertises the extension.
     bool has_fdm_extension = false;
+    bool has_shading_rate_extension = false;
     {
       u32 ext_count = 0;
       if (vkEnumerateDeviceExtensionProperties(device, nullptr, &ext_count, nullptr) ==
@@ -56,9 +57,12 @@ VulkanContext::PhysicalDeviceInfo::PhysicalDeviceInfo(VkPhysicalDevice device)
         if (vkEnumerateDeviceExtensionProperties(device, nullptr, &ext_count, exts.data()) ==
             VK_SUCCESS)
         {
-          has_fdm_extension =
-              Common::Contains(exts, std::string_view{VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME},
-                               &VkExtensionProperties::extensionName);
+          const auto has_extension = [&exts](std::string_view name) {
+            return Common::Contains(exts, name, &VkExtensionProperties::extensionName);
+          };
+          has_fdm_extension = has_extension(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
+          has_shading_rate_extension = has_extension(VK_NV_SHADING_RATE_IMAGE_EXTENSION_NAME) ||
+                                       has_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
         }
       }
     }
@@ -137,6 +141,14 @@ VulkanContext::PhysicalDeviceInfo::PhysicalDeviceInfo(VkPhysicalDevice device)
     }
     vkGetPhysicalDeviceFeatures2(device, &features2);
     multiview = features_multiview.multiview != VK_FALSE && maxMultiviewViewCount >= 2;
+    // NVIDIA GPUs older than Turing (Maxwell, Pascal, Volta) have no multi-view hardware, and
+    // their driver renders the second view of Dolphin's stereo EFB wrongly: on a GTX 1080 (driver
+    // 582.78) the right eye showed surfaces the scene hides, sprites with garbage textures and
+    // wrong colours, even with both views given the same projection, while the geometry shader
+    // path is correct. Turing brought the multi-view hardware along with variable rate shading,
+    // whose extensions tell the two apart (the GeForce 16 series has them too).
+    multiviewWithoutHardware = properties.vendorID == 0x10DE && driverID != VK_DRIVER_ID_MESA_NVK &&
+                               !has_shading_rate_extension;
     timelineSemaphore = features_timeline_semaphore.timelineSemaphore != VK_FALSE;
     fragmentDensityMap = features_fdm.fragmentDensityMap != VK_FALSE;
     fragmentDensityMapNonSubsampled =
@@ -580,11 +592,14 @@ void VulkanContext::PopulateBackendInfoFeatures(BackendInfo* backend_info, VkPhy
       info.fragmentStoresAndAtomics;
   backend_info->bSupportsSSAA = info.sampleRateShading;
   backend_info->bSupportsLogicOp = info.logicOp;
-  backend_info->bSupportsMultiview = info.multiview;
+  // The multiview device feature stays enabled for a GPU without multi-view hardware, but no pass
+  // renders through it.
+  backend_info->bSupportsMultiview = info.multiview && !info.multiviewWithoutHardware;
   // EFB foveation renders the (non-subsampled) EFB through a fragment density map, and
   // is only wired for the multiview EFB path.
-  backend_info->bSupportsVRFoveatedEFB =
-      info.multiview && info.fragmentDensityMap && info.fragmentDensityMapNonSubsampled;
+  backend_info->bSupportsVRFoveatedEFB = backend_info->bSupportsMultiview &&
+                                         info.fragmentDensityMap &&
+                                         info.fragmentDensityMapNonSubsampled;
   backend_info->max_fragment_dual_src_attachments = info.maxFragmentDualSrcAttachments;
 #if defined(_WIN32) || defined(ANDROID)
   // Windows desktop and Quest standalone (Adreno). Not MoltenVK — its framebuffer-fetch
@@ -1024,6 +1039,14 @@ bool VulkanContext::CreateDevice(VkSurfaceKHR surface, bool enable_validation_la
       multiview_features.multiview = VK_TRUE;
       InsertIntoChain(&features2, &multiview_features);
       m_multiview_enabled = true;
+      if (m_device_info.multiviewWithoutHardware)
+      {
+        WARN_LOG_FMT(VIDEO,
+                     "Vulkan: {} has no multi-view hardware (an NVIDIA GPU older than Turing) and "
+                     "its driver renders the second view wrongly: stereo uses the geometry "
+                     "shader, not Vulkan multiview.",
+                     m_device_info.deviceName);
+      }
     }
     if (use_timeline_semaphore)
     {

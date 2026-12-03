@@ -181,8 +181,10 @@ private:
       MenuWidgets::Checkbox(
           "Use Vulkan Multiview",
           "Renders both eyes through a multiview render pass instead of geometry-shader stereo "
-          "expansion, which can be much faster on Quest/Adreno. Can only be changed while no "
-          "game is running. If unsure on Quest, leave this checked.",
+          "expansion, which can be much faster on Quest/Adreno. NVIDIA GPUs older than the "
+          "GeForce 16 and RTX 20 series always use the geometry shader: their driver renders the "
+          "right eye wrongly with multiview. Can only be changed while no game is running. If "
+          "unsure on Quest, leave this checked.",
           Config::GFX_VR_USE_VULKAN_MULTIVIEW, touched);
       ImGui::EndDisabled();
     }

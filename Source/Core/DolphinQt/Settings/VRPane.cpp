@@ -704,6 +704,8 @@ void VRPane::AddDescriptions()
       "when the GPU and runtime support it."
       "<br><br>This renders both eyes through a multiview render pass instead of using "
       "geometry-shader stereo expansion, which can be much faster on Quest/Adreno."
+      "<br><br>NVIDIA GPUs older than the GeForce 16 and RTX 20 series always use the geometry "
+      "shader: their driver renders the right eye wrongly with multiview."
       "<br><br>This setting only affects the Vulkan backend and requires restarting emulation."
       "<br><br><dolphin_emphasis>If unsure on Quest, leave this checked.</dolphin_emphasis>");
   static constexpr char TR_UNITS_PER_METER_DESCRIPTION[] = QT_TR_NOOP(

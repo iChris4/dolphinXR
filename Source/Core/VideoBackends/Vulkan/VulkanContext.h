@@ -61,6 +61,9 @@ public:
     bool textureCompressionBC;
     bool shaderSubgroupOperations = false;
     bool multiview = false;
+    // The driver emulates multiview and renders the second view wrongly (NVIDIA before Turing):
+    // stereo uses the geometry shader instead.
+    bool multiviewWithoutHardware = false;
     bool timelineSemaphore = false;
     u32 maxMultiviewViewCount = 0;
     u32 maxMultiviewInstanceIndex = 0;
