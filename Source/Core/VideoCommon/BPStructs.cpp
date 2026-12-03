@@ -36,11 +36,12 @@
 #include "VideoCommon/TMEM.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureDecoder.h"
+#include "VideoCommon/VR/VRFrameRegion.h"
+#include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/VideoEvents.h"
-#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/XFStateManager.h"
 
 #ifdef ENABLE_VR
@@ -331,9 +332,14 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         framebuffer_copy_data.half_scale = PE_copy.half_scale;
         framebuffer_copy_data.y_scale = 1.0;
         framebuffer_copy_data.copy_height = copy_height;
-        // VR: a pane copied whole to a texture is a render target for the viewport classifier.
+        // VR: a pane copied whole to a texture is a render target for the viewport classifier,
+        // and a copy of the whole frame lets the draw after it ready the EFB for effects
+        // (passthrough coverage, VertexManagerBase).
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR)
+        {
           VR::NotifyVRTextureCopyRegion(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom);
+          g_vertex_manager->OnVRTextureCopy(srcRect);
+        }
         auto resolved_data = g_texture_cache->ResolveFramebufferCopyData(framebuffer_copy_data);
         g_texture_cache->CopyRenderTargetToTexture(std::ref(resolved_data));
       }

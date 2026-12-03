@@ -1489,6 +1489,7 @@ void VertexManagerBase::Flush()
   const bool vr_culled = std::exchange(m_vr_culled_pending, false);
   const bool vr_cone_only = std::exchange(m_vr_cone_only_pending, false);
   const bool pink_preview_batch = std::exchange(m_pink_preview_batch, false);
+  const bool vr_after_frame_copy = std::exchange(m_vr_after_frame_copy, false);
 
   // A lost GPU device draws nothing (VideoCommon::ReportGPUDeviceLost).
   if (VideoCommon::IsGPUDeviceLost()) [[unlikely]]
@@ -2762,7 +2763,11 @@ void VertexManagerBase::Flush()
         //   quarter and copies out. Or a quad drawn in perspective that faces the camera and
         //   covers the frame (Wii Sports Resort's haze);
         // - a draw into a render target in a corner of the EFB (the same, with a viewport of its
-        //   own).
+        //   own);
+        // - an untextured, opaque 2D draw over the whole frame right after a copy of the whole
+        //   frame to a texture: it readies the EFB for effects, as the clear of such a copy does
+        //   (FramebufferManager::ClearEFB), and the game draws its frame back from the copy
+        //   later. Super Mario Galaxy fills its frame so before the bloom of its space levels.
         if (g_framebuffer_manager->HasEFBCoverage())
         {
           auto* const ps_uid_data = m_current_pipeline_config.ps_uid.GetUidData();
@@ -2776,6 +2781,13 @@ void VertexManagerBase::Flush()
             bool keep_coverage = viewport_class == VR::VRViewportClass::RenderToTexture ||
                                  viewport_class == VR::VRViewportClass::Offscreen;
             const bool perspective = xfmem.projection.type == ProjectionType::Perspective;
+            if (!keep_coverage && vr_after_frame_copy && !perspective &&
+                used_textures.Count() == 0 && bpmem.blendmode.color_update &&
+                !bpmem.blendmode.blend_enable && !bpmem.blendmode.subtract &&
+                CoversVRFrameOrtho(draw_depth))
+            {
+              keep_coverage = true;
+            }
             if (!keep_coverage && (!perspective || (m_index_generator.GetIndexLen() <= 8 &&
                                                     m_index_generator.GetTriangleCount() == 2)))
             {
@@ -3437,6 +3449,14 @@ void VertexManagerBase::OnEFBCopyToRAM()
 
   m_unflushed_efb_copy = false;
   g_gfx->Flush();
+}
+
+void VertexManagerBase::OnVRTextureCopy(const MathUtil::Rectangle<int>& src_rect)
+{
+  const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
+  m_vr_after_frame_copy = frame.valid && src_rect.left <= frame.left && src_rect.top <= frame.top &&
+                          src_rect.right >= frame.left + frame.width &&
+                          src_rect.bottom >= frame.top + frame.height;
 }
 
 void VertexManagerBase::OnEndFrame()

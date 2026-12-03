@@ -191,6 +191,9 @@ public:
   // Call after an EFB copy to RAM. If true, the current command buffer should be executed.
   void OnEFBCopyToRAM();
 
+  // VR passthrough: call after an EFB copy to a texture (src_rect in native EFB coordinates).
+  void OnVRTextureCopy(const MathUtil::Rectangle<int>& src_rect);
+
   // Call at the end of a frame.
   void OnEndFrame();
 
@@ -379,6 +382,9 @@ private:
   // being flushed still needs its horizon (RenderDrawCall, once its eye rows are set).
   std::array<float, 3> m_vr_sky_up{};
   bool m_vr_sky_horizon_pending = false;
+  // VR passthrough: the last EFB copy to a texture took the whole displayed frame, and no draw
+  // came after it yet (OnVRTextureCopy).
+  bool m_vr_after_frame_copy = false;
   std::optional<MetroidElementLayer> m_metroid_load_layer;
   std::optional<std::array<float, 6>> m_vr_scene_projection;
   bool m_unflushed_efb_copy = false;
