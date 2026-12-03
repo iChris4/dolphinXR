@@ -1004,7 +1004,8 @@ void StartPatch(const std::string& id, SourceChoice choice, const PatchValues& v
     std::vector<AddressRange> occupied = used;
     for (const AddressRange& range : manifest.reserve)
       occupied.push_back(range);
-    const std::optional<u32> base = AllocateScratch(occupied, manifest.scratch_bytes);
+    const std::optional<u32> base =
+        AllocateScratch(occupied, manifest.scratch_bytes, manifest.scratch_low);
     if (!base)
     {
       fail(PatchState::Blocked,

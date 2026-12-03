@@ -842,6 +842,28 @@ TEST(VRPatch, ScratchLayout)
   EXPECT_FALSE(FindOverlap(b, std::vector<AddressRange>{{0x80002020, 0x80002030}}));
 }
 
+TEST(VRPatch, LowScratchLeavesTheTopBlocksWhereTheyWere)
+{
+  // Sonic Adventure DX: interpolation-scopes (0x200) and wide-culling (0x180) take the top blocks;
+  // first-person, added later and first in id order, takes its block from the bottom, and theirs
+  // stay where savestates made before it expect them.
+  const std::optional<u32> first_person = AllocateScratch({}, 0x180, true);
+  ASSERT_TRUE(first_person);
+  EXPECT_EQ(*first_person, SCRATCH_FLOOR);
+  std::vector<AddressRange> used = {{*first_person, *first_person + 0x180}};
+  const std::optional<u32> scopes = AllocateScratch(used, 0x200);
+  ASSERT_TRUE(scopes);
+  EXPECT_EQ(*scopes, 0x80002DF0u);
+  used.push_back({*scopes, *scopes + 0x200});
+  EXPECT_EQ(AllocateScratch(used, 0x180), 0x80002C70u);
+  // The bottom block skips what is in the way, 16-aligned.
+  const std::vector<AddressRange> low_used = {{SCRATCH_FLOOR, SCRATCH_FLOOR + 0x24}};
+  EXPECT_EQ(AllocateScratch(low_used, 0x40, true), SCRATCH_FLOOR + 0x30);
+  EXPECT_FALSE(
+      AllocateScratch(std::vector<AddressRange>{{SCRATCH_FLOOR, SCRATCH_TOP}}, 0x10, true));
+  EXPECT_EQ(GeckoCodeListEnd(used), SCRATCH_FLOOR);
+}
+
 TEST(VRPatch, IntegerSettingsAndCleanErrors)
 {
   Harness h;

@@ -82,6 +82,9 @@ struct Manifest
   std::vector<std::string> gecko_lines;
   // Bytes of scratch memory the engine reserves for the patch (mem.scratch), 0 = none.
   u32 scratch_bytes = 0;
+  // The scratch block is taken from the bottom of the area (AllocateScratch): a patch added to a
+  // game whose patches already have blocks, so theirs stay where earlier savestates expect them.
+  bool scratch_low = false;
   // Memory the patch writes at fixed addresses (code caves, data), for conflict checks.
   std::vector<AddressRange> reserve;
   // Overrides of the game's VR profile that are turned off while the patch runs (a visual anchor

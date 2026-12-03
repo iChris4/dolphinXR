@@ -7,10 +7,28 @@
 
 namespace VRPatch
 {
-std::optional<u32> AllocateScratch(std::span<const AddressRange> used, u32 size)
+std::optional<u32> AllocateScratch(std::span<const AddressRange> used, u32 size, bool low)
 {
   if (size == 0 || size > MAX_SCRATCH_BYTES)
     return std::nullopt;
+  if (low)
+  {
+    u32 base = SCRATCH_FLOOR;
+    while (base + size <= SCRATCH_TOP)
+    {
+      const AddressRange candidate{base, base + size};
+      u32 highest_end = base;
+      for (const AddressRange& range : used)
+      {
+        if (candidate.Overlaps(range))
+          highest_end = std::max(highest_end, range.end);
+      }
+      if (highest_end == base)
+        return base;
+      base = (highest_end + SCRATCH_ALIGNMENT - 1) & ~(SCRATCH_ALIGNMENT - 1);
+    }
+    return std::nullopt;
+  }
   u32 top = SCRATCH_TOP;
   while (top >= SCRATCH_FLOOR + size)
   {

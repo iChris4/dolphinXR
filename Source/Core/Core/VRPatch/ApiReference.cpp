@@ -31,6 +31,11 @@ patch = {
     {name = "beams", type = "bool", default = true, description = "..."},
   },
   scratch = 0x100,             -- bytes of free memory for the patch: mem.scratch (16-aligned)
+  scratch_low = true,          -- take it from the bottom of the area, not the top: for a patch
+                               -- added to a game whose patches already have scratch. Patches
+                               -- start in id order and take blocks from the top, so a new one
+                               -- moves the others down, and a savestate made before (its stack
+                               -- in their former caves) jumps into the new patch's data.
   reserve = {{0x80002300, 0x80002400}},  -- fixed addresses it writes (caves): conflict checks, and
                                           -- the low memory it may write besides its scratch
   gecko = {"C2xxxxxx 00000002", "..."},  -- Gecko lines installed while the patch runs

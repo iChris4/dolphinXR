@@ -45,6 +45,9 @@ patch = {
   -- The game's view matrix and the character's root, written each field for the anchor; the
   -- camera and the character the cave copies at the camera's update; the cave.
   scratch = 0x180,
+  -- From the bottom of the scratch area: the game's other patches (wide culling, interpolation
+  -- scopes) keep the blocks savestates made before this patch expect (their caves run in them).
+  scratch_low = true,
   settings = {
     {name = "rotation", label = "View rotation", type = "choice", options = {"Level", "Fixed"},
      default = 0,

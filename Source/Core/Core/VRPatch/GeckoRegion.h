@@ -28,8 +28,16 @@ constexpr u32 SCRATCH_ALIGNMENT = 16;
 
 // The base of the highest free block of `size` bytes (16-aligned) between SCRATCH_FLOOR and
 // SCRATCH_TOP that overlaps none of `used`; nullopt when there is none. Running patches keep their
-// blocks, so a new block never moves another.
-std::optional<u32> AllocateScratch(std::span<const AddressRange> used, u32 size);
+// blocks, so a new block never moves another. low: the lowest free block instead (a patch's
+// manifest scratch_low).
+//
+// Patches start in the order of their ids, so a patch added to a game takes the top block and
+// moves the blocks of the patches after it down. A savestate made before keeps their former code
+// caves running: return addresses on its stack and hooks into their former blocks (the patches
+// re-hook at the next field, but a call already in a cave returns into it). When a new block
+// overlaps one of them, the game jumps into the new patch's data. A patch added later takes its
+// block from the bottom (scratch_low) to leave the others where they were.
+std::optional<u32> AllocateScratch(std::span<const AddressRange> used, u32 size, bool low = false);
 
 // Where the Gecko code list must end: below every scratch block (GECKO_REGION_END when none).
 u32 GeckoCodeListEnd(std::span<const AddressRange> scratch_blocks);

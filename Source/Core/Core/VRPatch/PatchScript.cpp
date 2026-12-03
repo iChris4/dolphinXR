@@ -478,6 +478,10 @@ bool ReadManifestTable(lua_State* L, ScriptContext* context)
     return Fail(context, fmt::format("scratch must be 0 to {} bytes", MAX_SCRATCH_BYTES));
   manifest.scratch_bytes =
       (static_cast<u32>(scratch) + SCRATCH_ALIGNMENT - 1) & ~(SCRATCH_ALIGNMENT - 1);
+  double scratch_low = 0;
+  if (!ReadNumber(L, table, "scratch_low", &scratch_low, context))
+    return false;
+  manifest.scratch_low = scratch_low != 0;
 
   double read_only = 0;
   if (!ReadNumber(L, table, "read_only", &read_only, context))
