@@ -342,6 +342,11 @@ void FifoManager::RunGpuLoop()
 #ifdef ENABLE_VR
         // A headset frame asked for a replay of the sealed game frame.
         VR::FrameInterpolation::ServiceReplayRequest();
+        // A replay on a monitor waits for the display to show the previous one: look again soon
+        // rather than sleep until the next request, unless the CPU thread waits for this loop to
+        // settle (FlushGpu).
+        if (VR::FrameInterpolation::WaitsForDisplay() && m_gpu_loop_waiters.load() == 0)
+          m_gpu_mainloop.Wakeup();
 #endif
 
         if (m_use_deterministic_gpu_thread)
@@ -442,6 +447,11 @@ void FifoManager::RunGpuLoop()
           g_framebuffer_manager->RefreshPeekCache();
           // Async EFB copies: deliver the ones the GPU finished while the CPU thread waits.
           g_texture_cache->WriteCompletedEFBCopies();
+#ifdef ENABLE_VR
+          // Looking for the display again (above) with nothing else to do: let other threads run.
+          if (VR::FrameInterpolation::WaitsForDisplay())
+            Common::YieldCPU();
+#endif
         }
       },
       100);

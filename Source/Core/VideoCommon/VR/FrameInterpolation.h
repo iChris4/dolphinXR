@@ -132,6 +132,9 @@ void SetEmulationRunning(bool running);
 void ServiceReplayRequest();
 // A replay request (or a self-test replay) waits to be served. The video backend's thread.
 bool HasPendingRequest();
+// On a monitor, the pacer's request waits for the display to show the previous replay: the GPU
+// loop calls ServiceReplayRequest again soon, rather than sleeping. The video backend's thread.
+bool WaitsForDisplay();
 // Interpolation runs (recording frames and answering requests). The video backend's thread.
 bool IsActive();
 

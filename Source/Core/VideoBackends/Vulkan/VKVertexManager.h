@@ -44,6 +44,8 @@ public:
   void RestoreGXConstantBindings() override;
   u64 GetLastSubmittedGPUWork() const override;
   bool IsGPUWorkDone(u64 work) override;
+  // CommandBufferManager::SubmitCommandBuffer waits for the previous frame (NUM_FRAMES_IN_FLIGHT).
+  bool PresentWaitsForPreviousFrame() const override { return true; }
 
 protected:
   void ResetBuffer(u32 vertex_stride) override;

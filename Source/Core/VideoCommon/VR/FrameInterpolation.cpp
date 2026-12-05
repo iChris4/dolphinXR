@@ -810,6 +810,10 @@ struct Stats
   // (BlendTextureMatrices).
   u64 texture_blends = 0;
   u64 texture_matrices = 0;
+  // On a monitor: requests that waited for the display to show the previous replay
+  // (DesktopPresentReady), and those of them drawn only after the next refresh's request.
+  u32 display_waits = 0;
+  u32 display_late = 0;
 };
 
 struct State
@@ -877,6 +881,11 @@ struct State
   // has not drawn the one before the last (the headset then shows the last image again), or the
   // video thread would wait for the eye images and slow the game down.
   std::array<u64, 2> replay_gpu_work{};
+  // On a monitor: the pacer's request waits for the display to show the previous replay
+  // (DesktopPresentReady), since the pacer tick it came with; the last look at the GPU.
+  bool display_wait = false;
+  u64 display_wait_tick_ns = 0;
+  u64 display_poll_us = 0;
   // GPU overload: when the GPU cannot draw a replay per headset frame, the headset shows the
   // game's frames for a while (doubling while it lasts), then replays are tried again. Requests,
   // those that found the GPU busy, and the video thread's time in replays, in the current
@@ -1052,9 +1061,14 @@ void UpdateActive()
     s.desktop = desktop;
   }
   if (active && desktop)
+  {
     s.pacer.Start(rate_setting);
+  }
   else
+  {
     s.pacer.Stop();
+    s.display_wait = false;
+  }
   if (active == s.active)
     return;
   s.active = active;
@@ -1156,12 +1170,15 @@ void LogStats()
         st.replays ? static_cast<double>(st.texture_blends) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.texture_matrices) / st.replays : 0.0,
         s.desktop ?
-            fmt::format(" | monitor {:.3f} Hz ({}{}), V-Sync {}, late ticks={}", s.pacer.GetRate(),
+            fmt::format(" | monitor {:.3f} Hz ({}{}), V-Sync {}, late ticks={}, waited for the "
+                        "display={} (a refresh late {})",
+                        s.pacer.GetRate(),
                         s.pacer.KnowsDisplay() ? "the display's rate" : "no display rate",
                         s.pacer.GetSetting() == FRAME_INTERPOLATION_AUTO ?
                             ", auto" :
                             fmt::format(", up to {} Hz", s.pacer.GetSetting()),
-                        g_ActiveConfig.bVSyncActive ? "on" : "off", s.pacer.TakeLateCount()) :
+                        g_ActiveConfig.bVSyncActive ? "on" : "off", s.pacer.TakeLateCount(),
+                        st.display_waits, st.display_late) :
             std::string());
   }
   st = {};
@@ -4005,7 +4022,8 @@ void UpdateOverload(u64 now)
                         s.overload_window_match_us * 2 > window_us;
   if (enough_requests || matching)
   {
-    // More than a quarter of the requests skipped, or the replays held the video thread for more
+    // More than a quarter of the requests skipped (on a monitor: drawn a refresh late, waiting for
+    // the display to show the previous replay), or the replays held the video thread for more
     // than 30% of the time (the game slows down when the video thread falls behind), or the game
     // below full speed with the replays and not as slow without them (Sonic Adventure DX's
     // Mystic Ruins at 4x: the GPU draws the scene once a game frame, not three times; a game
@@ -4027,11 +4045,13 @@ void UpdateOverload(u64 now)
       s.backoff_until_us = now + s.backoff_us;
       INFO_LOG_FMT(
           OPENXR,
-          "VR frame interpolation: a replay for each headset refresh does not fit ({} of "
-          "{} replays found the GPU busy, replays took {:.0f}% of the video thread, "
+          "VR frame interpolation: a replay for each {} refresh does not fit ({} of "
+          "{} replays {}, replays took {:.0f}% of the video thread, "
           "matches {:.0f}% of the matcher's, the game ran at {:.0f}%{}): the game's "
           "frames for {} s.",
-          s.overload_window_busy, s.overload_window_requests,
+          s.desktop ? "display" : "headset", s.overload_window_busy, s.overload_window_requests,
+          s.desktop ? "came a refresh late (the display had not shown the previous one)" :
+                      "found the GPU busy",
           100.0 * static_cast<double>(s.overload_window_replay_us) / static_cast<double>(window_us),
           100.0 * static_cast<double>(s.overload_window_match_us) / static_cast<double>(window_us),
           speed * 100.0,
@@ -4716,6 +4736,50 @@ void WaitForMatch()
   CompleteMatch();
 }
 
+// On a monitor, whether a replay can present the window without waiting. A present first waits
+// for the GPU to finish the previous one (Vulkan keeps two frames in flight), and the GPU finishes
+// that one only once the display has given its swap chain image back: the video thread then sat
+// idle for up to two refreshes with the GPU idle too, the game fell behind it, and the overload
+// rule switched to the game's frames for 2 s (I-Ninja at 3x with V-Sync on a 120 Hz G-SYNC
+// monitor: replays at its rate fill the queue whenever two land in one refresh; 85% of the
+// replays' time, the game at 50 to 90%, every 20 to 60 s). So the request waits until the GPU has
+// finished the previous replay, and the video thread runs the game's commands meanwhile (the GPU
+// loop polls again soon: WaitsForDisplay). A request still waiting when the next refresh's comes
+// shows that refresh nothing new: it counts as busy for the overload rule. Only where the present
+// waits for the previous frame's GPU work (Vulkan): D3D12's DXGI queues three frames, so there it
+// would only delay replays (a refresh late about once a second in I-Ninja with V-Sync, against
+// once a minute without the wait).
+bool DesktopPresentReady(u64 now)
+{
+  constexpr u64 POLL_INTERVAL_US = 100;
+  State& s = s_state;
+  if (s.replay_gpu_work[1] == 0 || !g_vertex_manager->PresentWaitsForPreviousFrame())
+    return true;
+  if (s.display_wait && now - s.display_poll_us < POLL_INTERVAL_US)
+    return false;
+  s.display_poll_us = now;
+  if (!g_vertex_manager->IsGPUWorkDone(s.replay_gpu_work[1]))
+  {
+    if (!s.display_wait)
+    {
+      s.display_wait = true;
+      s.display_wait_tick_ns = s.pacer.GetTickNs();
+      ++s.stats.display_waits;
+    }
+    return false;
+  }
+  if (s.display_wait)
+  {
+    s.display_wait = false;
+    if (s.pacer.GetTickNs() != s.display_wait_tick_ns)
+    {
+      ++s.stats.display_late;
+      ++s.overload_window_busy;
+    }
+  }
+  return true;
+}
+
 // A request answered with a replay of the sealed frame, when one can be drawn (can_replay) and
 // the GPU has drawn the replay before the last (State::replay_gpu_work).
 void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, bool can_replay)
@@ -4944,6 +5008,11 @@ bool HasPendingRequest()
          (g_openxr && g_openxr->HasPendingReplayRequest());
 }
 
+bool WaitsForDisplay()
+{
+  return s_state.desktop && s_state.display_wait && s_state.pacer.HasRequest();
+}
+
 bool IsActive()
 {
   return s_state.active;
@@ -4969,12 +5038,19 @@ void ServiceReplayRequest()
     }
   }
   // On a monitor: the pacer's request. Not during a backoff: the game's present shows the window.
-  if (s.desktop && s.pacer.TakeRequest())
+  // A replay waits for the display to show the previous one (DesktopPresentReady).
+  if (s.desktop && s.pacer.HasRequest())
   {
     const u64 now = Common::Timer::NowUs();
-    ServeReplay(ReplayKind::Desktop, nullptr,
-                s.active && s.sealed_valid && s.emulation_running && now >= s.backoff_until_us &&
-                    now >= s.fast_frames_until_us);
+    const bool can_replay = s.active && s.sealed_valid && s.emulation_running &&
+                            now >= s.backoff_until_us && now >= s.fast_frames_until_us;
+    if (!can_replay)
+      s.display_wait = false;
+    if (!can_replay || DesktopPresentReady(now))
+    {
+      s.pacer.TakeRequest();
+      ServeReplay(ReplayKind::Desktop, nullptr, can_replay);
+    }
   }
   if (!g_openxr || !g_openxr->HasPendingReplayRequest())
     return;
@@ -5028,6 +5104,7 @@ void Shutdown()
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
   s.replay_gpu_work = {};
+  s.display_wait = false;
   s.backoff_until_us = 0;
   s.backoff_us = 0;
   s.speed_without_replays = -1.0;

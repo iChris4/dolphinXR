@@ -240,6 +240,9 @@ public:
   // not queue a replay while the GPU has not finished the previous one).
   virtual u64 GetLastSubmittedGPUWork() const { return 0; }
   virtual bool IsGPUWorkDone(u64 work) { return true; }
+  // Whether a present waits until the GPU has finished the work submitted up to the previous
+  // present (Vulkan's two frames in flight). D3D12 lets DXGI queue three frames instead.
+  virtual bool PresentWaitsForPreviousFrame() const { return false; }
 
 protected:
   // Prepares the buffer for the next batch of vertices.
