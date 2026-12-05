@@ -23,6 +23,12 @@
 #include <jni.h>
 #endif
 
+// On Linux the GLX and Vulkan Xlib headers, included before this one, #define None (X.h), which
+// MenuRequest below uses as a name, as BPMemory.h undoes it.
+#ifdef None
+#undef None
+#endif
+
 #include "Common/MathUtil.h"
 #include "Common/Matrix.h"
 #include "Common/VR/OpenXRInputState.h"

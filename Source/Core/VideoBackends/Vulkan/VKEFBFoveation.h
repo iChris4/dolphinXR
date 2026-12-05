@@ -11,6 +11,11 @@
 #include "Common/CommonTypes.h"
 #include "VideoBackends/Vulkan/VulkanLoader.h"
 
+// On Linux, VulkanLoader.h brings X.h, which #defines None: Verdict below uses it as a name.
+#ifdef None
+#undef None
+#endif
+
 namespace Vulkan
 {
 // Selective EFB foveation (VR, Vulkan). A fragment density map makes Adreno render a pass in

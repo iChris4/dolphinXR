@@ -4,6 +4,7 @@
 #include "VideoCommon/VR/CameraAnchorMath.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace VR::CameraAnchorMath
