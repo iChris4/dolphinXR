@@ -86,8 +86,47 @@ which an official Dolphin sharing the same user folder writes.
    would not accept.
 6. Check, commit and push the site: `git add -A`, `git commit -m "v0.6"`, `git push`. GitHub
    serves it a few minutes later.
-7. Create the GitHub release with the zip from step 5. It holds exactly the files of the
-   manifest, so a fresh install of it updates cleanly later.
+7. Create the GitHub release with the zip from step 5, the Quest APK (`build-quest.ps1` twice in
+   the release checkout: the second build packages the updated `Sys`) and the Linux AppImage (see
+   below). The zip holds exactly the files of the manifest, so a fresh install of it updates
+   cleanly later.
+
+## The Linux AppImage
+
+Built in WSL, in the `Ubuntu-22.04` distribution: its glibc (2.35) is old enough for most
+distributions from 2022 on. `Tools/dolphinxr-appimage.sh` builds and packages it.
+
+One-time setup (2026-12-05), in the distribution:
+- Packages, as root (`wsl -d Ubuntu-22.04 -u root`): `build-essential gcc-12 g++-12 git
+  ninja-build pkg-config file curl python3-venv patchelf libfuse2 gettext`, the X11, GL and EGL
+  headers (`libx11-dev libxi-dev libxrandr-dev libxext-dev libxkbcommon-dev libgl1-mesa-dev
+  libegl1-mesa-dev libwayland-dev`), `libudev-dev libevdev-dev libsystemd-dev libbluetooth-dev
+  libusb-1.0-0-dev libhidapi-dev libasound2-dev libpulse-dev libdbus-1-dev`, and the libraries
+  Qt's xcb plugin loads (`libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+  libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+  libxkbcommon-x11-0`).
+- CMake 3.31 and aqtinstall in a venv: `python3 -m venv ~/buildenv`,
+  `~/buildenv/bin/pip install "cmake>=3.31,<3.32" aqtinstall`; Qt:
+  `~/buildenv/bin/aqt install-qt -O ~/Qt linux desktop 6.8.3 linux_gcc_64 -m qtimageformats`.
+- `linuxdeploy-x86_64.AppImage` and `linuxdeploy-plugin-qt-x86_64.AppImage` (their GitHub
+  "continuous" releases) in `~/tools`.
+- The checkout `~/dolphinxr`, cloned from the Windows tree (`/mnt/c/...`), its submodules too
+  (their URLs set to the Windows tree's working copies; Qt, FFmpeg-bin, wil and libadrenotools
+  skipped, cubeb's nested `sanitizers-cmake` included). `Externals/OpenXR` is a clone of the
+  Windows tree's at `d6fe963`, as in the release checkout. Build on the distribution's own disk:
+  `/mnt/c` is many times slower.
+
+For a release, in `~/dolphinxr`: `git fetch origin --tags`, `git checkout v0.6`,
+`git -c protocol.file.allow=always submodule update --init`, then
+`PATH=~/buildenv/bin:$PATH Tools/dolphinxr-appimage.sh v0.6`. The AppImage lands in `~/release`.
+Check it runs: WSLg shows its window, and a game runs with the OpenGL backend (VR cannot be
+tested in WSL).
+
+- MSVC accepts code that GCC does not: a missing standard header (`<bit>`), or a name the X11
+  headers define as a macro (`None`, `Bool`, `Status`, `Always`) used after the GLX or Vulkan
+  Xlib headers. Undefine it after them, as `BPMemory.h` does.
+- Linux git on `/mnt/c` sees every file with CRLF line endings as changed: list the changed
+  files on Windows.
 
 ## Good to know
 
