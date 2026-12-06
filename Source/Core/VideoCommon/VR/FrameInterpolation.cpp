@@ -148,6 +148,8 @@ struct RetainedDraw
   // projection is drawn, and blended between the two (Mario Kart Wii widens it with speed).
   s32 partner_vs_block = -1;
   Affine transform{};
+  // Where the draw goes next frame at the same step: its transform, or for a mesh the game builds
+  // in view space its match_transform (the centre of its vertices).
   Affine predicted{};
   bool has_prediction = false;
   // From the partner in the previous frame to this draw.
@@ -389,10 +391,10 @@ struct Frame
   u32 shape_changes = 0;
   u32 layers = 0;
   u32 settled_layers = 0;
-  // Meshes of sprites facing the camera (RetainedDraw::sprites), and those moved with the draw
-  // they touch (SpriteFollowStep).
+  // Meshes of sprites facing the camera (RetainedDraw::sprites), and the meshes the game builds in
+  // view space moved with the draw they touch (SpriteFollowStep).
   u32 sprite_meshes = 0;
-  u32 sprites_followed = 0;
+  u32 meshes_followed = 0;
   // Positions copied of small meshes under one matrix (a budget, as copied_vertices), and their
   // pieces the game moved by rewriting their vertices (PrepareOwnMotions).
   u32 copied_model_vertices = 0;
@@ -488,7 +490,7 @@ struct Frame
     layers = 0;
     settled_layers = 0;
     sprite_meshes = 0;
-    sprites_followed = 0;
+    meshes_followed = 0;
     copied_model_vertices = 0;
     rewritten = 0;
     boxed_vertices = 0;
@@ -791,7 +793,7 @@ struct Stats
   u64 character_unplaced = 0;
   u64 character_steps = 0;
   u64 sprite_meshes = 0;
-  u64 sprites_followed = 0;
+  u64 meshes_followed = 0;
   u64 rewritten = 0;
   u64 jumps = 0;
   u64 every_other_frame = 0;
@@ -1129,7 +1131,8 @@ void LogStats()
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} moved with a draw={:.1f} rewritten={:.1f} jumps={} every other frame={} "
+        "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} jumps={} "
+        "every other frame={} "
         "pieces={:.1f} same-matrix={:.1f} wrap cuts={} camera cuts={} cameras={}/{} (game {}: "
         "estimate agreed {} differed {}; far {}; "
         "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
@@ -1149,7 +1152,7 @@ void LogStats()
         st.scopes_unbalanced, st.named / frames, st.named_paired / frames, st.characters / frames,
         st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
         st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
-        st.sprites_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
+        st.meshes_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
         st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
         st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
         st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
@@ -3621,6 +3624,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     }
     if (draw.rows_mask == 0)
     {
+      // A partner the game built in view space predicts its centre, not a matrix.
+      const bool partner_predicted = partner.has_prediction && !IsViewSpaceMesh(partner);
       // Its pieces the game moved by their vertices: on top of what its matrix does below.
       PrepareOwnMotions(frame, draw, partner, partner_transform, gate);
       // The rules below follow the pair's pivot (a wheel spinning far from its matrix's origin:
@@ -3629,8 +3634,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       const Affine partner_at = AtPivot(partner_transform, pivot);
       const Affine current_at = AtPivot(draw.transform, pivot);
       // A looping animation back at its start: drawn as in the frame, and no prediction from it.
-      if (partner.has_prediction && draw.geometry_id != 0 &&
-          draw.geometry_id == partner.geometry_id &&
+      if (partner_predicted && draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id &&
           IsAnimationWrap(partner_at, AtPivot(previous_predictions[match[i]], pivot), current_at))
       {
         ++frame.wrap_cuts;
@@ -3658,8 +3662,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // one; from a partner that had just appeared, with this step as its prediction: a fast draw
       // that just came into view blends from the next frame (without it, it had no step again
       // then, and was refused every frame).
-      const Affine partner_course = AtPivot(
-          partner.has_prediction ? previous_predictions[match[i]] : partner_transform, pivot);
+      const Affine partner_course =
+          AtPivot(partner_predicted ? previous_predictions[match[i]] : partner_transform, pivot);
       // A character's part paired within its object (InterpolationScopes): its own part in both
       // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
       // two frames ago).
@@ -3669,7 +3673,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       frame.character_pairs += off_course && part ? 1 : 0;
       if (off_course && !part)
       {
-        if (!partner.has_prediction)
+        if (!partner_predicted)
         {
           draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
           draw.has_prediction = true;
@@ -3948,12 +3952,25 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       continue;
     frame.character_steps += move_in_one_piece(d, c->step) ? 1 : 0;
   }
-  // Sprites that moved with the draw they touch (SpriteFollowStep): F-Zero GX's engine glows,
-  // quads the game builds in view space behind the ship every frame. Drawn as in their frame they
-  // stayed where the camera puts them, in the world, while the ship was drawn between its two
-  // frames. Moved in one piece by the step of a one-matrix draw that blended (its own pair or its
-  // node's matrix). Only sprites as small as followers (a meter in half-size).
-  if (options.vertex_blends && frame.sprite_meshes > 0 && !frame.cameras.empty())
+  // Meshes the game builds in view space that moved with the draw they touch (SpriteFollowStep):
+  // F-Zero GX's engine glows and flames, quads built behind the ship every frame. Sprites keep
+  // their frame, and a flame quad (not facing the camera) found no partner: drawn as in their
+  // frame they stayed where the camera puts them, in the world, while the ship was drawn between
+  // its two frames (at top speed over its cockpit). Moved in one piece by the step of a one-matrix
+  // draw that blended (its own pair or its node's matrix). Only meshes nothing placed, as small as
+  // followers (a meter in half-size).
+  std::vector<u32> unplaced_meshes;
+  for (size_t i = 0; i < frame.draws.size() && options.vertex_blends; ++i)
+  {
+    const RetainedDraw& d = frame.draws[i];
+    if (d.interpolable && !placed[i] && d.blend == Blend::None && d.camera >= 0 &&
+        static_cast<size_t>(d.camera) < frame.cameras.size() && IsViewSpaceMesh(d) &&
+        HasPositions(d))
+    {
+      unplaced_meshes.push_back(static_cast<u32>(i));
+    }
+  }
+  if (!unplaced_meshes.empty())
   {
     std::vector<std::vector<SpriteLeader>> leaders(frame.cameras.size());
     // An object's draws with one matrix are one leader: their boxes together.
@@ -4008,30 +4025,26 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       list.push_back(leader);
       any_leader = true;
     }
-    // The previous frame's sprites by their looks (pipeline state and textures), their centres in
-    // this frame's view space. Told here: a frame that followed a cut was not told its sprites.
-    std::unordered_map<u64, std::vector<std::array<float, 3>>> previous_sprites;
+    // The previous frame's meshes by their looks (pipeline state and textures), their centres in
+    // this frame's view space.
+    std::unordered_map<u64, std::vector<std::array<float, 3>>> previous_meshes;
     for (size_t k = 0; k < previous.draws.size() && any_leader; ++k)
     {
       const RetainedDraw& d = previous.draws[k];
-      if (d.interpolable && d.family_id != 0 && IsViewSpaceMesh(d) && HasPositions(d) &&
-          IsSpriteMesh(d.cpu_vertices.data() + d.position_offset, d.vertex_count, d.vertex_stride))
+      if (d.interpolable && d.family_id != 0 && IsViewSpaceMesh(d) && HasPositions(d))
       {
         const Affine& m = previous_match[k];
-        previous_sprites[d.family_id].push_back({m[3], m[7], m[11]});
+        previous_meshes[d.family_id].push_back({m[3], m[7], m[11]});
       }
     }
     const float max_radius = upm > 1.0f ? upm : 0.0f;
-    for (size_t i = 0; i < frame.draws.size() && any_leader; ++i)
+    for (const u32 i : unplaced_meshes)
     {
+      if (!any_leader)
+        break;
       RetainedDraw& d = frame.draws[i];
-      if (!d.sprites || placed[i] || d.blend != Blend::None || d.camera < 0 ||
-          static_cast<size_t>(d.camera) >= leaders.size() || !HasPositions(d))
-      {
-        continue;
-      }
-      const auto look_alikes = previous_sprites.find(d.family_id);
-      if (look_alikes == previous_sprites.end())
+      const auto look_alikes = previous_meshes.find(d.family_id);
+      if (look_alikes == previous_meshes.end())
         continue;
       std::array<float, 3> low, high;
       float radius;
@@ -4043,9 +4056,44 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       const std::optional<std::array<float, 3>> step =
           SpriteFollowStep(centre, radius, look_alikes->second, leaders[d.camera]);
       if (step && move_in_one_piece(d, *step))
-        ++frame.sprites_followed;
+        ++frame.meshes_followed;
     }
   }
+  // Where each mesh the game builds in view space goes in the next frame at the same step (the mean
+  // step of its vertices, whatever gave it: its own pair, a follower's, a character's): the next
+  // frame pairs it from there, as a one-matrix draw from its extrapolated matrix. Without it, a
+  // mesh faster than a close partner's reach (F-Zero GX's flames, 5.6 units a frame at top speed)
+  // was paired by the shape alone: a flame took the other engine's flame (it flickers, and the
+  // other's shape was closer), or a glow's partner, and was drawn beside the ship.
+  for (RetainedDraw& d : frame.draws)
+  {
+    if (d.blend != Blend::Vertices || !IsViewSpaceMesh(d) ||
+        d.previous_vertices >= frame.previous_vertices.size() || !HasPositions(d))
+    {
+      continue;
+    }
+    const std::vector<float>& before = frame.previous_vertices[d.previous_vertices].positions;
+    if (before.empty() || before.size() != static_cast<size_t>(d.vertex_count) * 3)
+      continue;
+    std::array<double, 3> sum{};
+    for (size_t v = 0; v + 2 < before.size(); v += 3)
+    {
+      for (size_t k = 0; k < 3; ++k)
+        sum[k] += before[v + k];
+    }
+    Affine predicted = d.match_transform;
+    for (size_t k = 0; k < 3; ++k)
+    {
+      const double centre_before = sum[k] / static_cast<double>(d.vertex_count);
+      predicted[k * 4 + 3] = static_cast<float>(2.0 * d.match_transform[k * 4 + 3] - centre_before);
+    }
+    if (std::ranges::all_of(predicted, [](float v) { return std::isfinite(v); }))
+    {
+      d.predicted = predicted;
+      d.has_prediction = true;
+    }
+  }
+
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
   // change from frame to frame pairs by its family, with another geometry id (0.75 chunks a frame
@@ -4809,7 +4857,7 @@ void CompleteMatch()
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.sprite_meshes += frame.sprite_meshes;
-  st.sprites_followed += frame.sprites_followed;
+  st.meshes_followed += frame.meshes_followed;
   st.rewritten += frame.rewritten;
   st.jumps += frame.jumps;
   st.every_other_frame += frame.every_other_frame;

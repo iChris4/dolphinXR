@@ -470,9 +470,10 @@ struct SpriteLeader
 
 // The step (now - before, view space) of the draw a sprite moved with, or nullopt. F-Zero GX builds
 // its engine glows every frame as quads in view space behind the ship; drawn where the camera puts
-// them, in the world, they were half a frame ahead of the ship, over its cockpit at top speed.
+// them, in the world, they were half a frame ahead of the ship, over its cockpit at top speed. Also
+// used for the other meshes built in view space that nothing placed (the engines' flame quads).
 // centre, radius: the sprite's box centre and half its diagonal. before: the centres of the
-// previous frame's sprites that look the same. A leader is no smaller than the sprite, and its box
+// previous frame's meshes that look the same. A leader is no smaller than the sprite, and its box
 // widened by the larger of the sprite's size and its own holds the centre (F-Zero GX's sparkles
 // are 2.5 units behind a ship 4.3 units long). The sprite
 // moved with it when a look-alike was where the leader's motion takes the centre back, within the
