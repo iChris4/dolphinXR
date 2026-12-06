@@ -3713,8 +3713,11 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
       const auto combine = [](u64 a, u64 b) { return XXH3_64bits_withSeed(&b, sizeof(b), a); };
       const auto identity = [&](u64 geometry, u64 topology, u64 rows_mask, u32 indices,
                                 u32 vertices) {
+        // Its size: the vertices loaded, culled or not, else its indices. CPU culling drops the
+        // strips that face away, so the index count of a mesh drawn in strips follows the view:
+        // Kirby Air Ride's riders, skinned meshes, were left without a partner most frames.
         const u64 pipeline_id =
-            combine(state_id, static_cast<u64>(indices) | (static_cast<u64>(vertices) << 32));
+            combine(state_id, vertices != 0 ? static_cast<u64>(vertices) << 32 : indices);
         VR::FrameInterpolation::DrawIdentity id;
         id.stable = combine(combine(pipeline_id, texture_id), topology);
         id.combined = combine(id.stable, geometry);
