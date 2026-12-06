@@ -92,12 +92,20 @@ Row LerpRow(const Row& previous, const Row& current, float weight);
 bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Affine> current,
                            std::span<u32> source);
 
+// Whether a texture generation (its TexMtxInfo, XF) projects the vertex's position or normal: a
+// regular generation with an STQ matrix whose input is the position, the normal or a binormal (a
+// drop shadow projected onto the ground, an environment map). Not one whose input is a texture
+// coordinate: that matrix animates the texture, and Retro's engine sends every scroll, turn and
+// flipbook through STQ matrices (Metroid Prime 3's arm cannon steps an eight-cell flipbook).
+bool IsSpatialTextureProjection(u32 tex_mtx_info);
+
 // The projections among texture matrices (three rows each: VertexShaderConstants::texmatrices)
 // between a draw's two frames, at the weight, into current: a projected shadow moves with its
 // caster (Sonic Adventure 2's drop shadows: a projection from above, its rows in world units).
-// projective: bit i set when matrix i is a projection (STQ). Plain matrices (ST) stay the current
-// frame's: a flipbook through a texture atlas steps a cell a frame, and a scrolling texture wraps.
-// So does a matrix that is not finite. Returns the matrices blended.
+// projective: bit i set when matrix i projects the position or normal
+// (IsSpatialTextureProjection). The others stay the current frame's: a flipbook through a texture
+// atlas steps a cell at a time (blended, it would show half of two cells), and a scrolling texture
+// wraps. So does a matrix that is not finite. Returns the matrices blended.
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
                          float weight);
 

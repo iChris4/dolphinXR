@@ -794,6 +794,25 @@ TEST(FrameInterpolationTextures, ProjectedShadowsMoveHalfway)
   EXPECT_EQ(BlendTextureMatrices(previous, nan, 0b10, 0.5f), 0u);
 }
 
+// Only projections of the position or normal are blended: Metroid Prime 3's texture animations are
+// STQ matrices too, fed by a texture coordinate (its arm cannon's eight-cell flipbook: halfway
+// between two cells, a replay showed half of each).
+TEST(FrameInterpolationTextures, AnimatedTexturesAreNotProjections)
+{
+  // STQ, input ABC1 from the position: a drop shadow projected from above.
+  EXPECT_TRUE(IsSpatialTextureProjection(0x006));
+  // STQ from the normal (Metroid Prime 3's environment maps, traced 0x86) and from a binormal.
+  EXPECT_TRUE(IsSpatialTextureProjection(0x086));
+  EXPECT_TRUE(IsSpatialTextureProjection(0x186));
+  // STQ from texture coordinate 0 (the flipbook, traced 0x282) and 7.
+  EXPECT_FALSE(IsSpatialTextureProjection(0x282));
+  EXPECT_FALSE(IsSpatialTextureProjection(0x602));
+  // ST from the position, an emboss generation, the colours.
+  EXPECT_FALSE(IsSpatialTextureProjection(0x004));
+  EXPECT_FALSE(IsSpatialTextureProjection(0x016));
+  EXPECT_FALSE(IsSpatialTextureProjection(0x122));
+}
+
 TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
 {
   const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});

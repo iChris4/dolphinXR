@@ -1648,11 +1648,11 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
       desktop && partner_block && partner_block->projection != own_block.projection;
   // Texture matrices that changed: a drop shadow projected onto the ground moves with its caster
   // (Sonic Adventure 2's: the road kept its frame's projection while the character was drawn
-  // halfway). Projections only (BlendTextureMatrices): the texture generations in use whose
-  // TexMtxInfo has the projection bit (STQ).
+  // halfway). Projections of the position or normal only (BlendTextureMatrices): the texture
+  // generations in use that IsSpatialTextureProjection, not the animations of a texture.
   u32 projective = 0;
   for (u32 g = 0; g < draw.tex_gens; ++g)
-    projective |= ((own_block.xfmem_pack1[g][0] >> 1) & 1) << g;
+    projective |= (IsSpatialTextureProjection(own_block.xfmem_pack1[g][0]) ? 1u : 0u) << g;
   const size_t texture_rows = static_cast<size_t>(draw.tex_gens) * 3;
   bool blended_textures = false;
   for (u32 g = 0; g < draw.tex_gens && partner_block && !blended_textures; ++g)

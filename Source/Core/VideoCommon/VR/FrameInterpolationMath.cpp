@@ -382,6 +382,17 @@ bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Aff
   return moved > 4.0 * closest + 1.0e-6;
 }
 
+bool IsSpatialTextureProjection(u32 tex_mtx_info)
+{
+  // TexMtxInfo: bit 1 the projection (STQ), bits 4-6 the generation type (0: regular, through the
+  // matrix), bits 7-11 the input row (0 the position, 1 the normal, 3 and 4 the binormals; 2 the
+  // colours, 5 and up the texture coordinates).
+  const u32 projection = (tex_mtx_info >> 1) & 1;
+  const u32 type = (tex_mtx_info >> 4) & 7;
+  const u32 source = (tex_mtx_info >> 7) & 0x1f;
+  return projection != 0 && type == 0 && (source <= 1 || source == 3 || source == 4);
+}
+
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
                          float weight)
 {
