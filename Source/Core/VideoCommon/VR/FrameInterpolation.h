@@ -116,7 +116,8 @@ void RecordXFBCopy(const AbstractPipeline* pipeline, const void* uniforms, u32 u
 // texture of their own that the frame's later draws sample instead of destination.
 void RecordTextureCopy(const AbstractPipeline* pipeline, const void* uniforms, u32 uniforms_size,
                        bool linear_filter, const MathUtil::Rectangle<int>& resolve_rect,
-                       bool is_depth, const AbstractTexture& destination, bool uses_coverage);
+                       bool is_depth, const AbstractTexture& destination, u32 address,
+                       bool uses_coverage);
 void MarkFrameUnsafe(UnsafeReason reason);
 
 // An XFB copy (BPStructs), before the frame-end event. ends_frame: it ends the game frame, which

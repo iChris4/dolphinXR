@@ -3758,9 +3758,9 @@ void TextureCacheBase::CopyEFBToCacheEntry(
   }
   else
   {
-    VR::FrameInterpolation::RecordTextureCopy(copy_pipeline, &uniforms, sizeof(uniforms),
-                                              linear_filter, resolve_rect, is_depth_copy,
-                                              *entry->texture, coverage_texture != nullptr);
+    VR::FrameInterpolation::RecordTextureCopy(
+        copy_pipeline, &uniforms, sizeof(uniforms), linear_filter, resolve_rect, is_depth_copy,
+        *entry->texture, entry->addr, coverage_texture != nullptr);
   }
 #endif
 }

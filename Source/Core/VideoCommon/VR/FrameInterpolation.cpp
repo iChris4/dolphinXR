@@ -158,6 +158,9 @@ struct RetainedDraw
   // Seen orthographically in a pass the game copies to a texture: a shadow map rendered from the
   // light (MarkTexturePasses). It blends by its own two matrices, without a camera.
   bool texture_pass = false;
+  // In a pass into a texture that shares its viewport with another such pass of the frame: the
+  // address of the copy that ends it (MarkTexturePasses; 0: none). Its own camera and partners.
+  u32 pass = 0;
   // Detect Skybox's verdict (VR: GeometryShaderManager), IsSkybox.
   bool skybox = false;
   // Its partner's vertex block (Frame::previous_vs_blocks), -1: none. On a monitor the game's
@@ -299,6 +302,8 @@ struct RetainedCopy
   // The game's copy (a lookup key only: never dereferenced) and its texture's configuration.
   const AbstractTexture* destination = nullptr;
   TextureConfig config;
+  // Its address in the console's memory.
+  u32 address = 0;
 };
 
 // The XFB copy pass that ends the frame (TextureCacheBase::CopyEFBToCacheEntry).
@@ -444,6 +449,8 @@ struct Frame
   u32 state_changes = 0;
   // Draws of orthographic passes into a texture (RetainedDraw::texture_pass).
   u32 texture_passes = 0;
+  // Passes into textures told apart by their copy (RetainedDraw::pass).
+  u32 keyed_passes = 0;
   // Meshes the game transforms itself listed anew in place (ReorderedInPlace): kept still.
   u32 reordered = 0;
   // Draws of effects drawn around a point of their own (InterpolationScopes anchors), and of those
@@ -531,6 +538,7 @@ struct Frame
     named_paired = 0;
     state_changes = 0;
     texture_passes = 0;
+    keyed_passes = 0;
     reordered = 0;
     anchors = 0;
     anchors_moved = 0;
@@ -815,6 +823,7 @@ struct Stats
   u64 named_paired = 0;
   u64 state_changes = 0;
   u64 texture_passes = 0;
+  u64 keyed_passes = 0;
   u64 reordered = 0;
   u64 anchors = 0;
   u64 anchors_moved = 0;
@@ -1156,7 +1165,8 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
         "avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} interpolable={:.0f} "
-        "texture passes={:.1f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
+        "texture passes={:.1f} keyed passes={:.1f} matched={:.0f} blended={:.0f} vertex "
+        "blends={:.1f} turned={:.1f} "
         "stretch last={} "
         "pivots={:.1f} "
         "shape "
@@ -1179,18 +1189,19 @@ void LogStats()
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
-        st.interpolable / frames, st.texture_passes / frames, st.matched / frames,
-        st.blended / frames, st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits,
-        st.pivots / frames, st.shape_changes, st.reordered, st.followers / frames,
-        st.layers / frames, st.settled_layers / frames, st.scoped_draws / frames,
-        st.scope_points / frames, st.scopes_unbalanced, st.named / frames, st.named_paired / frames,
-        st.characters / frames, st.character_parts / frames, st.character_pairs,
-        st.character_unplaced, st.character_steps, st.anchors / frames, st.anchors_moved / frames,
-        st.sprite_meshes / frames, st.meshes_followed / frames, st.rewritten / frames, st.jumps,
-        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.state_changes,
-        st.wrap_cuts, st.camera_cuts, st.viewport_cuts, st.cameras, st.camera_groups,
-        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
-        st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.interpolable / frames, st.texture_passes / frames, st.keyed_passes / frames,
+        st.matched / frames, st.blended / frames, st.vertex_blended / frames,
+        st.vertex_turns / frames, st.left_splits, st.pivots / frames, st.shape_changes,
+        st.reordered, st.followers / frames, st.layers / frames, st.settled_layers / frames,
+        st.scoped_draws / frames, st.scope_points / frames, st.scopes_unbalanced, st.named / frames,
+        st.named_paired / frames, st.characters / frames, st.character_parts / frames,
+        st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
+        st.anchors_moved / frames, st.sprite_meshes / frames, st.meshes_followed / frames,
+        st.rewritten / frames, st.jumps, st.every_other_frame, st.pieces / frames,
+        st.mapped / frames, st.state_changes, st.wrap_cuts, st.camera_cuts, st.viewport_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2122,8 +2133,10 @@ u64 ViewportKey(const RetainedDraw& draw)
 {
   const auto q = [](float v) { return static_cast<u64>(std::lround(v)) & 0xFFFF; };
   const AbstractGfx::ViewportAndScissor& vp = draw.viewport;
-  return q(vp.viewport_x) | q(vp.viewport_y) << 16 | q(vp.viewport_width) << 32 |
-         q(vp.viewport_height) << 48;
+  const u64 key = q(vp.viewport_x) | q(vp.viewport_y) << 16 | q(vp.viewport_width) << 32 |
+                  q(vp.viewport_height) << 48;
+  // Passes into textures in one viewport: each its own camera (a cube map's faces).
+  return draw.pass != 0 ? MixKeys(key, draw.pass) : key;
 }
 
 bool IsIdentity(const Affine& m)
@@ -2411,8 +2424,10 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   // Per identity kind (combined, geometry, stable): identity -> (count, index) of the draws with
   // one position matrix.
   using Census = std::array<std::unordered_map<u64, std::pair<u32, u32>>, 3>;
+  // (Within its pass, for a pass told apart by its copy.)
   const auto id_of = [](const RetainedDraw& d, size_t kind) {
-    return kind == 0 ? d.combined_id : kind == 1 ? d.geometry_id : d.stable_id;
+    const u64 id = kind == 0 ? d.combined_id : kind == 1 ? d.geometry_id : d.stable_id;
+    return id != 0 && d.pass != 0 ? MixKeys(id, d.pass) : id;
   };
   const auto census = [&id_of](const Frame& f, bool (*counted)(const RetainedDraw&)) {
     Census ids;
@@ -3397,22 +3412,31 @@ bool ShownEveryOtherFrame(const Frame& previous, const RetainedDraw& draw,
   return false;
 }
 
-// The draws of orthographic passes into a texture (RetainedDraw::texture_pass): a draw seen
-// orthographically and drawn as the game draws it (native_orthographic), with a matrix of its own,
-// whose viewport lies in the rectangle of a later EFB copy to a texture smaller than the picture
-// (before the next full clear). Skyward Sword renders Link from the light into a 256x256 corner,
-// copies it, and projects it onto the ground with a texture matrix that replays blend: kept as in
-// the frame, the silhouette had moved within the light's view (the camera lags Link), and the
-// shadow jittered when he ran sideways. Blended by its own two matrices, it takes the halfway pose
-// in the light's view, which the halfway projection on the ground expects.
+// The passes into textures: the draws whose viewport lies in the rectangle of a later EFB copy to a
+// texture smaller than the picture (before the next full clear; the first such copy ends a draw's
+// pass).
+// - Orthographic draws with a matrix of their own (native_orthographic) are blended by their two
+//   matrices (RetainedDraw::texture_pass). Skyward Sword renders Link from the light into a 256x256
+//   corner, copies it, and projects it onto the ground with a texture matrix that replays blend:
+//   kept as in the frame, the silhouette had moved within the light's view (the camera lags Link),
+//   and the shadow jittered when he ran sideways. Blended by its own two matrices, it takes the
+//   halfway pose in the light's view, which the halfway projection on the ground expects.
+// - Passes that share a viewport with another pass of the frame are told apart by their copy
+//   (RetainedDraw::pass): each is its own camera, and its draws pair only within it. Need for Speed
+//   Carbon renders three 64x64 faces of the car's reflection map a frame, two always the same and
+//   the third one of four in turn: as one camera, the face in turn blended with another face (the
+//   reflections flickered), and its estimate failed one frame in four, which cut the whole frame.
 void MarkTexturePasses(Frame& frame)
 {
   frame.texture_passes = 0;
+  frame.keyed_passes = 0;
   if (!frame.xfb || frame.copies.empty())
     return;
   const MathUtil::Rectangle<int>& picture = frame.xfb->resolve_rect;
   const double picture_area = static_cast<double>(picture.GetWidth()) * picture.GetHeight();
+  // The draws since the last full clear that no copy took yet, and each draw's copy.
   std::vector<u32> pending;
+  std::vector<s32> copy_of(frame.draws.size(), -1);
   for (const Command& command : frame.commands)
   {
     if (command.kind == CommandKind::FullClear)
@@ -3421,16 +3445,14 @@ void MarkTexturePasses(Frame& frame)
     }
     else if (command.kind == CommandKind::Draw)
     {
-      const RetainedDraw& d = frame.draws[command.index];
-      if (d.native_orthographic && !IsViewSpaceMesh(d))
-        pending.push_back(command.index);
+      pending.push_back(command.index);
     }
     else if (command.kind == CommandKind::Copy)
     {
       const MathUtil::Rectangle<int>& rect = frame.copies[command.index].resolve_rect;
       if (static_cast<double>(rect.GetWidth()) * rect.GetHeight() >= 0.9 * picture_area)
         continue;
-      std::erase_if(pending, [&frame, &rect](u32 index) {
+      std::erase_if(pending, [&](u32 index) {
         RetainedDraw& d = frame.draws[index];
         const AbstractGfx::ViewportAndScissor& vp = d.viewport;
         const float x0 = std::min(vp.viewport_x, vp.viewport_x + vp.viewport_width);
@@ -3443,12 +3465,44 @@ void MarkTexturePasses(Frame& frame)
         {
           return false;
         }
-        d.texture_pass = true;
-        d.interpolable = true;
-        ++frame.texture_passes;
+        copy_of[index] = static_cast<s32>(command.index);
+        if (d.native_orthographic && !IsViewSpaceMesh(d))
+        {
+          d.texture_pass = true;
+          d.interpolable = true;
+          ++frame.texture_passes;
+        }
         return true;
       });
     }
+  }
+
+  // The copies of each viewport's passes (ViewportKey: no draw has a pass yet).
+  std::vector<std::pair<u64, u32>> passes;
+  for (size_t i = 0; i < frame.draws.size(); ++i)
+  {
+    if (copy_of[i] < 0)
+      continue;
+    const std::pair<u64, u32> pass{ViewportKey(frame.draws[i]), frame.copies[copy_of[i]].address};
+    if (!Common::Contains(passes, pass))
+      passes.push_back(pass);
+  }
+  if (passes.size() < 2)
+    return;
+  for (size_t i = 0; i < frame.draws.size(); ++i)
+  {
+    if (copy_of[i] < 0)
+      continue;
+    const u64 viewport = ViewportKey(frame.draws[i]);
+    if (std::ranges::count(passes, viewport, &std::pair<u64, u32>::first) < 2)
+      continue;
+    // Copies are 32-byte aligned: bit 0 keeps the key from being 0.
+    frame.draws[i].pass = frame.copies[copy_of[i]].address | 1;
+  }
+  for (const auto& [viewport, address] : passes)
+  {
+    frame.keyed_passes +=
+        std::ranges::count(passes, viewport, &std::pair<u64, u32>::first) >= 2 ? 1 : 0;
   }
 }
 
@@ -3603,6 +3657,18 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.family = in_scope(e.family);
         e.shape = in_scope(d.shape_id);
         e.mesh = in_scope(e.mesh);
+      }
+      // A pass into a texture told apart by its copy: its draws pair only within it (a cube map's
+      // faces show the same buildings).
+      if (d.pass != 0)
+      {
+        const auto in_pass = [&d](u64 key) { return key != 0 ? MixKeys(key, d.pass) : 0; };
+        e.combined = in_pass(e.combined);
+        e.geometry = in_pass(e.geometry);
+        e.stable = in_pass(e.stable);
+        e.family = in_pass(e.family);
+        e.shape = in_pass(e.shape);
+        e.mesh = in_pass(e.mesh);
       }
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
@@ -4868,7 +4934,8 @@ void RecordReinterpret(EFBReinterpretType convtype)
 
 void RecordTextureCopy(const AbstractPipeline* pipeline, const void* uniforms, u32 uniforms_size,
                        bool linear_filter, const MathUtil::Rectangle<int>& resolve_rect,
-                       bool is_depth, const AbstractTexture& destination, bool uses_coverage)
+                       bool is_depth, const AbstractTexture& destination, u32 address,
+                       bool uses_coverage)
 {
   State& s = s_state;
   if (!s.recording || !pipeline)
@@ -4886,6 +4953,7 @@ void RecordTextureCopy(const AbstractPipeline* pipeline, const void* uniforms, u
   copy.resolve_rect = resolve_rect;
   copy.destination = &destination;
   copy.config = destination.GetConfig();
+  copy.address = address;
   frame.commands.push_back({CommandKind::Copy, index});
 }
 
@@ -5191,6 +5259,7 @@ void Seal(bool ends_frame)
   st.interpolable +=
       std::ranges::count_if(frame.draws, [](const RetainedDraw& d) { return d.interpolable; });
   st.texture_passes += frame.texture_passes;
+  st.keyed_passes += frame.keyed_passes;
   st.pieces += frame.pieces;
   if (frame.unsafe != UnsafeReason::None)
   {
