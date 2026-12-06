@@ -99,7 +99,7 @@ std::string DescribeFile(std::string_view file)
     std::string_view prefix;
     std::string_view description;
   };
-  static constexpr std::array<Known, 22> KNOWN = {{
+  static constexpr std::array<Known, 25> KNOWN = {{
       {"screenshot.png", "the picture when the report was made (left eye, or mono)"},
       {"screenshot-right.png", "the same, right eye"},
       {"screenshot-marked.png", "the picture with the numbered pins and boxes"},
@@ -121,7 +121,12 @@ std::string DescribeFile(std::string_view file)
       {"config/GameSettings/", "the user's game INI files (settings, codes)"},
       {"config/GameSettingsVR/", "the user's VR INI files (overrides, VR patches, VR settings)"},
       {"log.txt", "the last log lines"},
-      {"recording/", "a recording of the inputs from start.sav"},
+      {"recording/start.sav", "savestate where the recording starts"},
+      {"recording/inputs.jsonl",
+       "each controller poll from start.sav: time, field, buttons, sticks, and the exact values "
+       "play_report replays"},
+      {"recording/vr-input.jsonl", "the head and the VR controllers, once a field"},
+      {"recording/info.json", "the recording's length and counts"},
       {"report.json", "this report for tools"},
   }};
   for (const Known& known : KNOWN)

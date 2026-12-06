@@ -19,6 +19,9 @@ enum class MessageType
   NetPlayPing,
   NetPlayBuffer,
 
+  // The issue report's recording time and playback (VR builds).
+  IssueReportRecording,
+
   // This entry must be kept last so that persistent typed messages are
   // displayed before other messages
   Typeless,

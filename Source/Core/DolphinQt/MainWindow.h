@@ -185,6 +185,7 @@ private:
   void ShowWiimoteMotionTester();
   // Tools > Issue Report. capture: report the frame shown now (the hotkey).
   void ShowIssueReport(bool capture);
+  void RecordIssue();
   void ShowAboutDialog();
   void ShowHotkeyDialog();
   void ShowNetPlaySetupDialog();

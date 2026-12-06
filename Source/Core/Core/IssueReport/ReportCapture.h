@@ -4,11 +4,13 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Core/IssueReport/InputRecorder.h"
 #include "Core/IssueReport/Report.h"
 
 namespace VR::AgentCapture
@@ -59,6 +61,8 @@ struct Capture
   std::shared_ptr<const VR::FrameInterpolation::FrameDiagnostics> interpolation;
   std::vector<std::pair<std::string, std::string>> facts;
   std::vector<std::string> warnings;
+  // The inputs recorded up to the capture (Record), in the folder's recording/.
+  std::optional<RecordingSummary> recording;
 
   const Image* FindImage(std::string_view name, u32 eye) const;
 };
@@ -72,6 +76,9 @@ struct CaptureOptions
   std::vector<float> weights = {0.25f, 0.5f, 0.75f};
   // Made from the VR menu (no notes yet).
   bool needs_notes = false;
+  // A stopped recording: the capture goes into its pending folder. When the capture fails, the
+  // folder is kept (the recording can be captured again).
+  std::optional<RecordingSummary> recording;
 };
 
 // A worker thread, not the UI, CPU or video thread: pauses emulation (it stays paused), saves a
@@ -79,6 +86,12 @@ struct CaptureOptions
 // interpolation did), and writes it all with the settings and the log into a pending folder.
 // nullptr with *error when nothing could be captured; what is missing otherwise is in warnings.
 std::shared_ptr<Capture> CaptureReport(const CaptureOptions& options, std::string* error);
+
+// A new empty folder under User/Reports/.pending/, kept by CleanPendingFolders while this process
+// uses it. Throws AgentServer::ToolError.
+std::string CreatePendingFolder(const std::string& created);
+// Deletes a folder made by CreatePendingFolder.
+void DeletePendingFolder(const std::string& folder);
 
 // The draw on top at (u, v) of eye `eye`'s picture (fractions, 0,0 top left), or nullptr.
 const VR::AgentCapture::DrawRecord* FindDrawAt(const Capture& capture, u32 eye, float u, float v);

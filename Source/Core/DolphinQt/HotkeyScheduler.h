@@ -73,6 +73,7 @@ signals:
 
   // Pauses and opens Tools > Issue Report on the frame shown.
   void IssueReportHotkey();
+  void RecordIssueHotkey();
 
 private:
   void Run();

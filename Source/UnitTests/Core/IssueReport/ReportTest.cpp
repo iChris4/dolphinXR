@@ -6,10 +6,95 @@
 
 #include <gtest/gtest.h>
 
+#include "Core/IssueReport/InputRecorder.h"
 #include "Core/IssueReport/Report.h"
 #include "Core/IssueReport/ReportCapture.h"
 
 using namespace IssueReport;
+
+TEST(IssueReport, PadPollRoundTrip)
+{
+  RecordedPoll poll{.ticks = 1'215'000, .field = 3, .port = 1, .wiimote = false};
+  poll.pad.button = PAD_BUTTON_A | PAD_BUTTON_START | PAD_TRIGGER_Z;
+  poll.pad.stickX = 200;
+  poll.pad.stickY = 3;
+  poll.pad.substickX = 7;
+  poll.pad.substickY = 250;
+  poll.pad.triggerLeft = 9;
+  poll.pad.triggerRight = 255;
+  poll.pad.analogA = 1;
+  poll.pad.analogB = 2;
+  poll.pad.switches = 5;
+  poll.pad.isConnected = false;
+
+  const std::string line = FormatRecordedPoll(poll, 486'000'000);
+  EXPECT_NE(line.find(R"("t":0.0025,)"), std::string::npos) << line;
+  EXPECT_NE(line.find(R"("pad":2,"buttons":"A START Z","stick":[200,3])"), std::string::npos)
+      << line;
+
+  std::string error;
+  const std::optional<RecordedPoll> parsed = ParseRecordedPoll(line, &error);
+  ASSERT_TRUE(parsed) << error;
+  EXPECT_EQ(parsed->ticks, poll.ticks);
+  EXPECT_EQ(parsed->field, poll.field);
+  EXPECT_EQ(parsed->port, 1);
+  EXPECT_FALSE(parsed->wiimote);
+  EXPECT_EQ(parsed->pad.button, poll.pad.button);
+  EXPECT_EQ(parsed->pad.stickX, 200);
+  EXPECT_EQ(parsed->pad.stickY, 3);
+  EXPECT_EQ(parsed->pad.substickX, 7);
+  EXPECT_EQ(parsed->pad.substickY, 250);
+  EXPECT_EQ(parsed->pad.triggerLeft, 9);
+  EXPECT_EQ(parsed->pad.triggerRight, 255);
+  EXPECT_EQ(parsed->pad.analogA, 1);
+  EXPECT_EQ(parsed->pad.analogB, 2);
+  EXPECT_EQ(parsed->pad.switches, 5);
+  EXPECT_FALSE(parsed->pad.isConnected);
+}
+
+TEST(IssueReport, WiimotePollRoundTrip)
+{
+  WiimoteEmu::DesiredWiimoteState state;
+  state.buttons.a = 1;
+  state.buttons.home = 1;
+  // Values the serialized state keeps as they are (it rounds the low bit of Y and Z: 510 reads 511,
+  // 621 reads 620).
+  state.acceleration = WiimoteCommon::AccelData({500, 511, 620});
+  state.camera_points[0] = WiimoteEmu::CameraPoint({100, 200}, 3);
+  const RecordedPoll poll{.ticks = 42,
+                          .field = 0,
+                          .port = 0,
+                          .wiimote = true,
+                          .wiimote_state = WiimoteEmu::SerializeDesiredState(state)};
+
+  const std::string line = FormatRecordedPoll(poll, 486'000'000);
+  EXPECT_NE(line.find(R"("wiimote":1,"buttons":"A HOME","accel":[500,511,620],"ir":[100,200])"),
+            std::string::npos)
+      << line;
+
+  std::string error;
+  const std::optional<RecordedPoll> parsed = ParseRecordedPoll(line, &error);
+  ASSERT_TRUE(parsed) << error;
+  EXPECT_TRUE(parsed->wiimote);
+  EXPECT_EQ(parsed->port, 0);
+  ASSERT_EQ(parsed->wiimote_state.length, poll.wiimote_state.length);
+  for (size_t i = 0; i < poll.wiimote_state.length; ++i)
+    EXPECT_EQ(parsed->wiimote_state.data[i], poll.wiimote_state.data[i]) << i;
+  WiimoteEmu::DesiredWiimoteState played;
+  ASSERT_TRUE(WiimoteEmu::DeserializeDesiredState(&played, parsed->wiimote_state));
+  EXPECT_EQ(played.buttons.hex, state.buttons.hex);
+  EXPECT_TRUE(played.camera_points[0] == state.camera_points[0]);
+}
+
+TEST(IssueReport, PollRejected)
+{
+  std::string error;
+  EXPECT_FALSE(ParseRecordedPoll("not json", &error));
+  EXPECT_FALSE(ParseRecordedPoll(R"({"pad":5,"data":"000000000000000000000000"})", &error));
+  EXPECT_FALSE(ParseRecordedPoll(R"({"pad":1,"data":"0000"})", &error));
+  EXPECT_FALSE(ParseRecordedPoll(R"({"pad":1,"data":"zz"})", &error));
+  EXPECT_FALSE(error.empty());
+}
 
 TEST(IssueReport, SanitizeFileName)
 {

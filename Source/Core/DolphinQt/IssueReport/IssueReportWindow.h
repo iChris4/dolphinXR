@@ -14,6 +14,7 @@
 
 #include <QWidget>
 
+#include "Core/IssueReport/InputRecorder.h"
 #include "Core/IssueReport/Report.h"
 
 class QComboBox;
@@ -23,6 +24,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QTabWidget;
 class QTableWidget;
+class QTimer;
 class ReportImageView;
 
 namespace IssueReport
@@ -44,11 +46,18 @@ public:
 
   // Pauses the game and captures the frame shown (on a thread of its own).
   void StartCapture();
+  // Record: starts recording the inputs from a new savestate, or stops and captures the report
+  // with the recording (the hotkey "Record Issue"). The window shows itself when it stops.
+  void ToggleRecording();
 
 private:
   void CreateWidgets();
   void ConnectWidgets();
 
+  void StartRecording();
+  void StopRecordingAndCapture();
+  void UpdateRecordingStatus();
+  void RunCapture(std::optional<IssueReport::RecordingSummary> recording);
   void OnCaptureDone(std::shared_ptr<IssueReport::Capture> capture, std::string error);
   void SetCapture(std::shared_ptr<IssueReport::Capture> capture);
   bool HasUnsavedWork() const;
@@ -68,6 +77,8 @@ private:
 
   QLabel* m_status = nullptr;
   QPushButton* m_capture_button = nullptr;
+  QPushButton* m_record_button = nullptr;
+  QTimer* m_record_timer = nullptr;
   QComboBox* m_picture = nullptr;
   ReportImageView* m_view = nullptr;
   QLineEdit* m_title = nullptr;
@@ -88,6 +99,8 @@ private:
   int m_selected_pin = 0;
   // Set once the capture is saved: later saves rewrite the same report.
   std::optional<IssueReport::Report> m_saved;
+  // A stopped recording whose capture failed: the next capture takes it.
+  std::optional<IssueReport::RecordingSummary> m_unused_recording;
 
   std::thread m_thread;
   std::atomic<bool> m_capturing{false};

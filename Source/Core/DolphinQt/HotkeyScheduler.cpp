@@ -671,6 +671,8 @@ void HotkeyScheduler::Run()
 #ifdef ENABLE_VR
       if (IsHotkey(HK_VR_ISSUE_REPORT))
         emit IssueReportHotkey();
+      if (IsHotkey(HK_VR_RECORD_ISSUE))
+        emit RecordIssueHotkey();
 #endif
 
       // VR Shader Hunting

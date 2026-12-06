@@ -530,22 +530,23 @@ std::shared_ptr<Capture> CaptureReport(const CaptureOptions& options, std::strin
     capture->game_id = config.GetGameID();
     capture->game_title = config.GetTitleName();
     capture->revision = config.GetRevision();
-    std::string stamp = capture->created;
-    std::erase_if(stamp, [](char c) { return c == '-' || c == ':'; });
-    std::ranges::replace(stamp, ' ', '-');
-    capture->folder =
-        fmt::format("{}{}/{}-{}", GetReportsDirectory(), PENDING_DIR, stamp, s_pending_counter++);
-    if (!File::CreateDirs(capture->folder))
-      throw AgentServer::ToolError(fmt::format("Cannot create {}.", capture->folder));
+    if (options.recording)
     {
-      std::lock_guard lock(s_pending_mutex);
-      s_pending_folders.insert(capture->folder);
+      capture->folder = options.recording->folder;
+      capture->recording = options.recording;
+    }
+    else
+    {
+      capture->folder = CreatePendingFolder(capture->created);
     }
 
     auto& system = AgentServer::GetSystem();
     const PerformanceMetrics& metrics = system.GetPerfMetrics();
-    const std::string speed = fmt::format("{:.1f} FPS, {:.1f} VPS ({:.0f} % speed)",
-                                          metrics.GetFPS(), metrics.GetVPS(), metrics.GetSpeed());
+    // GetSpeed is a fraction (1: full speed); just after a load or a pause it can read far off.
+    const double speed_fraction = metrics.GetSpeed();
+    std::string speed = fmt::format("{:.1f} FPS, {:.1f} VPS", metrics.GetFPS(), metrics.GetVPS());
+    if (speed_fraction > 0.0 && speed_fraction < 10.0)
+      speed += fmt::format(" ({:.0f} % speed)", speed_fraction * 100.0);
     AgentServer::PauseEmulation();
 
     // The savestate first: the picture is taken at the next present, the frame after it is
@@ -638,6 +639,8 @@ std::shared_ptr<Capture> CaptureReport(const CaptureOptions& options, std::strin
     }
 
     CollectFacts(*capture, speed);
+    if (capture->recording)
+      capture->facts.emplace_back("Recording", DescribeRecording(*capture->recording));
     WriteCaptureFiles(*capture);
     if (capture->images.empty() && !capture->frame)
       throw AgentServer::ToolError("Neither a picture nor the frame's draws could be captured.");
@@ -647,9 +650,33 @@ std::shared_ptr<Capture> CaptureReport(const CaptureOptions& options, std::strin
   {
     if (error)
       *error = e.what();
-    DiscardCapture(*capture);
+    if (!options.recording)
+      DiscardCapture(*capture);
     return nullptr;
   }
+}
+
+std::string CreatePendingFolder(const std::string& created)
+{
+  std::string stamp = created;
+  std::erase_if(stamp, [](char c) { return c == '-' || c == ':'; });
+  std::ranges::replace(stamp, ' ', '-');
+  std::string folder =
+      fmt::format("{}{}/{}-{}", GetReportsDirectory(), PENDING_DIR, stamp, s_pending_counter++);
+  if (!File::CreateDirs(folder))
+    throw AgentServer::ToolError(fmt::format("Cannot create {}.", folder));
+  std::lock_guard lock(s_pending_mutex);
+  s_pending_folders.insert(folder);
+  return folder;
+}
+
+void DeletePendingFolder(const std::string& folder)
+{
+  if (folder.empty())
+    return;
+  File::DeleteDirRecursively(folder);
+  std::lock_guard lock(s_pending_mutex);
+  s_pending_folders.erase(folder);
 }
 
 const VR::AgentCapture::DrawRecord* FindDrawAt(const Capture& capture, u32 eye, float u, float v)
@@ -750,6 +777,7 @@ bool SaveReport(Capture& capture, Report& report, std::string* error)
   report.branch = Common::GetScmBranchStr();
   report.facts = capture.facts;
   report.warnings = capture.warnings;
+  report.has_recording = capture.recording.has_value();
   if (StripWhitespace(report.title).empty())
     report.title = "Untitled";
 

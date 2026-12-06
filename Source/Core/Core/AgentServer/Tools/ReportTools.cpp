@@ -21,6 +21,7 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
+#include "Core/IssueReport/InputRecorder.h"
 #include "Core/IssueReport/Report.h"
 #include "Core/IssueReport/ReportCapture.h"
 
@@ -105,8 +106,11 @@ ToolResult GetReportTool(const ToolArgs& args)
   ToolResult result = ToolResult::Text(fmt::format(
       "{}\n\nFolder: {}\nPins name the draw in the frame after the screenshot (its draw-ID "
       "map); pins/<n>.txt has the draw's details. load_report boots nothing: start the game, "
-      "then load_report loads state.sav.",
-      markdown, report.folder));
+      "then load_report loads state.sav.{}",
+      markdown, report.folder,
+      report.has_recording ? " The report has a recording of the inputs before it: play_report "
+                             "replays it from recording/start.sav." :
+                             ""));
   if (args.GetBool("images", true))
   {
     const std::string marked = report.folder + "/screenshot-marked.png";
@@ -181,9 +185,20 @@ ToolResult CreateReportTool(const ToolArgs& args)
   IssueReport::CaptureOptions options;
   options.enter_gate = false;
   std::string error;
+  if (args.GetBool("recording", false))
+  {
+    options.recording = IssueReport::StopRecording(&error);
+    if (!options.recording)
+      throw ToolError(error);
+  }
   const std::shared_ptr<IssueReport::Capture> capture = IssueReport::CaptureReport(options, &error);
   if (!capture)
+  {
+    // Nothing would capture the stopped recording again: record again after the error.
+    if (options.recording)
+      IssueReport::DeletePendingFolder(options.recording->folder);
     throw ToolError(error);
+  }
 
   IssueReport::Report report;
   report.title = args.GetString("title", "Agent report");
@@ -224,6 +239,92 @@ ToolResult CreateReportTool(const ToolArgs& args)
   const std::string marked = report.folder + "/screenshot-marked.png";
   AddPng(result, File::Exists(marked) ? marked : report.folder + "/screenshot.png");
   return result;
+}
+
+std::string DescribePlayback(const IssueReport::PlaybackStatus& status)
+{
+  std::string text =
+      fmt::format("{} of {} recorded polls played over {:.2f} s (the recording: {:.2f} s). ",
+                  status.played, status.total, status.seconds, status.recorded_seconds);
+  if (status.max_drift_ms < 1.0)
+  {
+    text += "The game polled exactly as recorded.";
+  }
+  else
+  {
+    text += fmt::format("The polls drifted up to {:.1f} ms from the recording (dual core, or the "
+                        "game reads its controllers at times that depend on more than input).",
+                        status.max_drift_ms);
+  }
+  return text;
+}
+
+ToolResult RecordReportTool(const ToolArgs& args)
+{
+  const std::string action = args.GetString("action", "status");
+  if (action == "start")
+  {
+    std::string error;
+    if (!IssueReport::StartRecording(nullptr, &error))
+      throw ToolError(error);
+    return ToolResult::Text(fmt::format(
+        "Recording from a new savestate, emulation runs (up to {:.0f} s). Drive the game "
+        "(press_input, set_vr_pose), then create_report with recording=true stops the recording "
+        "and saves it in the report; record_report action=cancel drops it.\n{}",
+        IssueReport::MAX_RECORDING_SECONDS, DescribeEmulationState()));
+  }
+  if (action == "cancel")
+  {
+    IssueReport::CancelRecording();
+    return ToolResult::Text("No recording runs now.");
+  }
+  if (action != "status")
+    throw ToolError("action is start, cancel or status.");
+  std::string text = IssueReport::IsRecording() ? fmt::format("Recording: {:.1f} s so far.\n",
+                                                              IssueReport::GetRecordingSeconds()) :
+                                                  std::string("Not recording.\n");
+  const IssueReport::PlaybackStatus playback = IssueReport::GetPlaybackStatus();
+  if (playback.total > 0)
+  {
+    text += fmt::format("Playback ({}): {}\n",
+                        playback.playing ? "running" : (playback.finished ? "ended" : "stopped"),
+                        DescribePlayback(playback));
+  }
+  return ToolResult::Text(text + DescribeEmulationState());
+}
+
+ToolResult PlayReportTool(const ToolArgs& args)
+{
+  const IssueReport::Report report = ResolveReport(args);
+  const bool pause_at_end = args.GetBool("pause_at_end", true);
+  std::string error;
+  if (!IssueReport::StartPlayback(report.folder, pause_at_end, &error))
+    throw ToolError(error);
+  const IssueReport::PlaybackStatus started = IssueReport::GetPlaybackStatus();
+  ResumeEmulation();
+  if (!args.GetBool("wait", true))
+  {
+    return ToolResult::Text(fmt::format(
+        "Playing the recording of \"{}\" ({:.1f} s) from its start savestate; record_report "
+        "shows the progress.\n{}",
+        report.title, started.recorded_seconds, DescribeEmulationState()));
+  }
+
+  const double timeout_s = args.GetNumber("timeout_s", started.recorded_seconds * 4.0 + 30.0);
+  const bool finished = WaitForEmulation(
+      [] { return IssueReport::GetPlaybackStatus().finished; },
+      std::chrono::milliseconds(static_cast<s64>(std::clamp(timeout_s, 1.0, 600.0) * 1000.0)), 5ms);
+  const IssueReport::PlaybackStatus status = IssueReport::GetPlaybackStatus();
+  if (!finished)
+  {
+    return ToolResult::Text(fmt::format("The playback did not end in time and goes on: {}\n{}",
+                                        DescribePlayback(status), DescribeEmulationState()));
+  }
+  if (pause_at_end && !WaitUntil([] { return IsPaused(); }, 2s))
+    PauseEmulation();
+  return ToolResult::Text(fmt::format("Played the recording of \"{}\" to its end{}. {}\n{}",
+                                      report.title, pause_at_end ? " and paused" : "",
+                                      DescribePlayback(status), DescribeEmulationState()));
 }
 
 ToolResult SetReportStatusTool(const ToolArgs& args)
@@ -299,23 +400,59 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
            "a savestate, takes the picture, captures the next frame (draws, draw-ID map, frame "
            "interpolation's pictures and decisions), the settings and the log, and saves it under "
            "User/Reports with the notes and pins given. Emulation stays paused.",
-       .input_schema = Schema()
-                           .String("title", "A short title.")
-                           .String("where", "Where in the game.")
-                           .String("what_wrong", "What is wrong.")
-                           .String("expected", "What was expected.")
-                           .ArrayOf("pins", "Points (or boxes with u2, v2) of the picture.",
-                                    Schema()
-                                        .Number("u", "Across the picture, 0 (left) to 1 (right).")
-                                        .Number("v", "Down the picture, 0 (top) to 1 (bottom).")
-                                        .Number("u2", "A box's other corner.")
-                                        .Number("v2", "A box's other corner.")
-                                        .Integer("eye", "0 left (or mono), 1 right.", 0, 1)
-                                        .String("note", "What is wrong there.")
-                                        .Required({"u", "v"})
-                                        .Build())
-                           .Build(),
+       .input_schema =
+           Schema()
+               .String("title", "A short title.")
+               .String("where", "Where in the game.")
+               .String("what_wrong", "What is wrong.")
+               .String("expected", "What was expected.")
+               .ArrayOf("pins", "Points (or boxes with u2, v2) of the picture.",
+                        Schema()
+                            .Number("u", "Across the picture, 0 (left) to 1 (right).")
+                            .Number("v", "Down the picture, 0 (top) to 1 (bottom).")
+                            .Number("u2", "A box's other corner.")
+                            .Number("v2", "A box's other corner.")
+                            .Integer("eye", "0 left (or mono), 1 right.", 0, 1)
+                            .String("note", "What is wrong there.")
+                            .Required({"u", "v"})
+                            .Build())
+               .Boolean("recording", "Stop the recording started with record_report and save it "
+                                     "in the report (default false).")
+               .Build(),
        .handler = CreateReportTool});
+
+  registry.Add(
+      {.name = "record_report",
+       .title = "Record inputs for an issue report",
+       .description =
+           "The Record button of Tools > Issue Report: start saves a savestate and records what "
+           "the emulated controllers read (and the VR head and controllers) while emulation runs, "
+           "up to 60 s; create_report with recording=true stops it and saves it in the report. "
+           "cancel drops it; status shows the recording and a playback's progress.",
+       .input_schema = Schema()
+                           .String("action", "start, cancel or status (default).",
+                                   {"start", "cancel", "status"})
+                           .Build(),
+       .handler = RecordReportTool});
+
+  registry.Add(
+      {.name = "play_report",
+       .title = "Play an issue report's recording",
+       .description =
+           "Loads the start savestate of a report's recording (its game must run) and replaces "
+           "each controller poll with the recorded one until the recording ends, then pauses: "
+           "the user's motion again, to look at the issue as it happened. Exact when the game "
+           "polls as recorded (single core); says how far the polls drifted. The VR head and VR "
+           "patches see the live input, not the recording's (recording/vr-input.jsonl has it).",
+       .input_schema =
+           Schema()
+               .String("report", "Its number in list_reports (1: the newest) or its folder.")
+               .Boolean("wait", "Wait for the end (default true); false returns at once.")
+               .Boolean("pause_at_end", "Pause when the recording ends (default true).")
+               .Number("timeout_s", "Most seconds to wait (default 4x the recording + 30).")
+               .Required({"report"})
+               .Build(),
+       .handler = PlayReportTool});
 
   registry.Add(
       {.name = "set_report_status",

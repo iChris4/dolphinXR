@@ -5,6 +5,8 @@
 
 #include "DolphinQt/IssueReport/IssueReportWindow.h"
 
+#include <utility>
+
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFormLayout>
@@ -14,10 +16,12 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -80,6 +84,9 @@ IssueReportWindow::~IssueReportWindow()
     m_thread.join();
   if (m_capture)
     IssueReport::DiscardCapture(*m_capture);
+  IssueReport::CancelRecording();
+  if (m_unused_recording)
+    IssueReport::DeletePendingFolder(m_unused_recording->folder);
 }
 
 void IssueReportWindow::CreateWidgets()
@@ -96,11 +103,21 @@ void IssueReportWindow::CreateWidgets()
       tr("Pauses the game and captures the frame shown: the picture, a savestate, the next "
          "frame's draws and what frame interpolation did, the settings and the log. The hotkey "
          "\"Issue Report\" (Hotkeys > VR) does the same while you play."));
+  m_record_button = new QPushButton(tr("Record"));
+  m_record_button->setToolTip(
+      tr("Saves a savestate and records your inputs (and the VR head and controllers) while you "
+         "play, up to %1 seconds. Press it again, or the hotkey \"Record Issue\" (Hotkeys > VR), "
+         "to stop: the game pauses and the report is captured with the recording, which the "
+         "agent can play back to see the issue happen.")
+          .arg(static_cast<int>(IssueReport::MAX_RECORDING_SECONDS)));
+  m_record_timer = new QTimer(this);
+  m_record_timer->setInterval(500);
   m_status = new QLabel(tr("Start a game, then press New Capture (or the Issue Report hotkey) "
-                           "when you see the issue."));
+                           "when you see the issue, or Record to show how it happens."));
   m_status->setWordWrap(true);
   m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
   top->addWidget(m_capture_button);
+  top->addWidget(m_record_button);
   top->addWidget(m_status, 1);
   report_layout->addLayout(top);
 
@@ -230,6 +247,8 @@ void IssueReportWindow::CreateWidgets()
 void IssueReportWindow::ConnectWidgets()
 {
   connect(m_capture_button, &QPushButton::clicked, this, &IssueReportWindow::StartCapture);
+  connect(m_record_button, &QPushButton::clicked, this, &IssueReportWindow::ToggleRecording);
+  connect(m_record_timer, &QTimer::timeout, this, &IssueReportWindow::UpdateRecordingStatus);
   connect(m_picture, &QComboBox::currentIndexChanged, this, &IssueReportWindow::ShowImage);
   connect(m_view, &ReportImageView::PointPinned, this,
           [this](QPointF point) { AddPin(point, std::nullopt); });
@@ -280,21 +299,141 @@ void IssueReportWindow::StartCapture()
   if (m_capture)
     IssueReport::DiscardCapture(*m_capture);
   SetCapture(nullptr);
+  RunCapture(std::exchange(m_unused_recording, std::nullopt));
+}
 
+void IssueReportWindow::RunCapture(std::optional<IssueReport::RecordingSummary> recording)
+{
   m_capturing = true;
   UpdateButtons();
   m_status->setText(tr("Capturing: pausing, saving a savestate, taking the picture and the "
                        "next frame (the first capture of a session can take a few seconds)..."));
   if (m_thread.joinable())
     m_thread.join();
-  m_thread = std::thread([this] {
+  m_thread = std::thread([this, recording = std::move(recording)] {
     std::string error;
-    std::shared_ptr<IssueReport::Capture> capture =
-        IssueReport::CaptureReport(IssueReport::CaptureOptions{}, &error);
-    QueueOnObject(this, [this, capture = std::move(capture), error = std::move(error)] {
+    IssueReport::CaptureOptions options;
+    options.recording = recording;
+    std::shared_ptr<IssueReport::Capture> capture = IssueReport::CaptureReport(options, &error);
+    QueueOnObject(this, [this, capture = std::move(capture), error = std::move(error),
+                         recording = std::move(recording)] {
+      if (!capture && recording)
+        m_unused_recording = recording;
       OnCaptureDone(capture, error);
     });
   });
+}
+
+void IssueReportWindow::ToggleRecording()
+{
+  if (m_capturing)
+    return;
+  if (IssueReport::IsRecording())
+    StopRecordingAndCapture();
+  else
+    StartRecording();
+}
+
+void IssueReportWindow::StartRecording()
+{
+  if (!Core::IsRunning(Core::System::GetInstance()))
+  {
+    show();
+    m_status->setText(tr("No game is running: start one, then press Record."));
+    return;
+  }
+  if (HasUnsavedWork())
+  {
+    show();
+    raise();
+    if (QMessageBox::question(this, tr("Issue Report"),
+                              tr("The current report is not saved. Discard it and record a new "
+                                 "one?")) != QMessageBox::Yes)
+    {
+      return;
+    }
+  }
+  if (m_capture)
+    IssueReport::DiscardCapture(*m_capture);
+  SetCapture(nullptr);
+  if (m_unused_recording)
+    IssueReport::DeletePendingFolder(std::exchange(m_unused_recording, std::nullopt)->folder);
+
+  m_capturing = true;
+  UpdateButtons();
+  m_status->setText(tr("Saving the savestate the recording starts from..."));
+  if (m_thread.joinable())
+    m_thread.join();
+  // On the 60 s limit (or a savestate loaded meanwhile) the recording stops by itself; the host
+  // thread is the UI thread, where the window may be gone.
+  auto on_limit = [window = QPointer<IssueReportWindow>(this)] {
+    if (window)
+      window->StopRecordingAndCapture();
+  };
+  m_thread = std::thread([this, on_limit = std::move(on_limit)] {
+    std::string error;
+    const bool started = IssueReport::StartRecording(on_limit, &error);
+    QueueOnObject(this, [this, started, error = std::move(error)] {
+      m_capturing = false;
+      if (started)
+      {
+        m_record_timer->start();
+        UpdateRecordingStatus();
+      }
+      else
+      {
+        m_status->setText(tr("The recording could not start: %1").arg(ToQString(error)));
+      }
+      UpdateButtons();
+    });
+  });
+}
+
+void IssueReportWindow::StopRecordingAndCapture()
+{
+  if (m_capturing || !IssueReport::IsRecording())
+    return;
+  m_record_timer->stop();
+  show();
+  raise();
+  activateWindow();
+  m_tabs->setCurrentIndex(0);
+  m_capturing = true;
+  UpdateButtons();
+  m_status->setText(tr("Stopping the recording..."));
+  if (m_thread.joinable())
+    m_thread.join();
+  m_thread = std::thread([this] {
+    std::string error;
+    std::optional<IssueReport::RecordingSummary> recording = IssueReport::StopRecording(&error);
+    QueueOnObject(this, [this, recording = std::move(recording), error = std::move(error)] {
+      m_capturing = false;
+      if (!recording)
+      {
+        m_status->setText(tr("The recording could not be saved: %1").arg(ToQString(error)));
+        UpdateButtons();
+        return;
+      }
+      RunCapture(recording);
+    });
+  });
+}
+
+void IssueReportWindow::UpdateRecordingStatus()
+{
+  if (!IssueReport::IsRecording())
+  {
+    m_record_timer->stop();
+    UpdateButtons();
+    return;
+  }
+  const int seconds = static_cast<int>(IssueReport::GetRecordingSeconds());
+  m_status->setText(tr("Recording: %1 s (up to %2 s). Play to the issue, then press Stop "
+                       "Recording or the Record Issue hotkey: the game pauses and the report is "
+                       "captured.")
+                        .arg(seconds)
+                        .arg(static_cast<int>(IssueReport::MAX_RECORDING_SECONDS)));
+  m_record_button->setText(tr("Stop Recording (%1 s)").arg(seconds));
 }
 
 void IssueReportWindow::OnCaptureDone(std::shared_ptr<IssueReport::Capture> capture,
@@ -303,7 +442,10 @@ void IssueReportWindow::OnCaptureDone(std::shared_ptr<IssueReport::Capture> capt
   m_capturing = false;
   if (!capture)
   {
-    m_status->setText(tr("Nothing was captured: %1").arg(ToQString(error)));
+    QString text = tr("Nothing was captured: %1").arg(ToQString(error));
+    if (m_unused_recording)
+      text += QStringLiteral("\n") + tr("The recording is kept: New Capture takes it.");
+    m_status->setText(text);
     UpdateButtons();
     return;
   }
@@ -311,6 +453,11 @@ void IssueReportWindow::OnCaptureDone(std::shared_ptr<IssueReport::Capture> capt
   QString text = tr("Captured at %1; the game is paused. Click the picture where the issue is, "
                     "and describe it.")
                      .arg(ToQString(m_capture->created));
+  if (m_capture->recording)
+  {
+    text += QStringLiteral("\n") +
+            tr("With a recording of %1 s before it.").arg(m_capture->recording->seconds, 0, 'f', 1);
+  }
   for (const std::string& warning : m_capture->warnings)
     text += QStringLiteral("\n") + tr("Not captured: %1").arg(ToQString(warning));
   m_status->setText(text);
@@ -497,7 +644,13 @@ void IssueReportWindow::UpdateHighlight()
 void IssueReportWindow::UpdateButtons()
 {
   const bool has_capture = m_capture != nullptr && !m_capturing;
-  m_capture_button->setEnabled(!m_capturing);
+  const bool recording = IssueReport::IsRecording();
+  m_capture_button->setEnabled(!m_capturing && !recording);
+  m_record_button->setEnabled(!m_capturing);
+  if (!recording)
+    m_record_button->setText(tr("Record"));
+  else if (!m_record_timer->isActive())
+    m_record_button->setText(tr("Stop Recording"));
   m_save->setEnabled(has_capture);
   m_save_resume->setEnabled(has_capture);
   m_discard->setEnabled(has_capture && !m_saved);

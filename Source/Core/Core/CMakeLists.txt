@@ -733,6 +733,8 @@ if(ENABLE_VR)
     AgentServer/TransformScan.cpp
     AgentServer/TransformScan.h
     # Issue reports (Tools > Issue Report): they use the agent's capture and frame steps.
+    IssueReport/InputRecorder.cpp
+    IssueReport/InputRecorder.h
     IssueReport/Report.cpp
     IssueReport/Report.h
     IssueReport/ReportCapture.cpp

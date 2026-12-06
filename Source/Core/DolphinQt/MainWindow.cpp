@@ -683,6 +683,7 @@ void MainWindow::ConnectHotkeys()
   connect(m_hotkey_scheduler, &HotkeyScheduler::ScreenShotHotkey, this, &MainWindow::ScreenShot);
   connect(m_hotkey_scheduler, &HotkeyScheduler::IssueReportHotkey, this,
           [this] { ShowIssueReport(true); });
+  connect(m_hotkey_scheduler, &HotkeyScheduler::RecordIssueHotkey, this, &MainWindow::RecordIssue);
   connect(m_hotkey_scheduler, &HotkeyScheduler::FullScreenHotkey, this, &MainWindow::FullScreen);
 
   connect(m_hotkey_scheduler, &HotkeyScheduler::StateLoadSlot, this, &MainWindow::StateLoadSlotAt);
@@ -1474,6 +1475,19 @@ void MainWindow::ShowWiimoteMotionTester()
   m_wiimote_motion_tester->show();
   m_wiimote_motion_tester->raise();
   m_wiimote_motion_tester->activateWindow();
+}
+
+void MainWindow::RecordIssue()
+{
+#ifdef ENABLE_VR
+  if (!m_issue_report)
+  {
+    m_issue_report = new IssueReportWindow(this);
+    InstallHotkeyFilter(m_issue_report);
+  }
+  // The window stays hidden while recording, and shows itself with the capture.
+  m_issue_report->ToggleRecording();
+#endif
 }
 
 void MainWindow::ShowIssueReport(bool capture)

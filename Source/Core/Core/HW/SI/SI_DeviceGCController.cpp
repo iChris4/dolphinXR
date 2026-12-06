@@ -19,6 +19,10 @@
 #include "Core/System.h"
 #include "InputCommon/GCPadStatus.h"
 
+#ifdef ENABLE_VR
+#include "Core/IssueReport/InputRecorder.h"
+#endif
+
 namespace SerialInterface
 {
 // --- standard GameCube controller ---
@@ -134,6 +138,10 @@ void CSIDevice_GCController::HandleMoviePadStatus(Movie::MovieManager& movie, in
   }
   else
   {
+#ifdef ENABLE_VR
+    // Tools > Issue Report's Record: records or plays back the pads, outside movies and NetPlay.
+    IssueReport::ProcessPadInput(device_number, pad_status);
+#endif
     movie.CheckPadStatus(pad_status, device_number);
   }
 }

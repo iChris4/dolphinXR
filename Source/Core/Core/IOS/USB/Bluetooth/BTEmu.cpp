@@ -27,6 +27,10 @@
 #include "Core/System.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 
+#ifdef ENABLE_VR
+#include "Core/IssueReport/InputRecorder.h"
+#endif
+
 namespace IOS::HLE
 {
 SQueuedEvent::SQueuedEvent(u32 size_, u16 handle) : size(size_), connection_handle(handle)
@@ -387,6 +391,12 @@ void BluetoothEmuDevice::Update()
         continue;
 
       movie.PlayWiimote(i, &wiimote_states[i]);
+#ifdef ENABLE_VR
+      // Tools > Issue Report's Record: records or plays back the Wii Remotes (not in NetPlay or
+      // movies, which it refuses to start in).
+      if (!NetPlay::IsNetPlayRunning() && !movie.IsMovieActive())
+        IssueReport::ProcessWiimoteInput(i, &wiimote_states[i]);
+#endif
       movie.CheckWiimoteStatus(i, wiimote_states[i]);
     }
 
