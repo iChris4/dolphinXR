@@ -27,6 +27,7 @@
 
 #include "Common/CPUDetect.h"
 #include "Common/CommonPaths.h"
+#include "Common/Contains.h"
 #include "Common/FileUtil.h"
 #include "Common/Intrinsics.h"
 #include "Common/Logging/Log.h"
@@ -352,6 +353,8 @@ struct Frame
   u32 matched = 0;
   u32 blended = 0;
   u32 wrap_cuts = 0;
+  // Viewports whose camera cut while the scene's did not: their draws drawn as in the frame.
+  u32 viewport_cuts = 0;
   // The game camera's motion from the previous frame, per viewport (RetainedDraw::camera), and
   // the viewports that had draws to find it from.
   std::vector<CameraBlend> cameras;
@@ -471,6 +474,7 @@ struct Frame
     matched = 0;
     blended = 0;
     wrap_cuts = 0;
+    viewport_cuts = 0;
     cameras.clear();
     camera_groups = 0;
     camera_few = 0;
@@ -767,6 +771,7 @@ struct Stats
   u64 blended = 0;
   u64 wrap_cuts = 0;
   u64 camera_cuts = 0;
+  u64 viewport_cuts = 0;
   // Viewports with a camera motion found, of those with draws to find it from.
   u64 cameras = 0;
   u64 camera_groups = 0;
@@ -1144,7 +1149,8 @@ void LogStats()
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
         "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} jumps={} "
         "every other frame={} "
-        "pieces={:.1f} same-matrix={:.1f} wrap cuts={} camera cuts={} cameras={}/{} (game {}: "
+        "pieces={:.1f} same-matrix={:.1f} wrap cuts={} camera cuts={} viewport cuts={} "
+        "cameras={}/{} (game {}: "
         "estimate agreed {} differed {}; far {}; "
         "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
         "{:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms max={:.2f}ms | retained KiB "
@@ -1164,9 +1170,10 @@ void LogStats()
         st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
         st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
         st.meshes_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
-        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
-        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.viewport_cuts,
+        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2634,6 +2641,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   motions->assign(keys.size(), Affine{});
   rotations->assign(keys.size(), Affine{});
   frame.camera_groups = static_cast<u32>(keys.size());
+  std::vector<size_t> cut_groups;
   for (size_t g = 0; g < keys.size() && frame.cameras.size() < 127; ++g)
   {
     CameraEstimateReport report;
@@ -2706,7 +2714,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       travel.cuts = 0;
       if (IsCameraJump(estimate->motion, scene_distance))
       {
-        *cut = true;
+        cut_groups.push_back(g);
         continue;
       }
       (*motions)[g] = estimate->motion;
@@ -2725,7 +2733,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     if (camera_cut && !known)
     {
       s_state.camera_travel.erase(keys[g]);
-      *cut = true;
+      cut_groups.push_back(g);
       continue;
     }
     // The frames after a cut are compared with the travel before it (a cut can take two frames
@@ -2734,14 +2742,14 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     if (camera_cut && known && travel.cuts < 2)
     {
       ++travel.cuts;
-      *cut = true;
+      cut_groups.push_back(g);
       continue;
     }
     travel.motion = estimate->motion;
     travel.cuts = 0;
     if (camera_cut)
     {
-      *cut = true;
+      cut_groups.push_back(g);
       continue;
     }
     (*motions)[g] = estimate->motion;
@@ -2750,6 +2758,35 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     rotation[3] = rotation[7] = rotation[11] = 0.0f;
     camera_of_group[g] = static_cast<s8>(frame.cameras.size());
     frame.cameras.push_back(blend);
+  }
+  // A viewport whose camera cut: the frame's cut when it holds the scene (the most draws). Another
+  // pass is drawn as in the frame, alone: Super Mario Sunshine renders 24 draws to a texture with a
+  // camera that steps 150 units every 40 frames, and the whole picture went without its blends for
+  // two frames each time, with the playback clock started again.
+  if (!cut_groups.empty())
+  {
+    std::vector<u32> draws_of(keys.size(), 0);
+    for (const RetainedDraw& d : frame.draws)
+    {
+      const auto it = std::ranges::find(keys, ViewportKey(d));
+      if (d.interpolable && it != keys.end())
+        ++draws_of[it - keys.begin()];
+    }
+    const u32 most = std::ranges::max(draws_of);
+    *cut = std::ranges::any_of(cut_groups, [&](size_t g) { return draws_of[g] >= most; });
+    if (!*cut)
+    {
+      for (RetainedDraw& d : frame.draws)
+      {
+        const auto it = std::ranges::find(keys, ViewportKey(d));
+        if (d.interpolable && it != keys.end() &&
+            Common::Contains(cut_groups, static_cast<size_t>(it - keys.begin())))
+        {
+          d.interpolable = false;
+        }
+      }
+      frame.viewport_cuts = static_cast<u32>(cut_groups.size());
+    }
   }
   for (RetainedDraw& d : frame.draws)
   {
@@ -4845,6 +4882,7 @@ void CompleteMatch()
   st.matched += frame.matched;
   st.blended += frame.blended;
   st.wrap_cuts += frame.wrap_cuts;
+  st.viewport_cuts += frame.viewport_cuts;
   st.cameras += frame.cameras.size();
   st.vertex_blended += frame.vertex_blended;
   st.followers += frame.followers;
