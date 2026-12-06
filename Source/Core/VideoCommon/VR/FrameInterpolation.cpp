@@ -152,6 +152,12 @@ struct RetainedDraw
   u64 mesh_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
+  // Orthographic, drawn as the game draws it (any such draw on a monitor; in VR, the render-target
+  // route): it may be a pass of a 3D scene into a texture (MarkTexturePasses).
+  bool native_orthographic = false;
+  // Seen orthographically in a pass the game copies to a texture: a shadow map rendered from the
+  // light (MarkTexturePasses). It blends by its own two matrices, without a camera.
+  bool texture_pass = false;
   // Detect Skybox's verdict (VR: GeometryShaderManager), IsSkybox.
   bool skybox = false;
   // Its partner's vertex block (Frame::previous_vs_blocks), -1: none. On a monitor the game's
@@ -436,6 +442,8 @@ struct Frame
   u32 named_paired = 0;
   // Draws paired with a partner in another pipeline state (MatchEntry::mesh).
   u32 state_changes = 0;
+  // Draws of orthographic passes into a texture (RetainedDraw::texture_pass).
+  u32 texture_passes = 0;
   // Meshes the game transforms itself listed anew in place (ReorderedInPlace): kept still.
   u32 reordered = 0;
   // Draws of effects drawn around a point of their own (InterpolationScopes anchors), and of those
@@ -522,6 +530,7 @@ struct Frame
     named = 0;
     named_paired = 0;
     state_changes = 0;
+    texture_passes = 0;
     reordered = 0;
     anchors = 0;
     anchors_moved = 0;
@@ -805,6 +814,7 @@ struct Stats
   u64 named = 0;
   u64 named_paired = 0;
   u64 state_changes = 0;
+  u64 texture_passes = 0;
   u64 reordered = 0;
   u64 anchors = 0;
   u64 anchors_moved = 0;
@@ -1146,7 +1156,8 @@ void LogStats()
         OPENXR,
         "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
         "avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} interpolable={:.0f} "
-        "matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} stretch last={} "
+        "texture passes={:.1f} matched={:.0f} blended={:.0f} vertex blends={:.1f} turned={:.1f} "
+        "stretch last={} "
         "pivots={:.1f} "
         "shape "
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
@@ -1168,18 +1179,18 @@ void LogStats()
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
-        st.interpolable / frames, st.matched / frames, st.blended / frames,
-        st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits, st.pivots / frames,
-        st.shape_changes, st.reordered, st.followers / frames, st.layers / frames,
-        st.settled_layers / frames, st.scoped_draws / frames, st.scope_points / frames,
-        st.scopes_unbalanced, st.named / frames, st.named_paired / frames, st.characters / frames,
-        st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
-        st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
-        st.meshes_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.state_changes, st.wrap_cuts, st.camera_cuts,
-        st.viewport_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.interpolable / frames, st.texture_passes / frames, st.matched / frames,
+        st.blended / frames, st.vertex_blended / frames, st.vertex_turns / frames, st.left_splits,
+        st.pivots / frames, st.shape_changes, st.reordered, st.followers / frames,
+        st.layers / frames, st.settled_layers / frames, st.scoped_draws / frames,
+        st.scope_points / frames, st.scopes_unbalanced, st.named / frames, st.named_paired / frames,
+        st.characters / frames, st.character_parts / frames, st.character_pairs,
+        st.character_unplaced, st.character_steps, st.anchors / frames, st.anchors_moved / frames,
+        st.sprite_meshes / frames, st.meshes_followed / frames, st.rewritten / frames, st.jumps,
+        st.every_other_frame, st.pieces / frames, st.mapped / frames, st.state_changes,
+        st.wrap_cuts, st.camera_cuts, st.viewport_cuts, st.cameras, st.camera_groups,
+        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
+        st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -2194,8 +2205,8 @@ std::vector<float> PositionsOf(const RetainedDraw& draw)
 // vertices is then the camera's when it stands still), and not a skybox.
 bool ShowsCamera(const RetainedDraw& d)
 {
-  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) && d.proxy_scale == 0 &&
-         (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
+  return d.interpolable && !d.texture_pass && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+         d.proxy_scale == 0 && (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
 }
 
 // The pieces of a small mesh the game moved by rewriting their vertices, under a matrix that is
@@ -2314,7 +2325,7 @@ std::optional<ViewDraws> MostViewDraws(const std::vector<ViewDraws>& found)
 // caves: walls 50 units away, the origin 31000).
 bool CanShowView(const RetainedDraw& d)
 {
-  return d.interpolable && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+  return d.interpolable && !d.texture_pass && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
          d.cpu_vertices.empty();
 }
 
@@ -2796,7 +2807,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   }
   for (RetainedDraw& d : frame.draws)
   {
-    if (!d.interpolable)
+    if (!d.interpolable || d.texture_pass)
       continue;
     const auto it = std::ranges::find(keys, ViewportKey(d));
     if (it != keys.end())
@@ -2806,7 +2817,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   for (size_t i = 0; i < previous.draws.size(); ++i)
   {
     const RetainedDraw& d = previous.draws[i];
-    if (!d.interpolable)
+    if (!d.interpolable || d.texture_pass)
       continue;
     const auto it = std::ranges::find(keys, ViewportKey(d));
     if (it != keys.end() && camera_of_group[it - keys.begin()] >= 0)
@@ -3384,6 +3395,61 @@ bool ShownEveryOtherFrame(const Frame& previous, const RetainedDraw& draw,
       return true;
   }
   return false;
+}
+
+// The draws of orthographic passes into a texture (RetainedDraw::texture_pass): a draw seen
+// orthographically and drawn as the game draws it (native_orthographic), with a matrix of its own,
+// whose viewport lies in the rectangle of a later EFB copy to a texture smaller than the picture
+// (before the next full clear). Skyward Sword renders Link from the light into a 256x256 corner,
+// copies it, and projects it onto the ground with a texture matrix that replays blend: kept as in
+// the frame, the silhouette had moved within the light's view (the camera lags Link), and the
+// shadow jittered when he ran sideways. Blended by its own two matrices, it takes the halfway pose
+// in the light's view, which the halfway projection on the ground expects.
+void MarkTexturePasses(Frame& frame)
+{
+  frame.texture_passes = 0;
+  if (!frame.xfb || frame.copies.empty())
+    return;
+  const MathUtil::Rectangle<int>& picture = frame.xfb->resolve_rect;
+  const double picture_area = static_cast<double>(picture.GetWidth()) * picture.GetHeight();
+  std::vector<u32> pending;
+  for (const Command& command : frame.commands)
+  {
+    if (command.kind == CommandKind::FullClear)
+    {
+      pending.clear();
+    }
+    else if (command.kind == CommandKind::Draw)
+    {
+      const RetainedDraw& d = frame.draws[command.index];
+      if (d.native_orthographic && !IsViewSpaceMesh(d))
+        pending.push_back(command.index);
+    }
+    else if (command.kind == CommandKind::Copy)
+    {
+      const MathUtil::Rectangle<int>& rect = frame.copies[command.index].resolve_rect;
+      if (static_cast<double>(rect.GetWidth()) * rect.GetHeight() >= 0.9 * picture_area)
+        continue;
+      std::erase_if(pending, [&frame, &rect](u32 index) {
+        RetainedDraw& d = frame.draws[index];
+        const AbstractGfx::ViewportAndScissor& vp = d.viewport;
+        const float x0 = std::min(vp.viewport_x, vp.viewport_x + vp.viewport_width);
+        const float x1 = std::max(vp.viewport_x, vp.viewport_x + vp.viewport_width);
+        const float y0 = std::min(vp.viewport_y, vp.viewport_y + vp.viewport_height);
+        const float y1 = std::max(vp.viewport_y, vp.viewport_y + vp.viewport_height);
+        constexpr float SLACK = 1.0f;
+        if (x0 < rect.left - SLACK || y0 < rect.top - SLACK || x1 > rect.right + SLACK ||
+            y1 > rect.bottom + SLACK)
+        {
+          return false;
+        }
+        d.texture_pass = true;
+        d.interpolable = true;
+        ++frame.texture_passes;
+        return true;
+      });
+    }
+  }
 }
 
 // Returns false when the frame does not continue the previous one (a camera cut).
@@ -4714,6 +4780,11 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   const float route = draw.gs.stereoparams[3];
   draw.interpolable = route > 0.5f && route < 1.5f;
   draw.skybox = draw.gs.stereoparams[2] < 0.5f;
+  {
+    const VSBlock& block = frame.vs_blocks[draw.vs_block];
+    const bool orthographic = block.projection[3][3] != 0.0f;
+    draw.native_orthographic = orthographic && (s.desktop ? !input.overlay : route == 0.0f);
+  }
   if (s.desktop)
   {
     // On a monitor there are no VR routes: the scene is what the game draws in perspective
@@ -5109,6 +5180,7 @@ void Seal(bool ends_frame)
   frame.engine_cuts = InterpolationCameraSource::GetCutRule();
   frame.points = std::move(scope_points);
   frame.scopes_unbalanced = scopes_unbalanced;
+  MarkTexturePasses(frame);
   // The frame sealed before: its match done (long ago, normally) before it is read again.
   WaitForMatch();
 
@@ -5118,6 +5190,7 @@ void Seal(bool ends_frame)
   st.clears = frame.clears.size();
   st.interpolable +=
       std::ranges::count_if(frame.draws, [](const RetainedDraw& d) { return d.interpolable; });
+  st.texture_passes += frame.texture_passes;
   st.pieces += frame.pieces;
   if (frame.unsafe != UnsafeReason::None)
   {
