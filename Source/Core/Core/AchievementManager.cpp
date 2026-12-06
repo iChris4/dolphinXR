@@ -716,6 +716,13 @@ void AchievementManager::DoState(PointerWrap& p)
 {
   if (!m_client || !Config::Get(Config::RA_ENABLED))
     return;
+  // A state saved while achievements were off ends before their block. Load it rather than fail
+  // the whole load, and reset the achievements' progress, as rcheevos does for a state without it.
+  if (p.IsReadMode() && p.IsAtEnd())
+  {
+    rc_client_deserialize_progress_sized(m_client, nullptr, 0);
+    return;
+  }
   size_t size = 0;
   if (!p.IsReadMode())
     size = rc_client_progress_size(m_client);

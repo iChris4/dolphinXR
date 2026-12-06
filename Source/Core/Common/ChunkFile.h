@@ -62,6 +62,9 @@ public:
   bool IsWriteMode() const { return m_mode == Mode::Write; }
   bool IsMeasureMode() const { return m_mode == Mode::Measure; }
   bool IsVerifyMode() const { return m_mode == Mode::Verify; }
+  // Whether the whole buffer has been used: an optional block at the end of a state can be
+  // skipped when the state was saved without it.
+  bool IsAtEnd() const { return *m_ptr_current >= m_ptr_end; }
 
   template <typename K, class V>
   void Do(std::map<K, V>& x)
