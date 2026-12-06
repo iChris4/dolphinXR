@@ -482,6 +482,8 @@ struct Frame
   bool cut = false;
   // Diagnostics were asked for it (RequestDiagnostics): their id.
   u64 diagnostics_id = 0;
+  // Recorded during a diagnostics sequence (StartDiagnosticsSequence).
+  bool in_sequence = false;
   u32 matched = 0;
   u32 blended = 0;
   u32 wrap_cuts = 0;
@@ -612,6 +614,7 @@ struct Frame
     continuous = false;
     cut = false;
     diagnostics_id = 0;
+    in_sequence = false;
     matched = 0;
     blended = 0;
     wrap_cuts = 0;
@@ -985,6 +988,17 @@ struct Stats
   u32 display_late = 0;
 };
 
+// A diagnostics sequence's request and sink, set from any thread (s_sequence_mutex); the video
+// thread reads them again when the generation changes.
+struct SequenceSetup
+{
+  DiagnosticsRequest request;
+  DiagnosticsSink sink;
+};
+std::mutex s_sequence_mutex;
+std::shared_ptr<const SequenceSetup> s_sequence_setup;
+std::atomic<u64> s_sequence_generation{0};
+
 struct State
 {
   // Frame interpolation is on and possible (config, backend, session).
@@ -1084,6 +1098,12 @@ struct State
   DiagnosticsRequest diagnostics;
   u64 diagnostics_id = 0;
   bool diagnostics_ready = false;
+  // A diagnostics sequence (StartDiagnosticsSequence): its setup as last read (generation), the
+  // sealed frame waiting for its diagnostics, the sequence number of the last frame given.
+  std::shared_ptr<const SequenceSetup> sequence_setup;
+  u64 sequence_generation = 0;
+  bool sequence_ready = false;
+  u64 sequence_last_given = 0;
 };
 
 State s_state;
@@ -1196,12 +1216,29 @@ void ResetFrames()
   s.sealed_frame->Reset();
   s.previous_frame->Reset();
   s.sealed_valid = false;
+  s.sequence_ready = false;
+}
+
+// The diagnostics sequence (StartDiagnosticsSequence) as last set, read again when it changed;
+// nullptr when none runs.
+const SequenceSetup* CurrentSequence()
+{
+  State& s = s_state;
+  if (s_sequence_generation.load(std::memory_order_acquire) != s.sequence_generation)
+  {
+    std::lock_guard lock(s_sequence_mutex);
+    s.sequence_setup = s_sequence_setup;
+    s.sequence_generation = s_sequence_generation.load(std::memory_order_relaxed);
+    s.sequence_last_given = 0;
+  }
+  return s.sequence_setup.get();
 }
 
 void BeginRecording()
 {
   State& s = s_state;
   s.recording_frame->Reset();
+  s.recording_frame->in_sequence = CurrentSequence() != nullptr;
   s.recording = true;
   g_vertex_manager->MarkRetainedFrameStart();
   // The first draw uploads every constant block again, inside the frame's retained data.
@@ -5587,89 +5624,127 @@ std::string DescribeFrame(const Frame& frame)
   return text;
 }
 
-// The diagnostics of the sealed frame (RequestDiagnostics), its match done: its draws, then the
-// replays at the weights asked for, read back.
+// The diagnostics of the sealed frame, its match done: its draws, its pictures ("previous" with
+// include_previous), then the replays at the weights asked for, read back.
+std::shared_ptr<FrameDiagnostics> DrawDiagnostics(const DiagnosticsRequest& request,
+                                                  bool include_previous)
+{
+  State& s = s_state;
+  const Frame& frame = *s.sealed_frame;
+  auto diagnostics = std::make_shared<FrameDiagnostics>();
+  diagnostics->sequence = frame.sequence;
+  diagnostics->blended = s.sealed_valid && frame.continuous;
+  diagnostics->summary = DescribeFrame(frame);
+  if (request.draws)
+  {
+    diagnostics->draws.reserve(frame.draws.size());
+    for (const RetainedDraw& d : frame.draws)
+    {
+      const u32 last = d.pieces.empty() ? d.draw_index : d.pieces.back().draw_index;
+      diagnostics->draws.push_back(
+          {.first_index = d.draw_index, .last_index = last, .text = DescribeDraw(frame, d)});
+    }
+  }
+  if (!request.images)
+    return diagnostics;
+
+  const auto add = [&](const std::string& name, float weight, const AbstractTexture& texture,
+                       const MathUtil::Rectangle<int>& rect) {
+    AgentCapture::EyeCapture eyes =
+        AgentCapture::ReadTextureImages(texture, rect, request.max_width, true, request.right_eye);
+    if (!eyes.error.empty() && diagnostics->error.empty())
+      diagnostics->error = fmt::format("{}: {}", name, eyes.error);
+    for (AgentCapture::EyeImage& eye : eyes.images)
+    {
+      diagnostics->images.push_back({.name = name,
+                                     .weight = weight,
+                                     .layer = eye.layer,
+                                     .width = eye.width,
+                                     .height = eye.height,
+                                     .rgb = std::move(eye.rgb)});
+    }
+  };
+  MathUtil::Rectangle<int> shown =
+      g_presenter ? g_presenter->GetCurrentXFBRect() : MathUtil::Rectangle<int>{};
+  const auto rect_of = [&shown](const AbstractTexture& texture) {
+    MathUtil::Rectangle<int> rect = shown;
+    if (rect.GetWidth() <= 0 || rect.GetHeight() <= 0 ||
+        rect.right > static_cast<int>(texture.GetWidth()) ||
+        rect.bottom > static_cast<int>(texture.GetHeight()))
+    {
+      rect = texture.GetRect();
+    }
+    return rect;
+  };
+  if (include_previous && frame.previous_xfb_entry && frame.previous_xfb_entry->texture)
+  {
+    const AbstractTexture& previous = *frame.previous_xfb_entry->texture;
+    add("previous", 0.0f, previous, rect_of(previous));
+  }
+  if (frame.xfb && frame.xfb->entry && frame.xfb->entry->texture && !request.draw_id_frame)
+  {
+    const AbstractTexture& game = *frame.xfb->entry->texture;
+    add("game", 1.0f, game, rect_of(game));
+  }
+  if (!s.sealed_valid)
+  {
+    if (diagnostics->error.empty())
+      diagnostics->error = "The frame cannot be drawn again: no replays.";
+    return diagnostics;
+  }
+  if (request.replays_only_when_blended && !frame.continuous)
+    return diagnostics;
+  const ReplayKind kind = s.desktop   ? ReplayKind::Desktop :
+                          s.self_test ? ReplayKind::SelfTest :
+                                        ReplayKind::Headset;
+  std::vector<float> weights = request.weights;
+  if (request.replay_frame)
+    weights.push_back(1.0f);
+  for (const float weight : weights)
+  {
+    const std::string name = weight >= 1.0f ? "frame" : fmt::format("w{:.2f}", weight);
+    const DiagnosticReplay replay{
+        .weight = weight,
+        .read = [&](const AbstractTexture& xfb, const MathUtil::Rectangle<int>& rect) {
+          add(name, weight, xfb, rect);
+        }};
+    if (!EncodeReplay(frame, kind, nullptr, &replay) && diagnostics->error.empty())
+      diagnostics->error = fmt::format("The replay at weight {:.2f} could not be drawn.", weight);
+  }
+  return diagnostics;
+}
+
+// The diagnostics asked for (RequestDiagnostics) of the sealed frame, published.
 void ServeDiagnostics()
 {
   State& s = s_state;
   s.diagnostics_ready = false;
-  const Frame& frame = *s.sealed_frame;
-  auto diagnostics = std::make_shared<FrameDiagnostics>();
-  diagnostics->id = frame.diagnostics_id;
+  std::shared_ptr<FrameDiagnostics> diagnostics = DrawDiagnostics(s.diagnostics, true);
+  diagnostics->id = s.sealed_frame->diagnostics_id;
   s.diagnostics_id = 0;
-  diagnostics->summary = DescribeFrame(frame);
-  diagnostics->draws.reserve(frame.draws.size());
-  for (const RetainedDraw& d : frame.draws)
-  {
-    const u32 last = d.pieces.empty() ? d.draw_index : d.pieces.back().draw_index;
-    diagnostics->draws.push_back(
-        {.first_index = d.draw_index, .last_index = last, .text = DescribeDraw(frame, d)});
-  }
-  const DiagnosticsRequest& request = s.diagnostics;
-  if (!s.sealed_valid)
-  {
-    diagnostics->error = "The frame cannot be drawn again: no images.";
-  }
-  else if (request.images)
-  {
-    const auto add = [&](const std::string& name, float weight, const AbstractTexture& texture,
-                         const MathUtil::Rectangle<int>& rect) {
-      AgentCapture::EyeCapture eyes =
-          AgentCapture::ReadTextureImages(texture, rect, request.max_width, true, true);
-      if (!eyes.error.empty() && diagnostics->error.empty())
-        diagnostics->error = fmt::format("{}: {}", name, eyes.error);
-      for (AgentCapture::EyeImage& eye : eyes.images)
-      {
-        diagnostics->images.push_back({.name = name,
-                                       .weight = weight,
-                                       .layer = eye.layer,
-                                       .width = eye.width,
-                                       .height = eye.height,
-                                       .rgb = std::move(eye.rgb)});
-      }
-    };
-    MathUtil::Rectangle<int> shown =
-        g_presenter ? g_presenter->GetCurrentXFBRect() : MathUtil::Rectangle<int>{};
-    const auto rect_of = [&shown](const AbstractTexture& texture) {
-      MathUtil::Rectangle<int> rect = shown;
-      if (rect.GetWidth() <= 0 || rect.GetHeight() <= 0 ||
-          rect.right > static_cast<int>(texture.GetWidth()) ||
-          rect.bottom > static_cast<int>(texture.GetHeight()))
-      {
-        rect = texture.GetRect();
-      }
-      return rect;
-    };
-    if (frame.previous_xfb_entry && frame.previous_xfb_entry->texture)
-    {
-      const AbstractTexture& previous = *frame.previous_xfb_entry->texture;
-      add("previous", 0.0f, previous, rect_of(previous));
-    }
-    if (frame.xfb && frame.xfb->entry && frame.xfb->entry->texture && !request.draw_id_frame)
-    {
-      const AbstractTexture& game = *frame.xfb->entry->texture;
-      add("game", 1.0f, game, rect_of(game));
-    }
-    const ReplayKind kind = s.desktop   ? ReplayKind::Desktop :
-                            s.self_test ? ReplayKind::SelfTest :
-                                          ReplayKind::Headset;
-    std::vector<float> weights = request.weights;
-    weights.push_back(1.0f);
-    for (const float weight : weights)
-    {
-      const std::string name = weight >= 1.0f ? "frame" : fmt::format("w{:.2f}", weight);
-      const DiagnosticReplay replay{
-          .weight = weight,
-          .read = [&](const AbstractTexture& xfb, const MathUtil::Rectangle<int>& rect) {
-            add(name, weight, xfb, rect);
-          }};
-      if (!EncodeReplay(frame, kind, nullptr, &replay) && diagnostics->error.empty())
-        diagnostics->error = fmt::format("The replay at weight {:.2f} could not be drawn.", weight);
-    }
-  }
   INFO_LOG_FMT(OPENXR, "VR frame interpolation: diagnostics of frame {} ({} draws, {} images).",
-               frame.sequence, diagnostics->draws.size(), diagnostics->images.size());
+               diagnostics->sequence, diagnostics->draws.size(), diagnostics->images.size());
   PublishDiagnostics(std::move(diagnostics));
+}
+
+// The sealed frame's diagnostics for the sequence, given to its sink.
+void ServeSequenceFrame()
+{
+  State& s = s_state;
+  s.sequence_ready = false;
+  const SequenceSetup* const sequence = CurrentSequence();
+  if (!sequence)
+    return;
+  // Kept alive while the sink runs, whatever Start/StopDiagnosticsSequence do meanwhile.
+  const std::shared_ptr<const SequenceSetup> keep = s.sequence_setup;
+  const u64 number = s.sealed_frame->sequence;
+  const bool include_previous = s.sequence_last_given == 0 || s.sequence_last_given + 1 != number;
+  std::shared_ptr<FrameDiagnostics> diagnostics =
+      DrawDiagnostics(sequence->request, include_previous);
+  diagnostics->id = number;
+  s.sequence_last_given = number;
+  if (sequence->sink)
+    sequence->sink(std::move(diagnostics));
 }
 }  // namespace
 
@@ -5782,6 +5857,10 @@ void Seal(bool ends_frame)
     g_vertex_manager->SealRetainedFrame();
   else
     g_vertex_manager->ClearRetainedFrames();
+  // A sequence's frame the game did not run long enough to draw: drawn now, before it goes (its
+  // match is done: WaitForMatch above; replays restore the game's state, as between chunks).
+  if (s.sequence_ready)
+    ServeSequenceFrame();
   // Diagnostics the game did not run long enough to draw (ServiceReplayRequest runs between FIFO
   // chunks): the frame goes now.
   if (s.diagnostics_ready)
@@ -5824,6 +5903,8 @@ void Seal(bool ends_frame)
   // The frame diagnostics were asked for: drawn once its match is done.
   if (frame.diagnostics_id != 0 && frame.diagnostics_id == s.diagnostics_id)
     s.diagnostics_ready = true;
+  if (frame.in_sequence)
+    s.sequence_ready = true;
   BeginRecording();
   UpdateAvailability();
   if (s.self_test && s.sealed_valid && now - s.last_self_test_dump_us >= LOG_INTERVAL_US)
@@ -5872,7 +5953,7 @@ void SetEmulationRunning(bool running)
 
 bool HasPendingRequest()
 {
-  return s_state.self_test_pending || s_state.diagnostics_ready ||
+  return s_state.self_test_pending || s_state.diagnostics_ready || s_state.sequence_ready ||
          (s_state.desktop && s_state.pacer.HasRequest()) ||
          (g_openxr && g_openxr->HasPendingReplayRequest());
 }
@@ -5897,6 +5978,8 @@ void ServiceReplayRequest()
     return;
   if (s.diagnostics_ready) [[unlikely]]
     ServeDiagnostics();
+  if (s.sequence_ready) [[unlikely]]
+    ServeSequenceFrame();
   if (s.self_test_pending) [[unlikely]]
   {
     s.self_test_pending = false;
@@ -6025,6 +6108,20 @@ std::shared_ptr<const FrameDiagnostics> GetLastDiagnostics()
 {
   std::lock_guard lock(s_published_mutex);
   return s_published_diagnostics;
+}
+
+void StartDiagnosticsSequence(const DiagnosticsRequest& request, DiagnosticsSink sink)
+{
+  std::lock_guard lock(s_sequence_mutex);
+  s_sequence_setup = std::make_shared<const SequenceSetup>(SequenceSetup{request, std::move(sink)});
+  s_sequence_generation.fetch_add(1, std::memory_order_release);
+}
+
+void StopDiagnosticsSequence()
+{
+  std::lock_guard lock(s_sequence_mutex);
+  s_sequence_setup.reset();
+  s_sequence_generation.fetch_add(1, std::memory_order_release);
 }
 
 std::string GetStatusText()

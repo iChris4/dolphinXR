@@ -5,6 +5,7 @@
 
 #include "DolphinQt/IssueReport/IssueReportWindow.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <QComboBox>
@@ -18,6 +19,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSlider>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -31,6 +33,7 @@
 #include "Core/System.h"
 #include "DolphinQt/IssueReport/ReportImageView.h"
 #include "DolphinQt/QtUtils/QueueOnObject.h"
+#include "VideoCommon/VR/AgentCapture.h"
 
 namespace
 {
@@ -43,6 +46,25 @@ QImage ToQImage(const IssueReport::Image& image)
 {
   return QImage(image.rgb.data(), static_cast<int>(image.width), static_cast<int>(image.height),
                 static_cast<qsizetype>(image.width) * 3, QImage::Format_RGB888)
+      .copy();
+}
+
+// A recording frame's JPEG (Qt may have no JPEG plugin: stb reads it, as it wrote it).
+QImage LoadFramePicture(const std::string& path)
+{
+  std::string data;
+  if (!File::ReadFileToString(path, data))
+    return {};
+  std::vector<u8> rgb;
+  u32 width = 0;
+  u32 height = 0;
+  if (!VR::AgentCapture::DecodeImage(std::vector<u8>(data.begin(), data.end()), &rgb, &width,
+                                     &height))
+  {
+    return {};
+  }
+  return QImage(rgb.data(), static_cast<int>(width), static_cast<int>(height),
+                static_cast<qsizetype>(width) * 3, QImage::Format_RGB888)
       .copy();
 }
 
@@ -78,8 +100,14 @@ IssueReportWindow::IssueReportWindow(QWidget* parent) : QWidget(parent)
   resize(1280, 760);
 }
 
+bool IssueReportWindow::TimelineItem::operator==(const TimelineItem& other) const
+{
+  return image == other.image && (image >= 0 || (frame == other.frame && percent == other.percent));
+}
+
 IssueReportWindow::~IssueReportWindow()
 {
+  StopRenderingFrames();
   if (m_thread.joinable())
     m_thread.join();
   if (m_capture)
@@ -131,14 +159,69 @@ void IssueReportWindow::CreateWidgets()
   m_picture->setToolTip(
       tr("The screenshot, and how frame interpolation draws the frames around it: the frame "
          "before, in-between pictures, and the next frame drawn again. Pins find their draw in "
-         "the next frame (its draw-ID map), one frame after the screenshot."));
+         "the next frame (its draw-ID map), one frame after the screenshot. With a recording, "
+         "its frames come first: every game frame and frame interpolation's pictures between "
+         "them."));
   picture_row->addWidget(new QLabel(tr("Picture:")));
   picture_row->addWidget(m_picture, 1);
   picture_layout->addLayout(picture_row);
   m_view = new ReportImageView;
   picture_layout->addWidget(m_view, 1);
+
+  auto* const navigation = new QHBoxLayout;
+  const auto make_step_button = [this](const QString& text, const QString& tooltip, bool repeat) {
+    auto* const button = new QPushButton(text);
+    button->setToolTip(tooltip);
+    button->setFixedWidth(fontMetrics().horizontalAdvance(QStringLiteral(">>|")) + 24);
+    // Held down, it plays the pictures.
+    button->setAutoRepeat(repeat);
+    button->setAutoRepeatInterval(60);
+    return button;
+  };
+  m_first = make_step_button(QStringLiteral("|<"), tr("The first picture (Home)."), false);
+  m_previous_frame = make_step_button(
+      QStringLiteral("<<"),
+      tr("The previous game frame, without frame interpolation's pictures (Shift+Left)."), true);
+  m_previous = make_step_button(
+      QStringLiteral("<"),
+      tr("The previous picture, frame interpolation's included (Left, once the picture is "
+         "clicked). Hold it to play backwards."),
+      true);
+  m_next = make_step_button(QStringLiteral(">"),
+                            tr("The next picture, frame interpolation's included (Right). Hold "
+                               "it to play."),
+                            true);
+  m_next_frame = make_step_button(
+      QStringLiteral(">>"),
+      tr("The next game frame, without frame interpolation's pictures (Shift+Right)."), true);
+  m_last = make_step_button(QStringLiteral(">|"), tr("The last picture (End)."), false);
+  m_slider = new QSlider(Qt::Horizontal);
+  m_slider->setToolTip(tr("Every picture: the recording's frames, then the capture's."));
+  navigation->addWidget(m_first);
+  navigation->addWidget(m_previous_frame);
+  navigation->addWidget(m_previous);
+  navigation->addWidget(m_slider, 1);
+  navigation->addWidget(m_next);
+  navigation->addWidget(m_next_frame);
+  navigation->addWidget(m_last);
+  picture_layout->addLayout(navigation);
+  m_position_label = new QLabel;
+  m_position_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  picture_layout->addWidget(m_position_label);
+  auto* const frames_row = new QHBoxLayout;
+  m_frames_status = new QLabel;
+  m_frames_status->setWordWrap(true);
+  m_stop_frames = new QPushButton(tr("Stop"));
+  m_stop_frames->setToolTip(tr("Stops drawing the recording's frames (the ones drawn are kept) "
+                               "and goes back to the capture."));
+  frames_row->addWidget(m_frames_status, 1);
+  frames_row->addWidget(m_stop_frames);
+  picture_layout->addLayout(frames_row);
+
   auto* const hint = new QLabel(tr("Click to pin a point, drag to pin a box. Click a pin to "
-                                   "select it (its draw turns pink), right click to remove it."));
+                                   "select it (its draw turns pink), right click to remove it. "
+                                   "Left/Right: the previous or next picture (Shift: game "
+                                   "frames)."));
   hint->setWordWrap(true);
   picture_layout->addWidget(hint);
   splitter->addWidget(picture_side);
@@ -249,7 +332,23 @@ void IssueReportWindow::ConnectWidgets()
   connect(m_capture_button, &QPushButton::clicked, this, &IssueReportWindow::StartCapture);
   connect(m_record_button, &QPushButton::clicked, this, &IssueReportWindow::ToggleRecording);
   connect(m_record_timer, &QTimer::timeout, this, &IssueReportWindow::UpdateRecordingStatus);
-  connect(m_picture, &QComboBox::currentIndexChanged, this, &IssueReportWindow::ShowImage);
+  connect(m_picture, &QComboBox::currentIndexChanged, this, &IssueReportWindow::OnPictureChosen);
+  connect(m_first, &QPushButton::clicked, this, [this] { Step(-2, false); });
+  connect(m_previous_frame, &QPushButton::clicked, this, [this] { Step(-1, true); });
+  connect(m_previous, &QPushButton::clicked, this, [this] { Step(-1, false); });
+  connect(m_next, &QPushButton::clicked, this, [this] { Step(1, false); });
+  connect(m_next_frame, &QPushButton::clicked, this, [this] { Step(1, true); });
+  connect(m_last, &QPushButton::clicked, this, [this] { Step(2, false); });
+  connect(m_slider, &QSlider::valueChanged, this, [this](int value) {
+    if (!m_updating_position)
+      ShowPosition(value);
+  });
+  connect(m_view, &ReportImageView::StepRequested, this, &IssueReportWindow::Step);
+  connect(m_stop_frames, &QPushButton::clicked, this, [this] {
+    m_stop_frames_flag = true;
+    m_stop_frames->setEnabled(false);
+    m_frames_status->setText(tr("Stopping: going back to the capture..."));
+  });
   connect(m_view, &ReportImageView::PointPinned, this,
           [this](QPointF point) { AddPin(point, std::nullopt); });
   connect(m_view, &ReportImageView::BoxPinned, this,
@@ -283,6 +382,11 @@ void IssueReportWindow::StartCapture()
 {
   if (m_capturing)
     return;
+  if (m_rendering_frames)
+  {
+    m_status->setText(tr("The recording's frames are being drawn: Stop them first."));
+    return;
+  }
   m_tabs->setCurrentIndex(0);
   if (!Core::IsRunning(Core::System::GetInstance()))
   {
@@ -328,6 +432,12 @@ void IssueReportWindow::ToggleRecording()
 {
   if (m_capturing)
     return;
+  if (m_rendering_frames)
+  {
+    show();
+    m_status->setText(tr("The recording's frames are being drawn: Stop them first."));
+    return;
+  }
   if (IssueReport::IsRecording())
     StopRecordingAndCapture();
   else
@@ -456,12 +566,16 @@ void IssueReportWindow::OnCaptureDone(std::shared_ptr<IssueReport::Capture> capt
   if (m_capture->recording)
   {
     text += QStringLiteral("\n") +
-            tr("With a recording of %1 s before it.").arg(m_capture->recording->seconds, 0, 'f', 1);
+            tr("With a recording of %1 s before it: its frames are drawn again below, one by one "
+               "(the game replays the recording, then comes back here).")
+                .arg(m_capture->recording->seconds, 0, 'f', 1);
   }
   for (const std::string& warning : m_capture->warnings)
     text += QStringLiteral("\n") + tr("Not captured: %1").arg(ToQString(warning));
   m_status->setText(text);
   m_title->setFocus();
+  if (m_capture->recording)
+    StartRenderingFrames();
 }
 
 void IssueReportWindow::SetCapture(std::shared_ptr<IssueReport::Capture> capture)
@@ -474,9 +588,57 @@ void IssueReportWindow::SetCapture(std::shared_ptr<IssueReport::Capture> capture
   m_where->clear();
   m_what_wrong->clear();
   m_expected->clear();
+  m_frames.clear();
+  m_frames_summary.reset();
+  m_frames_status->clear();
+  m_last_recording_item.reset();
+  m_eye = 0;
+  m_position = -1;
 
-  m_picture->blockSignals(true);
+  RebuildTimeline();
+  // The screenshot first.
+  const auto screenshot =
+      std::ranges::find_if(m_timeline, [](const TimelineItem& item) { return item.image >= 0; });
+  ShowPosition(screenshot != m_timeline.end() ? static_cast<int>(screenshot - m_timeline.begin()) :
+                                                0);
+  UpdateButtons();
+}
+bool IssueReportWindow::HasUnsavedWork() const
+{
+  if (!m_capture || m_saved)
+    return false;
+  return !m_pins.empty() || !m_title->text().isEmpty() || !m_where->text().isEmpty() ||
+         !m_what_wrong->toPlainText().isEmpty() || !m_expected->toPlainText().isEmpty();
+}
+
+void IssueReportWindow::RebuildTimeline()
+{
+  const std::optional<TimelineItem> shown =
+      GetShownItem() ? std::optional<TimelineItem>(*GetShownItem()) : std::nullopt;
+  m_timeline.clear();
+  for (size_t f = 0; f < m_frames.size(); ++f)
+  {
+    m_timeline.push_back({.frame = f});
+    for (const auto& between : m_frames[f].between)
+      m_timeline.push_back({.frame = f, .percent = between.first});
+  }
+  if (m_capture)
+  {
+    for (size_t i = 0; i < m_capture->images.size(); ++i)
+    {
+      if (m_capture->images[i].eye == m_eye)
+        m_timeline.push_back({.image = static_cast<int>(i)});
+    }
+  }
+
+  m_updating_position = true;
   m_picture->clear();
+  if (!m_frames.empty() || m_rendering_frames)
+  {
+    m_picture->addItem(
+        tr("Recording, frame by frame (%1 frames)").arg(static_cast<qulonglong>(m_frames.size())),
+        -1);
+  }
   if (m_capture)
   {
     for (size_t i = 0; i < m_capture->images.size(); ++i)
@@ -488,43 +650,303 @@ void IssueReportWindow::SetCapture(std::shared_ptr<IssueReport::Capture> capture
       m_picture->addItem(label, static_cast<int>(i));
     }
   }
-  m_picture->blockSignals(false);
-  ShowImage(m_picture->currentIndex());
-  UpdatePins();
-  UpdateButtons();
-}
+  m_slider->setRange(0, std::max(0, static_cast<int>(m_timeline.size()) - 1));
+  m_updating_position = false;
 
-bool IssueReportWindow::HasUnsavedWork() const
-{
-  if (!m_capture || m_saved)
-    return false;
-  return !m_pins.empty() || !m_title->text().isEmpty() || !m_where->text().isEmpty() ||
-         !m_what_wrong->toPlainText().isEmpty() || !m_expected->toPlainText().isEmpty();
-}
-
-void IssueReportWindow::ShowImage(int index)
-{
-  if (!m_capture || index < 0)
+  int position = m_position;
+  if (shown)
   {
+    const auto it = std::ranges::find(m_timeline, *shown);
+    position = it != m_timeline.end() ? static_cast<int>(it - m_timeline.begin()) : -1;
+  }
+  ShowPosition(position);
+}
+
+const IssueReportWindow::TimelineItem* IssueReportWindow::GetShownItem() const
+{
+  if (m_position < 0 || m_position >= static_cast<int>(m_timeline.size()))
+    return nullptr;
+  return &m_timeline[m_position];
+}
+
+void IssueReportWindow::ShowPosition(int position)
+{
+  if (!m_capture || m_timeline.empty())
+  {
+    m_position = -1;
     m_view->SetImage({});
+    m_view->SetPlaceholder({});
     m_view->SetHighlight({});
     m_view->SetPins({}, 0);
+    m_position_label->clear();
+    m_slider->setEnabled(false);
+    for (QPushButton* button :
+         {m_first, m_previous_frame, m_previous, m_next, m_next_frame, m_last})
+    {
+      button->setEnabled(false);
+    }
     return;
   }
-  const int image_index = m_picture->itemData(index).toInt();
-  m_view->SetImage(ToQImage(m_capture->images[image_index]));
+  m_position = std::clamp(position, 0, static_cast<int>(m_timeline.size()) - 1);
+  const TimelineItem& item = m_timeline[m_position];
+  if (item.image >= 0)
+  {
+    m_view->SetPlaceholder({});
+    m_view->SetImage(ToQImage(m_capture->images[item.image]));
+  }
+  else
+  {
+    m_last_recording_item = item;
+    const IssueReport::RecordedFrame& frame = m_frames[item.frame];
+    std::string file = frame.file;
+    if (item.percent != 0)
+    {
+      const auto it = std::ranges::find_if(
+          frame.between, [&item](const auto& between) { return between.first == item.percent; });
+      file = it != frame.between.end() ? it->second : std::string();
+    }
+    QImage image;
+    if (!file.empty())
+      image = LoadFramePicture(m_capture->folder + "/recording/frames/" + file);
+    m_view->SetPlaceholder(
+        tr("No picture for frame %1: %2")
+            .arg(frame.number)
+            .arg(frame.error.empty() ? tr("the file cannot be read") : ToQString(frame.error)));
+    m_view->SetImage(std::move(image));
+  }
+
+  m_updating_position = true;
+  m_slider->setEnabled(m_timeline.size() > 1);
+  m_slider->setValue(m_position);
+  const int combo = m_picture->findData(item.image >= 0 ? item.image : -1);
+  if (combo >= 0)
+    m_picture->setCurrentIndex(combo);
+  m_updating_position = false;
+  const bool at_start = m_position == 0;
+  const bool at_end = m_position + 1 >= static_cast<int>(m_timeline.size());
+  m_first->setEnabled(!at_start);
+  m_previous_frame->setEnabled(!at_start);
+  m_previous->setEnabled(!at_start);
+  m_next->setEnabled(!at_end);
+  m_next_frame->setEnabled(!at_end);
+  m_last->setEnabled(!at_end);
+  m_position_label->setText(DescribePosition());
   UpdatePins();
 }
 
+void IssueReportWindow::Step(int delta, bool frames_only)
+{
+  if (m_timeline.empty())
+    return;
+  if (delta <= -2 || delta >= 2)
+  {
+    ShowPosition(delta < 0 ? 0 : static_cast<int>(m_timeline.size()) - 1);
+    return;
+  }
+  int position = m_position + delta;
+  while (frames_only && position >= 0 && position < static_cast<int>(m_timeline.size()) &&
+         m_timeline[position].percent != 0)
+  {
+    position += delta;
+  }
+  if (position >= 0 && position < static_cast<int>(m_timeline.size()))
+    ShowPosition(position);
+}
+
+void IssueReportWindow::OnPictureChosen(int combo_index)
+{
+  if (m_updating_position || !m_capture || combo_index < 0)
+    return;
+  const int image = m_picture->itemData(combo_index).toInt();
+  TimelineItem target;
+  if (image < 0)
+  {
+    if (m_frames.empty())
+      return;
+    target = m_last_recording_item.value_or(TimelineItem{.frame = m_frames.size() - 1});
+  }
+  else
+  {
+    target.image = image;
+    if (m_capture->images[image].eye != m_eye)
+    {
+      m_eye = m_capture->images[image].eye;
+      RebuildTimeline();
+    }
+  }
+  const auto it = std::ranges::find(m_timeline, target);
+  if (it != m_timeline.end())
+    ShowPosition(static_cast<int>(it - m_timeline.begin()));
+}
+
+bool IssueReportWindow::IsPinShown(const IssueReport::Pin& pin) const
+{
+  const TimelineItem* item = GetShownItem();
+  if (!m_capture || !item)
+    return false;
+  if (item->image >= 0)
+    return pin.frame < 0 && pin.eye == m_capture->images[item->image].eye;
+  return pin.frame == static_cast<s64>(m_frames[item->frame].number) &&
+         pin.percent == item->percent;
+}
+
+QString IssueReportWindow::DescribePosition() const
+{
+  const TimelineItem* item = GetShownItem();
+  if (!m_capture || !item)
+    return {};
+  const QString count = QStringLiteral("%1 / %2").arg(m_position + 1).arg(m_timeline.size());
+  if (item->image >= 0)
+  {
+    QString text =
+        tr("%1 - the capture: %2").arg(count).arg(ToQString(m_capture->images[item->image].label));
+    if (!m_frames.empty())
+      text += tr(" (after the recording)");
+    return text;
+  }
+  const IssueReport::RecordedFrame& frame = m_frames[item->frame];
+  const QString of =
+      m_rendering_frames ? tr("%1 so far").arg(m_frames.size()) : QString::number(m_frames.size());
+  if (item->percent != 0)
+  {
+    return tr("%1 - recording frame %2 + %3 %: drawn by frame interpolation towards frame %4 "
+              "(%5 s)")
+        .arg(count)
+        .arg(frame.number)
+        .arg(item->percent)
+        .arg(frame.number + 1)
+        .arg(frame.seconds, 0, 'f', 2);
+  }
+  QString text = tr("%1 - recording frame %2 of %3 (%4 s)")
+                     .arg(count)
+                     .arg(frame.number)
+                     .arg(of)
+                     .arg(frame.seconds, 0, 'f', 2);
+  if (!frame.interpolation.empty() && !frame.blended)
+  {
+    text += tr(" - not blended with the frame before: %1")
+                .arg(ToQString(IssueReport::GetBlendNote(frame)));
+  }
+  return text;
+}
+
+void IssueReportWindow::StartRenderingFrames()
+{
+  if (!m_capture || !m_capture->recording || m_rendering_frames)
+    return;
+  if (m_frames_thread.joinable())
+    m_frames_thread.join();
+  m_frames.clear();
+  m_frames_summary.reset();
+  m_rendering_frames = true;
+  m_stop_frames_flag = false;
+  const u64 generation = ++m_frames_generation;
+  m_stop_frames->setEnabled(true);
+  m_frames_status->setText(tr("Drawing the recording's frames: the game replays it from its "
+                              "start..."));
+  RebuildTimeline();
+  UpdateButtons();
+  const std::string folder = m_capture->folder;
+  m_frames_thread = std::thread([this, folder, generation] {
+    IssueReport::FramesOptions options;
+    options.restore_state = folder + "/state.sav";
+    std::string error;
+    std::optional<IssueReport::FramesSummary> summary = IssueReport::RenderRecordingFrames(
+        folder, options,
+        [this, generation](const IssueReport::RecordedFrame& frame) {
+          QueueOnObject(this, [this, generation, frame] { OnFrameRendered(generation, frame); });
+        },
+        [this, generation](double seconds, double total) {
+          QueueOnObject(this, [this, generation, seconds, total] {
+            OnFramesProgress(generation, seconds, total);
+          });
+        },
+        &m_stop_frames_flag, &error);
+    QueueOnObject(this, [this, generation, summary = std::move(summary), error = std::move(error)] {
+      OnFramesDone(generation, summary, error);
+    });
+  });
+}
+
+void IssueReportWindow::StopRenderingFrames()
+{
+  m_stop_frames_flag = true;
+  if (m_frames_thread.joinable())
+    m_frames_thread.join();
+  if (m_rendering_frames)
+  {
+    m_rendering_frames = false;
+    ++m_frames_generation;
+  }
+}
+
+void IssueReportWindow::OnFrameRendered(u64 generation, IssueReport::RecordedFrame frame)
+{
+  if (generation != m_frames_generation)
+    return;
+  m_frames.push_back(std::move(frame));
+  // Many frames a second: the list is rebuilt a few times a second.
+  if (m_rebuild_pending)
+    return;
+  m_rebuild_pending = true;
+  QTimer::singleShot(250, this, [this] {
+    m_rebuild_pending = false;
+    RebuildTimeline();
+  });
+}
+
+void IssueReportWindow::OnFramesProgress(u64 generation, double seconds, double total)
+{
+  if (generation != m_frames_generation || m_stop_frames_flag)
+    return;
+  m_frames_status->setText(tr("Drawing the recording's frames: %1 of %2 s, %3 frames so far. "
+                              "Save and New Capture wait for it (or Stop).")
+                               .arg(seconds, 0, 'f', 1)
+                               .arg(total, 0, 'f', 1)
+                               .arg(m_frames.size()));
+}
+
+void IssueReportWindow::OnFramesDone(u64 generation,
+                                     std::optional<IssueReport::FramesSummary> summary,
+                                     std::string error)
+{
+  if (generation != m_frames_generation)
+    return;
+  if (m_frames_thread.joinable())
+    m_frames_thread.join();
+  m_rendering_frames = false;
+  if (summary)
+  {
+    m_frames_summary = summary;
+    m_frames_status->setText(tr("The recording's frames: %1. The game is back at the capture, "
+                                "paused.")
+                                 .arg(ToQString(IssueReport::DescribeFrames(*summary))));
+  }
+  else
+  {
+    m_frames_status->setText(
+        tr("The recording's frames could not be drawn: %1").arg(ToQString(error)));
+  }
+  RebuildTimeline();
+  UpdateButtons();
+}
 void IssueReportWindow::AddPin(QPointF point, std::optional<QPointF> box_end)
 {
-  if (!m_capture || m_picture->currentIndex() < 0)
+  const TimelineItem* item = GetShownItem();
+  if (!m_capture || !item)
     return;
-  const IssueReport::Image& image =
-      m_capture->images[m_picture->itemData(m_picture->currentIndex()).toInt()];
   IssueReport::Pin pin;
   pin.number = static_cast<u32>(m_pins.size() + 1);
-  pin.eye = image.eye;
+  if (item->image >= 0)
+  {
+    pin.eye = m_capture->images[item->image].eye;
+  }
+  else
+  {
+    // A recording frame: no draw-ID map, the pin keeps its place and its frame.
+    pin.frame = m_frames[item->frame].number;
+    pin.percent = item->percent;
+  }
   pin.u = static_cast<float>(point.x());
   pin.v = static_cast<float>(point.y());
   if (box_end)
@@ -542,7 +964,6 @@ void IssueReportWindow::AddPin(QPointF point, std::optional<QPointF> box_end)
   m_pin_table->setCurrentCell(row, PIN_NOTE);
   m_pin_table->editItem(m_pin_table->item(row, PIN_NOTE));
 }
-
 void IssueReportWindow::RemovePin(int number)
 {
   std::erase_if(m_pins, [number](const IssueReport::Pin& pin) {
@@ -558,9 +979,30 @@ void IssueReportWindow::RemovePin(int number)
 void IssueReportWindow::SelectPin(int number)
 {
   m_selected_pin = number;
+  const auto pin = std::ranges::find_if(
+      m_pins, [number](const IssueReport::Pin& p) { return static_cast<int>(p.number) == number; });
+  // A pin on another picture: that picture is shown.
+  if (pin != m_pins.end() && !IsPinShown(*pin))
+  {
+    if (pin->frame < 0 && pin->eye != m_eye)
+    {
+      m_eye = pin->eye;
+      RebuildTimeline();
+    }
+    const auto it = std::ranges::find_if(m_timeline, [this, &pin](const TimelineItem& item) {
+      if (pin->frame < 0)
+        return item.image >= 0;
+      return item.image < 0 && static_cast<s64>(m_frames[item.frame].number) == pin->frame &&
+             item.percent == pin->percent;
+    });
+    if (it != m_timeline.end())
+    {
+      ShowPosition(static_cast<int>(it - m_timeline.begin()));
+      return;
+    }
+  }
   UpdatePins();
 }
-
 void IssueReportWindow::UpdatePins()
 {
   m_updating_pins = true;
@@ -572,13 +1014,22 @@ void IssueReportWindow::UpdatePins()
     auto* const number = new QTableWidgetItem(QString::number(pin.number));
     number->setFlags(number->flags() & ~Qt::ItemIsEditable);
     QString draw_text = pin.draw >= 0 ? tr("#%1").arg(pin.draw) : tr("none");
-    if (m_capture && m_capture->stereo)
+    if (pin.frame >= 0)
+    {
+      draw_text = pin.percent != 0 ? tr("frame %1 + %2 %").arg(pin.frame).arg(pin.percent) :
+                                     tr("frame %1").arg(pin.frame);
+    }
+    else if (m_capture && m_capture->stereo)
+    {
       draw_text += pin.eye == 0 ? tr(" (left)") : tr(" (right)");
+    }
     auto* const draw = new QTableWidgetItem(draw_text);
     draw->setFlags(draw->flags() & ~Qt::ItemIsEditable);
-    draw->setToolTip(pin.draw >= 0 ? ToQString(pin.draw_row) :
-                                     tr("No draw there in the draw-ID map (nothing drawn, or no "
-                                        "map in this mode): the pin keeps its place only."));
+    draw->setToolTip(pin.frame >= 0 ? tr("On a frame of the recording: those have no draw-ID "
+                                         "map, the pin keeps its place and its frame.") :
+                     pin.draw >= 0  ? ToQString(pin.draw_row) :
+                                      tr("No draw there in the draw-ID map (nothing drawn, or no "
+                                          "map in this mode): the pin keeps its place only."));
     m_pin_table->setItem(row, PIN_NUMBER, number);
     m_pin_table->setItem(row, PIN_DRAW, draw);
     m_pin_table->setItem(row, PIN_NOTE, new QTableWidgetItem(ToQString(pin.note)));
@@ -590,12 +1041,9 @@ void IssueReportWindow::UpdatePins()
   m_updating_pins = false;
 
   std::vector<ReportImageView::ViewPin> view_pins;
-  const int index = m_picture->currentIndex();
-  const u32 eye =
-      m_capture && index >= 0 ? m_capture->images[m_picture->itemData(index).toInt()].eye : 0;
   for (const IssueReport::Pin& pin : m_pins)
   {
-    if (pin.eye != eye)
+    if (!IsPinShown(pin))
       continue;
     ReportImageView::ViewPin view_pin{.number = static_cast<int>(pin.number),
                                       .point = QPointF(pin.u, pin.v)};
@@ -613,13 +1061,14 @@ void IssueReportWindow::UpdateHighlight()
   const auto it = std::ranges::find_if(m_pins, [this](const IssueReport::Pin& pin) {
     return static_cast<int>(pin.number) == m_selected_pin;
   });
-  const int index = m_picture->currentIndex();
-  if (!m_capture || it == m_pins.end() || it->draw < 0 || index < 0)
+  const TimelineItem* item = GetShownItem();
+  if (!m_capture || it == m_pins.end() || it->draw < 0 || !item || item->image < 0 ||
+      !IsPinShown(*it))
   {
     m_view->SetHighlight({});
     return;
   }
-  const u32 eye = m_capture->images[m_picture->itemData(index).toInt()].eye;
+  const u32 eye = m_capture->images[item->image].eye;
   const IssueReport::DrawMask mask = IssueReport::GetDrawMask(*m_capture, eye, it->draw);
   if (mask.cells.empty())
   {
@@ -645,14 +1094,16 @@ void IssueReportWindow::UpdateButtons()
 {
   const bool has_capture = m_capture != nullptr && !m_capturing;
   const bool recording = IssueReport::IsRecording();
-  m_capture_button->setEnabled(!m_capturing && !recording);
-  m_record_button->setEnabled(!m_capturing);
+  m_capture_button->setEnabled(!m_capturing && !recording && !m_rendering_frames);
+  m_record_button->setEnabled(!m_capturing && !m_rendering_frames);
+  m_stop_frames->setVisible(m_rendering_frames);
+  m_frames_status->setVisible(m_rendering_frames || !m_frames_status->text().isEmpty());
   if (!recording)
     m_record_button->setText(tr("Record"));
   else if (!m_record_timer->isActive())
     m_record_button->setText(tr("Stop Recording"));
-  m_save->setEnabled(has_capture);
-  m_save_resume->setEnabled(has_capture);
+  m_save->setEnabled(has_capture && !m_rendering_frames);
+  m_save_resume->setEnabled(has_capture && !m_rendering_frames);
   m_discard->setEnabled(has_capture && !m_saved);
   m_open_folder->setEnabled(has_capture && m_saved.has_value());
   m_save->setText(m_saved ? tr("Save Changes") : tr("Save"));
@@ -692,6 +1143,7 @@ void IssueReportWindow::Discard()
 {
   if (!m_capture || m_saved)
     return;
+  StopRenderingFrames();
   IssueReport::DiscardCapture(*m_capture);
   SetCapture(nullptr);
   m_status->setText(tr("Discarded. The game is still paused."));

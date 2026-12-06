@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "Core/IssueReport/InputRecorder.h"
+#include "Core/IssueReport/RecordingFrames.h"
 #include "Core/IssueReport/Report.h"
 #include "Core/IssueReport/ReportCapture.h"
 
@@ -261,4 +262,99 @@ TEST(IssueReport, DrawPins)
   EXPECT_EQ(pixel(32, 24)[0], 40);
   // Far from the pin, the picture is unchanged.
   EXPECT_EQ(pixel(300, 230)[0], 40);
+}
+
+TEST(IssueReport, PinOnRecordingFrame)
+{
+  Report report;
+  report.title = "t";
+  report.has_recording = true;
+  report.pins.push_back({.number = 1, .u = 0.5f, .v = 0.25f, .frame = 200});
+  report.pins.push_back({.number = 2, .u = 0.5f, .v = 0.25f, .frame = 7, .percent = 50});
+  std::string error;
+  const std::optional<Report> loaded = FromJson(ToJson(report), &error);
+  ASSERT_TRUE(loaded) << error;
+  ASSERT_EQ(loaded->pins.size(), 2u);
+  EXPECT_EQ(loaded->pins[0].frame, 200);
+  EXPECT_EQ(loaded->pins[0].percent, 0u);
+  EXPECT_EQ(loaded->pins[1].frame, 7);
+  EXPECT_EQ(loaded->pins[1].percent, 50u);
+  EXPECT_EQ(GetPinFrameFile(loaded->pins[0]), "recording/frames/000200.jpg");
+  EXPECT_EQ(GetPinFrameFile(loaded->pins[1]), "recording/frames/000007-50.jpg");
+  EXPECT_EQ(GetPinMarkedFile(loaded->pins[1]), "pins/frame-000007-50.png");
+  const std::string md = ToMarkdown(*loaded, {});
+  EXPECT_NE(md.find("1. Recording frame 200 (`recording/frames/000200.jpg`)"), std::string::npos)
+      << md;
+
+  // A pin of the capture keeps frame -1, and is not drawn on a recording frame's picture.
+  Report capture_pin;
+  capture_pin.pins.push_back({.number = 1, .u = 0.5f, .v = 0.5f});
+  const std::optional<Report> capture_loaded = FromJson(ToJson(capture_pin), &error);
+  ASSERT_TRUE(capture_loaded) << error;
+  EXPECT_EQ(capture_loaded->pins[0].frame, -1);
+  Image image{.name = "screenshot", .eye = 0, .width = 64, .height = 64};
+  image.rgb.assign(size_t{image.width} * image.height * 3, 40);
+  const std::vector<u8> marked = DrawPins(image, {{.number = 1, .u = 0.5f, .v = 0.5f, .frame = 3}});
+  EXPECT_EQ(marked[(32 * 64 + 32) * 3], 40);
+}
+
+TEST(IssueReport, RecordedFrameRoundTrip)
+{
+  RecordedFrame frame{.number = 12,
+                      .file = "000012.jpg",
+                      .between = {{25, "000012-25.jpg"}, {50, "000012-50.jpg"}},
+                      .seconds = 0.2004,
+                      .polls = 24,
+                      .blended = true,
+                      .interpolation = "Frame 5: 3 draws\nline 2\n"};
+  std::string error;
+  const std::optional<RecordedFrame> loaded =
+      ParseRecordedFrame(FormatRecordedFrame(frame), &error);
+  ASSERT_TRUE(loaded) << error;
+  EXPECT_EQ(loaded->number, 12u);
+  EXPECT_EQ(loaded->file, "000012.jpg");
+  EXPECT_EQ(loaded->between, frame.between);
+  EXPECT_DOUBLE_EQ(loaded->seconds, 0.2);
+  EXPECT_EQ(loaded->polls, 24u);
+  EXPECT_TRUE(loaded->blended);
+  EXPECT_EQ(loaded->interpolation, frame.interpolation);
+  EXPECT_EQ(GetBlendNote(*loaded), "blended");
+  EXPECT_EQ(FormatRecordedFrame(frame).find('\n'), std::string::npos);
+}
+
+TEST(IssueReport, RecordedFrameRejected)
+{
+  std::string error;
+  EXPECT_FALSE(ParseRecordedFrame("not json", &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_FALSE(ParseRecordedFrame(R"({"file": "000001.jpg"})", &error));
+  EXPECT_FALSE(ParseRecordedFrame(R"({"frame": -1})", &error));
+  // Paths out of the frames folder are dropped.
+  const std::optional<RecordedFrame> frame = ParseRecordedFrame(
+      R"({"frame": 3, "file": "../state.sav", "between": [[25, "a/b.jpg"], [50, "c:x.jpg"],)"
+      R"( [75, "000003-75.jpg"], [1], "x"]})",
+      &error);
+  ASSERT_TRUE(frame) << error;
+  EXPECT_TRUE(frame->file.empty());
+  ASSERT_EQ(frame->between.size(), 1u);
+  EXPECT_EQ(frame->between[0].first, 75u);
+}
+
+TEST(IssueReport, BlendNoteAndFramesSummary)
+{
+  RecordedFrame frame{.number = 1, .blended = false};
+  EXPECT_EQ(GetBlendNote(frame), "");
+  frame.interpolation = "Frame 9: 10 draws\nThe camera cut between the frames.\n";
+  EXPECT_EQ(GetBlendNote(frame), "camera cut");
+  frame.interpolation = "Frame 9: 10 draws\nNot replayable: an EFB copy (unsafe).\n";
+  EXPECT_EQ(GetBlendNote(frame), "not replayable: an EFB copy");
+
+  FramesSummary summary{.frames = 10, .between = 27, .interpolation = true, .seconds = 0.17};
+  EXPECT_EQ(DescribeFrames(summary),
+            "10 frames and 27 in-between pictures (frame interpolation) over 0.2 s, not to the "
+            "end (stopped)");
+  summary.complete = true;
+  summary.interpolation = false;
+  summary.missing = 2;
+  EXPECT_EQ(DescribeFrames(summary), "10 frames over 0.2 s, 2 without a picture");
 }

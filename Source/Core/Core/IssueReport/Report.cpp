@@ -99,7 +99,7 @@ std::string DescribeFile(std::string_view file)
     std::string_view prefix;
     std::string_view description;
   };
-  static constexpr std::array<Known, 25> KNOWN = {{
+  static constexpr std::array<Known, 29> KNOWN = {{
       {"screenshot.png", "the picture when the report was made (left eye, or mono)"},
       {"screenshot-right.png", "the same, right eye"},
       {"screenshot-marked.png", "the picture with the numbered pins and boxes"},
@@ -127,6 +127,12 @@ std::string DescribeFile(std::string_view file)
        "play_report replays"},
       {"recording/vr-input.jsonl", "the head and the VR controllers, once a field"},
       {"recording/info.json", "the recording's length and counts"},
+      {"recording/frames/frames.jsonl",
+       "the recording's frames drawn again: one line per game frame (its picture, the in-between "
+       "pictures after it, time, polls played, frame interpolation's summary)"},
+      {"recording/frames/info.json", "how the frames were drawn (counts, drift, complete)"},
+      {"recording/frames/*", "the pictures: <frame>.jpg, and <frame>-25/50/75.jpg in between"},
+      {"pins/frame-", "a recording frame with the pins put on it"},
       {"report.json", "this report for tools"},
   }};
   for (const Known& known : KNOWN)
@@ -143,20 +149,38 @@ std::vector<std::string> ListFolderFiles(const std::string& folder)
   const File::FSTEntry tree = File::ScanDirectoryTree(folder, true);
   const auto walk = [&files](const auto& self, const File::FSTEntry& entry,
                              const std::string& prefix) -> void {
+    bool pictures = false;
     for (const File::FSTEntry& child : entry.children)
     {
       const std::string name = prefix + child.virtualName;
       if (child.isDirectory)
         self(self, child, name + "/");
+      else if (prefix == "recording/frames/" && name.ends_with(".jpg"))
+        pictures = true;
       else
         files.push_back(name);
     }
+    // The recording's pictures (thousands): one entry for them all.
+    if (pictures)
+      files.push_back("recording/frames/*");
   };
   walk(walk, tree, "");
   std::ranges::sort(files);
   return files;
 }
 }  // namespace
+
+std::string GetPinFrameFile(const Pin& pin)
+{
+  return pin.percent == 0 ? fmt::format("recording/frames/{:06}.jpg", pin.frame) :
+                            fmt::format("recording/frames/{:06}-{:02}.jpg", pin.frame, pin.percent);
+}
+
+std::string GetPinMarkedFile(const Pin& pin)
+{
+  return pin.percent == 0 ? fmt::format("pins/frame-{:06}.png", pin.frame) :
+                            fmt::format("pins/frame-{:06}-{:02}.png", pin.frame, pin.percent);
+}
 
 const char* GetStatusName(Status status)
 {
@@ -305,6 +329,11 @@ std::string ToJson(const Report& report)
     entry["note"] = Str(pin.note);
     entry["draw"] = picojson::value(static_cast<double>(pin.draw));
     entry["draw_row"] = Str(pin.draw_row);
+    if (pin.frame >= 0)
+    {
+      entry["frame"] = picojson::value(static_cast<double>(pin.frame));
+      entry["percent"] = picojson::value(static_cast<double>(pin.percent));
+    }
     pins.emplace_back(std::move(entry));
   }
   root["pins"] = picojson::value(std::move(pins));
@@ -393,6 +422,8 @@ std::optional<Report> FromJson(std::string_view json, std::string* error)
       pin.note = GetString(object, "note");
       pin.draw = static_cast<s64>(GetNumber(object, "draw", -1.0));
       pin.draw_row = GetString(object, "draw_row");
+      pin.frame = static_cast<s64>(GetNumber(object, "frame", -1.0));
+      pin.percent = static_cast<u32>(GetNumber(object, "percent"));
       report.pins.push_back(std::move(pin));
     }
   }
@@ -438,7 +469,19 @@ std::string ToMarkdown(const Report& report, const std::vector<std::string>& fil
     md += "None.\n";
   for (const Pin& pin : report.pins)
   {
-    md += fmt::format("{}. {}, ", pin.number, Eye(pin.eye));
+    if (pin.frame >= 0)
+    {
+      md += fmt::format(
+          "{}. Recording frame {}{} (`{}`), ", pin.number, pin.frame,
+          pin.percent != 0 ?
+              fmt::format(" + {} % (drawn by interpolation towards the next)", pin.percent) :
+              std::string(),
+          GetPinFrameFile(pin));
+    }
+    else
+    {
+      md += fmt::format("{}. {}, ", pin.number, Eye(pin.eye));
+    }
     md += pin.box ? fmt::format("box {:.1f}%,{:.1f}% to {:.1f}%,{:.1f}%", pin.u * 100.0f,
                                 pin.v * 100.0f, pin.u2 * 100.0f, pin.v2 * 100.0f) :
                     fmt::format("at {:.1f}%,{:.1f}%", pin.u * 100.0f, pin.v * 100.0f);
@@ -447,6 +490,13 @@ std::string ToMarkdown(const Report& report, const std::vector<std::string>& fil
     {
       md += fmt::format("   - Draw #{} (pins/{}.txt): {}\n", pin.draw, pin.number,
                         pin.draw_row.empty() ? "-" : pin.draw_row);
+    }
+    else if (pin.frame >= 0)
+    {
+      md += fmt::format("   - No draw (the recording's frames have no draw-ID map); `{}` shows "
+                        "the pin. play_report replays the recording to its end; capture the frame "
+                        "there to find the draw.\n",
+                        GetPinMarkedFile(pin));
     }
     else
     {

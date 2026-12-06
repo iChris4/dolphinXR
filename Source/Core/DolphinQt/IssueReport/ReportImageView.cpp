@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -25,11 +26,19 @@ ReportImageView::ReportImageView(QWidget* parent) : QWidget(parent)
   setMinimumSize(320, 240);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   setCursor(Qt::CrossCursor);
+  // The arrow keys step through the pictures once the picture has been clicked.
+  setFocusPolicy(Qt::StrongFocus);
 }
 
 void ReportImageView::SetImage(QImage image)
 {
   m_image = std::move(image);
+  update();
+}
+
+void ReportImageView::SetPlaceholder(QString text)
+{
+  m_placeholder = std::move(text);
   update();
 }
 
@@ -103,7 +112,8 @@ void ReportImageView::paintEvent(QPaintEvent*)
   if (m_image.isNull())
   {
     painter.setPen(Qt::gray);
-    painter.drawText(rect(), Qt::AlignCenter, tr("No picture"));
+    painter.drawText(rect().adjusted(20, 20, -20, -20), Qt::AlignCenter | Qt::TextWordWrap,
+                     m_placeholder.isEmpty() ? tr("No picture") : m_placeholder);
     return;
   }
   const QRectF image_rect = GetImageRect();
@@ -159,8 +169,31 @@ void ReportImageView::paintEvent(QPaintEvent*)
   }
 }
 
+void ReportImageView::keyPressEvent(QKeyEvent* event)
+{
+  const bool frames_only = event->modifiers() & Qt::ShiftModifier;
+  switch (event->key())
+  {
+  case Qt::Key_Left:
+    emit StepRequested(-1, frames_only);
+    return;
+  case Qt::Key_Right:
+    emit StepRequested(1, frames_only);
+    return;
+  case Qt::Key_Home:
+    emit StepRequested(-2, false);
+    return;
+  case Qt::Key_End:
+    emit StepRequested(2, false);
+    return;
+  default:
+    QWidget::keyPressEvent(event);
+  }
+}
+
 void ReportImageView::mousePressEvent(QMouseEvent* event)
 {
+  setFocus(Qt::MouseFocusReason);
   if (m_image.isNull())
     return;
   const QPointF position = event->position();

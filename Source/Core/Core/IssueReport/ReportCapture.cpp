@@ -692,6 +692,9 @@ void ResolvePin(const Capture& capture, Pin& pin)
   const float v = pin.box ? (pin.v + pin.v2) * 0.5f : pin.v;
   pin.draw = -1;
   pin.draw_row.clear();
+  // A recording frame has no draw-ID map.
+  if (pin.frame >= 0)
+    return;
   const VR::AgentCapture::DrawRecord* draw = FindDrawAt(capture, pin.eye, u, v);
   if (!draw)
     return;
@@ -739,7 +742,7 @@ std::vector<u8> DrawPins(const Image& image, const std::vector<Pin>& pins)
   const int radius = std::max(8, static_cast<int>(image.width) / 60);
   for (const Pin& pin : pins)
   {
-    if (pin.eye != image.eye)
+    if (pin.eye != image.eye || pin.frame >= 0)
       continue;
     const int x = static_cast<int>(pin.u * image.width);
     const int y = static_cast<int>(pin.v * image.height);
@@ -809,8 +812,12 @@ bool SaveReport(Capture& capture, Report& report, std::string* error)
   {
     ResolvePin(capture, pin);
     std::string text =
-        fmt::format("Pin {}, {}: {}\n", pin.number, pin.eye == 0 ? "left eye" : "right eye",
-                    pin.note.empty() ? "(no note)" : pin.note);
+        pin.frame >= 0 ?
+            fmt::format("Pin {}, recording frame {}{} ({}): {}\n", pin.number, pin.frame,
+                        pin.percent != 0 ? fmt::format(" + {} %", pin.percent) : std::string(),
+                        GetPinFrameFile(pin), pin.note.empty() ? "(no note)" : pin.note) :
+            fmt::format("Pin {}, {}: {}\n", pin.number, pin.eye == 0 ? "left eye" : "right eye",
+                        pin.note.empty() ? "(no note)" : pin.note);
     text +=
         pin.box ?
             fmt::format("A box from {:.1f}%,{:.1f}% to {:.1f}%,{:.1f}% of the picture "
@@ -830,7 +837,13 @@ bool SaveReport(Capture& capture, Report& report, std::string* error)
         }
       }
     }
-    if (draw)
+    if (pin.frame >= 0)
+    {
+      text += fmt::format("No draw: the recording's frames have no draw-ID map. {} shows the "
+                          "pin.\n",
+                          GetPinMarkedFile(pin));
+    }
+    else if (draw)
     {
       text += "The draw on top there in the draw-ID map (the frame after the screenshot):\n\n";
       text += AgentServer::DescribeCapturedDraw(*frame, *draw, capture.interpolation.get());
@@ -850,8 +863,8 @@ bool SaveReport(Capture& capture, Report& report, std::string* error)
       continue;
     const std::string path =
         fmt::format("{}/screenshot-marked{}.png", capture.folder, EyeSuffix(eye));
-    const bool has_pins =
-        std::ranges::any_of(report.pins, [eye](const Pin& pin) { return pin.eye == eye; });
+    const bool has_pins = std::ranges::any_of(
+        report.pins, [eye](const Pin& pin) { return pin.eye == eye && pin.frame < 0; });
     if (!has_pins)
     {
       File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
@@ -860,6 +873,34 @@ bool SaveReport(Capture& capture, Report& report, std::string* error)
     Image marked = *screenshot;
     marked.rgb = DrawPins(*screenshot, report.pins);
     SavePng(path, marked);
+  }
+
+  // The recording frames with pins, each with its own pins drawn.
+  std::set<std::string> marked_frames;
+  for (const Pin& pin : report.pins)
+  {
+    if (pin.frame < 0 || !marked_frames.insert(GetPinMarkedFile(pin)).second)
+      continue;
+    std::string jpeg;
+    Image frame{.name = "frame"};
+    if (!File::ReadFileToString(capture.folder + "/" + GetPinFrameFile(pin), jpeg) ||
+        !VR::AgentCapture::DecodeImage(std::vector<u8>(jpeg.begin(), jpeg.end()), &frame.rgb,
+                                       &frame.width, &frame.height))
+    {
+      continue;
+    }
+    std::vector<Pin> frame_pins;
+    for (const Pin& other : report.pins)
+    {
+      if (other.frame == pin.frame && other.percent == pin.percent)
+      {
+        frame_pins.push_back(other);
+        frame_pins.back().frame = -1;
+        frame_pins.back().eye = 0;
+      }
+    }
+    frame.rgb = DrawPins(frame, frame_pins);
+    SavePng(capture.folder + "/" + GetPinMarkedFile(pin), frame);
   }
   return WriteReport(report, error);
 }

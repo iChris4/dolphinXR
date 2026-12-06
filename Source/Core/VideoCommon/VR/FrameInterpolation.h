@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -162,8 +163,8 @@ void Shutdown();
 // between the previous one and it at chosen weights.
 struct DiagnosticsRequest
 {
-  // The replays' weights (0: the previous frame's place, 1: this frame's). Weight 1 is always
-  // drawn.
+  // The replays' weights (0: the previous frame's place, 1: this frame's). Weight 1 is drawn too
+  // unless replay_frame is false.
   std::vector<float> weights;
   // The images' width at most (0: the XFB's).
   u32 max_width = 0;
@@ -172,6 +173,15 @@ struct DiagnosticsRequest
   // holds the previous picture and "game" is left out ("frame", the replay at weight 1, stands
   // for it).
   bool draw_id_frame = false;
+  // The draws' rows (FrameDiagnostics::draws).
+  bool draws = true;
+  // The replay at weight 1 ("frame").
+  bool replay_frame = true;
+  // The right eye's images too, in a stereo session.
+  bool right_eye = true;
+  // No replays for a frame that does not blend with the previous one (a camera cut, a frame that
+  // cannot be drawn again): the headset shows the frame itself then.
+  bool replays_only_when_blended = false;
 };
 struct DiagnosticImage
 {
@@ -198,6 +208,10 @@ struct DrawDiagnostic
 struct FrameDiagnostics
 {
   u64 id = 0;
+  // The frame's number among the frames interpolation sealed (consecutive frames: n, n + 1).
+  u64 sequence = 0;
+  // It blends with the previous frame (the replays show the motion between them).
+  bool blended = false;
   // The frame: its sequence, whether it was paired with the previous one, the counts.
   std::string summary;
   std::vector<DrawDiagnostic> draws;
@@ -213,6 +227,15 @@ struct FrameDiagnostics
 void RequestDiagnostics(u64 id, const DiagnosticsRequest& request);
 // Any thread.
 std::shared_ptr<const FrameDiagnostics> GetLastDiagnostics();
+// Any thread. Diagnostics of every frame recorded from the next one on, until
+// StopDiagnosticsSequence (the issue report's frames of a recording): each goes to `sink` on the
+// video thread once drawn, in order. A frame's "previous" image comes only when the frame before
+// it was not given (the first one, or after a gap). Frames that cannot be drawn again come with
+// their pictures and an error.
+using DiagnosticsSink = std::function<void(std::shared_ptr<FrameDiagnostics>)>;
+void StartDiagnosticsSequence(const DiagnosticsRequest& request, DiagnosticsSink sink);
+// Any thread. The sink may still be called once by a frame being drawn when this returns.
+void StopDiagnosticsSequence();
 // Any thread: whether interpolation runs (or why not), and its last statistics windows (the
 // XRInterp log line's contents, kept whether the log is on or not).
 std::string GetStatusText();

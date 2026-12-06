@@ -22,6 +22,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/IssueReport/InputRecorder.h"
+#include "Core/IssueReport/RecordingFrames.h"
 #include "Core/IssueReport/Report.h"
 #include "Core/IssueReport/ReportCapture.h"
 
@@ -108,9 +109,13 @@ ToolResult GetReportTool(const ToolArgs& args)
       "map); pins/<n>.txt has the draw's details. load_report boots nothing: start the game, "
       "then load_report loads state.sav.{}",
       markdown, report.folder,
-      report.has_recording ? " The report has a recording of the inputs before it: play_report "
-                             "replays it from recording/start.sav." :
-                             ""));
+      report.has_recording ?
+          std::string(" The report has a recording of the inputs before it: play_report replays "
+                      "it from recording/start.sav.") +
+              (File::Exists(report.folder + "/recording/frames/frames.jsonl") ?
+                   " Its frames are in recording/frames/ (frames.jsonl: one line per frame)." :
+                   " render_report_frames draws its frames (recording/frames/).") :
+          std::string()));
   if (args.GetBool("images", true))
   {
     const std::string marked = report.folder + "/screenshot-marked.png";
@@ -199,6 +204,22 @@ ToolResult CreateReportTool(const ToolArgs& args)
       IssueReport::DeletePendingFolder(options.recording->folder);
     throw ToolError(error);
   }
+  // The recording's frames, as the window draws them before the report is saved.
+  std::optional<IssueReport::FramesSummary> frames;
+  if (options.recording && args.GetBool("frames", true))
+  {
+    IssueReport::FramesOptions frames_options;
+    frames_options.enter_gate = false;
+    frames_options.restore_state = capture->folder + "/state.sav";
+    std::string frames_error;
+    frames = IssueReport::RenderRecordingFrames(capture->folder, frames_options, {}, {}, nullptr,
+                                                &frames_error);
+    if (!frames)
+    {
+      capture->warnings.push_back(
+          fmt::format("The recording's frames could not be drawn: {}", frames_error));
+    }
+  }
 
   IssueReport::Report report;
   report.title = args.GetString("title", "Agent report");
@@ -224,6 +245,12 @@ ToolResult CreateReportTool(const ToolArgs& args)
         pin.v2 = static_cast<float>(std::clamp(pin_args.GetNumber("v2", pin.v), 0.0, 1.0));
       }
       pin.note = pin_args.GetString("note");
+      if (pin_args.Has("frame"))
+      {
+        pin.frame = std::max<s64>(pin_args.GetInt("frame", 0), 0);
+        pin.percent = static_cast<u32>(std::clamp<s64>(pin_args.GetInt("percent", 0), 0, 99));
+        pin.eye = 0;
+      }
       report.pins.push_back(std::move(pin));
     }
   }
@@ -234,8 +261,11 @@ ToolResult CreateReportTool(const ToolArgs& args)
   }
   std::string markdown;
   File::ReadFileToString(report.folder + "/report.md", markdown);
-  ToolResult result = ToolResult::Text(
-      fmt::format("Saved {}. Emulation is paused.\n\n{}", report.folder, markdown));
+  ToolResult result = ToolResult::Text(fmt::format(
+      "Saved {}. Emulation is paused.{}\n\n{}", report.folder,
+      frames ? fmt::format(" The recording's frames: {}.", IssueReport::DescribeFrames(*frames)) :
+               std::string(),
+      markdown));
   const std::string marked = report.folder + "/screenshot-marked.png";
   AddPng(result, File::Exists(marked) ? marked : report.folder + "/screenshot.png");
   return result;
@@ -327,6 +357,68 @@ ToolResult PlayReportTool(const ToolArgs& args)
                                       DescribePlayback(status), DescribeEmulationState()));
 }
 
+// "0-3 not paired with the frame before; 57 camera cut" for the frames that do not blend.
+std::string DescribeUnblendedFrames(const std::vector<IssueReport::RecordedFrame>& frames)
+{
+  std::string text;
+  size_t runs = 0;
+  for (size_t i = 0; i < frames.size();)
+  {
+    const std::string note = IssueReport::GetBlendNote(frames[i]);
+    size_t end = i + 1;
+    while (end < frames.size() && IssueReport::GetBlendNote(frames[end]) == note)
+      ++end;
+    if (note != "blended" && !note.empty())
+    {
+      if (++runs > 40)
+      {
+        text += "; ...";
+        break;
+      }
+      text += fmt::format("{}{}{}: {}", text.empty() ? "" : "; ", frames[i].number,
+                          end - i > 1 ? fmt::format("-{}", frames[end - 1].number) : std::string(),
+                          note);
+    }
+    i = end;
+  }
+  return text;
+}
+
+ToolResult RenderReportFramesTool(const ToolArgs& args)
+{
+  const IssueReport::Report report = ResolveReport(args);
+  if (!report.has_recording)
+    throw ToolError("The report has no recording.");
+  IssueReport::FramesOptions options;
+  options.enter_gate = false;
+  options.max_width = static_cast<u32>(std::clamp<s64>(args.GetInt("max_width", 960), 160, 4096));
+  options.restore_state = report.folder + "/state.sav";
+  std::string error;
+  const std::optional<IssueReport::FramesSummary> summary =
+      IssueReport::RenderRecordingFrames(report.folder, options, {}, {}, nullptr, &error);
+  if (!summary)
+    throw ToolError(error);
+  const std::vector<IssueReport::RecordedFrame> frames =
+      IssueReport::LoadRecordingFrames(report.folder);
+  std::string text = fmt::format(
+      "Drew the recording of \"{}\" again: {}.\nFiles: {}/recording/frames/: <frame>.jpg (the "
+      "game's picture), <frame>-25.jpg, -50, -75 (frame interpolation's pictures after it, "
+      "towards the next frame), frames.jsonl (one line per frame: t, polls played, blended, "
+      "interpolation summary).\n",
+      report.title, IssueReport::DescribeFrames(*summary), report.folder);
+  if (summary->interpolation)
+  {
+    const std::string unblended = DescribeUnblendedFrames(frames);
+    text += unblended.empty() ?
+                std::string("Every frame blends with the one before.\n") :
+                fmt::format("Frames that do not blend with the one before: {}.\n", unblended);
+  }
+  text += File::Exists(options.restore_state) ?
+              "Emulation is back at the report's state.sav, paused.\n" :
+              "Emulation is paused at the recording's end.\n";
+  return ToolResult::Text(text + DescribeEmulationState());
+}
+
 ToolResult SetReportStatusTool(const ToolArgs& args)
 {
   IssueReport::Report report = ResolveReport(args);
@@ -414,10 +506,19 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
                             .Number("v2", "A box's other corner.")
                             .Integer("eye", "0 left (or mono), 1 right.", 0, 1)
                             .String("note", "What is wrong there.")
+                            .Integer("frame",
+                                     "On this frame of the recording (recording/frames/, with "
+                                     "recording=true) rather than the capture's picture.",
+                                     0)
+                            .Integer("percent",
+                                     "With frame: the in-between picture after it (25, 50, 75).", 0,
+                                     99)
                             .Required({"u", "v"})
                             .Build())
                .Boolean("recording", "Stop the recording started with record_report and save it "
                                      "in the report (default false).")
+               .Boolean("frames", "With recording: draw the recording's frames into it first "
+                                  "(render_report_frames; default true).")
                .Build(),
        .handler = CreateReportTool});
 
@@ -453,6 +554,24 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
                .Required({"report"})
                .Build(),
        .handler = PlayReportTool});
+
+  registry.Add(
+      {.name = "render_report_frames",
+       .title = "Draw an issue report's recording frame by frame",
+       .description =
+           "Plays a report's recording from its start savestate (its game must run) and saves "
+           "every game frame in recording/frames/, with frame interpolation's in-between pictures "
+           "at 25, 50 and 75 % towards the next frame when it runs, then loads the report's "
+           "state.sav again. The Issue Report window does it after a recording; this draws them "
+           "for a saved report (again, or at another size). Takes about as long as the "
+           "recording, or longer.",
+       .input_schema =
+           Schema()
+               .String("report", "Its number in list_reports (1: the newest) or its folder.")
+               .Integer("max_width", "The pictures' width at most (default 960).", 160, 4096)
+               .Required({"report"})
+               .Build(),
+       .handler = RenderReportFramesTool});
 
   registry.Add(
       {.name = "set_report_status",

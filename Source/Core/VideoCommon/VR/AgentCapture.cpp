@@ -10,6 +10,9 @@
 #include <utility>
 
 #include <fmt/format.h>
+// stb's image reader and writer, compiled in tinygltf (tiny_gltf.cc).
+#include <tinygltf/stb_image.h>
+#include <tinygltf/stb_image_write.h>
 
 #include "Common/StringUtil.h"
 #include "VideoCommon/AbstractGfx.h"
@@ -100,6 +103,39 @@ std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, 
     }
   }
   return out;
+}
+
+std::vector<u8> EncodeJpeg(const u8* rgb, u32 width, u32 height, int quality)
+{
+  std::vector<u8> out;
+  if (!rgb || width == 0 || height == 0)
+    return out;
+  const auto write = [](void* context, void* data, int size) {
+    auto* const bytes = static_cast<std::vector<u8>*>(context);
+    const u8* const begin = static_cast<const u8*>(data);
+    bytes->insert(bytes->end(), begin, begin + size);
+  };
+  out.reserve(size_t{width} * height / 4);
+  if (!stbi_write_jpg_to_func(write, &out, static_cast<int>(width), static_cast<int>(height), 3,
+                              rgb, std::clamp(quality, 1, 100)))
+  {
+    out.clear();
+  }
+  return out;
+}
+
+bool DecodeImage(const std::vector<u8>& data, std::vector<u8>* rgb, u32* width, u32* height)
+{
+  int w = 0, h = 0, channels = 0;
+  stbi_uc* const pixels =
+      stbi_load_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &channels, 3);
+  if (!pixels)
+    return false;
+  rgb->assign(pixels, pixels + size_t(w) * size_t(h) * 3);
+  stbi_image_free(pixels);
+  *width = static_cast<u32>(w);
+  *height = static_cast<u32>(h);
+  return true;
 }
 
 EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha)

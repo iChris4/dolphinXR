@@ -15,6 +15,7 @@
 #include <QWidget>
 
 #include "Core/IssueReport/InputRecorder.h"
+#include "Core/IssueReport/RecordingFrames.h"
 #include "Core/IssueReport/Report.h"
 
 class QComboBox;
@@ -22,6 +23,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class QSlider;
 class QTabWidget;
 class QTableWidget;
 class QTimer;
@@ -51,6 +53,20 @@ public:
   void ToggleRecording();
 
 private:
+  // One picture the < > buttons go through: a recording frame (or a picture frame interpolation
+  // draws after it), or one of the capture's pictures.
+  struct TimelineItem
+  {
+    // The capture's image, or -1: a recording frame.
+    int image = -1;
+    // The recording frame (index in m_frames), and the in-between picture's percent (0: the frame
+    // itself).
+    size_t frame = 0;
+    u32 percent = 0;
+
+    bool operator==(const TimelineItem& other) const;
+  };
+
   void CreateWidgets();
   void ConnectWidgets();
 
@@ -61,7 +77,24 @@ private:
   void OnCaptureDone(std::shared_ptr<IssueReport::Capture> capture, std::string error);
   void SetCapture(std::shared_ptr<IssueReport::Capture> capture);
   bool HasUnsavedWork() const;
-  void ShowImage(int index);
+  // The recording's frames, then the capture's pictures of the eye shown (m_eye); the picture
+  // list too. The picture shown stays.
+  void RebuildTimeline();
+  void ShowPosition(int position);
+  // delta -1 or 1: one picture (with frames_only, one game frame); -2 or 2: the first or the last.
+  void Step(int delta, bool frames_only);
+  void OnPictureChosen(int combo_index);
+  const TimelineItem* GetShownItem() const;
+  // Whether a pin belongs on the picture shown.
+  bool IsPinShown(const IssueReport::Pin& pin) const;
+  QString DescribePosition() const;
+  // The recording's frames, drawn again on a thread of their own after a capture with a recording.
+  void StartRenderingFrames();
+  void StopRenderingFrames();
+  void OnFrameRendered(u64 generation, IssueReport::RecordedFrame frame);
+  void OnFramesProgress(u64 generation, double seconds, double total);
+  void OnFramesDone(u64 generation, std::optional<IssueReport::FramesSummary> summary,
+                    std::string error);
   void AddPin(QPointF point, std::optional<QPointF> box_end);
   void RemovePin(int number);
   void SelectPin(int number);
@@ -81,6 +114,16 @@ private:
   QTimer* m_record_timer = nullptr;
   QComboBox* m_picture = nullptr;
   ReportImageView* m_view = nullptr;
+  QPushButton* m_first = nullptr;
+  QPushButton* m_previous_frame = nullptr;
+  QPushButton* m_previous = nullptr;
+  QPushButton* m_next = nullptr;
+  QPushButton* m_next_frame = nullptr;
+  QPushButton* m_last = nullptr;
+  QSlider* m_slider = nullptr;
+  QLabel* m_position_label = nullptr;
+  QLabel* m_frames_status = nullptr;
+  QPushButton* m_stop_frames = nullptr;
   QLineEdit* m_title = nullptr;
   QLineEdit* m_where = nullptr;
   QPlainTextEdit* m_what_wrong = nullptr;
@@ -105,6 +148,23 @@ private:
   std::thread m_thread;
   std::atomic<bool> m_capturing{false};
   bool m_updating_pins = false;
+
+  // The recording's frames (recording/frames/), as they are drawn.
+  std::vector<IssueReport::RecordedFrame> m_frames;
+  std::optional<IssueReport::FramesSummary> m_frames_summary;
+  std::vector<TimelineItem> m_timeline;
+  int m_position = -1;
+  // The recording frame shown last (the picture list's "Recording" entry goes back to it).
+  std::optional<TimelineItem> m_last_recording_item;
+  // The eye of the capture's pictures in the timeline.
+  u32 m_eye = 0;
+  bool m_updating_position = false;
+  bool m_rebuild_pending = false;
+  std::thread m_frames_thread;
+  std::atomic<bool> m_stop_frames_flag{false};
+  bool m_rendering_frames = false;
+  // Callbacks of an earlier rendering (stopped) are dropped.
+  u64 m_frames_generation = 0;
 };
 
 #endif

@@ -65,6 +65,11 @@ EyeCapture ReadTextureImages(const AbstractTexture& texture, MathUtil::Rectangle
 std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, u32 out_width,
                              u32 out_height);
 
+// A JPEG file's bytes from an RGB8 image (quality 1 to 100); empty on failure. Any thread.
+std::vector<u8> EncodeJpeg(const u8* rgb, u32 width, u32 height, int quality);
+// RGB8 from a JPEG or PNG file's bytes; false when it cannot be read. Any thread.
+bool DecodeImage(const std::vector<u8>& data, std::vector<u8>* rgb, u32* width, u32* height);
+
 // ---- Draw capture ----
 
 enum class SkipReason : u8

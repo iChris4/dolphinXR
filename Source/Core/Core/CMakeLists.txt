@@ -735,6 +735,8 @@ if(ENABLE_VR)
     # Issue reports (Tools > Issue Report): they use the agent's capture and frame steps.
     IssueReport/InputRecorder.cpp
     IssueReport/InputRecorder.h
+    IssueReport/RecordingFrames.cpp
+    IssueReport/RecordingFrames.h
     IssueReport/Report.cpp
     IssueReport/Report.h
     IssueReport/ReportCapture.cpp

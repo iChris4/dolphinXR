@@ -51,7 +51,16 @@ struct Pin
   // The draw on top at the point in the capture's draw-ID map (-1: none, or no map), and its row.
   s64 draw = -1;
   std::string draw_row;
+  // On a frame of the recording (recording/frames/) rather than the capture's pictures: its number
+  // (-1: the capture), and the in-between picture after it (25, 50, 75 %; 0: the frame itself).
+  // Such a pin has no draw: the recording's frames have no draw-ID map.
+  s64 frame = -1;
+  u32 percent = 0;
 };
+// "recording/frames/000012-50.jpg" for a pin on a recording frame, and "pins/frame-000012-50.png"
+// (the picture with its pins).
+std::string GetPinFrameFile(const Pin& pin);
+std::string GetPinMarkedFile(const Pin& pin);
 
 struct StatusChange
 {
