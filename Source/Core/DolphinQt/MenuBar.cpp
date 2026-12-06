@@ -369,6 +369,9 @@ void MenuBar::AddToolsMenu()
   tools_menu->addSeparator();
   tools_menu->addMenu(connect_wii_remotes_menu);
   tools_menu->addAction(tr("Wii Remote Motion &Tester"), this, &MenuBar::ShowWiimoteMotionTester);
+#ifdef ENABLE_VR
+  tools_menu->addAction(tr("&Issue Report..."), this, &MenuBar::ShowIssueReport);
+#endif
 
   for (int i = 0; i < 4; i++)
   {

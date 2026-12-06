@@ -724,6 +724,7 @@ if(ENABLE_VR)
     AgentServer/Tools/MemoryTools.cpp
     AgentServer/Tools/OverrideTools.cpp
     AgentServer/Tools/PointerTools.cpp
+    AgentServer/Tools/ReportTools.cpp
     AgentServer/Tools/ScreenshotTools.cpp
     AgentServer/Tools/Tools.h
     AgentServer/Tools/VRPatchTools.cpp
@@ -731,6 +732,11 @@ if(ENABLE_VR)
     AgentServer/Tracepoints.h
     AgentServer/TransformScan.cpp
     AgentServer/TransformScan.h
+    # Issue reports (Tools > Issue Report): they use the agent's capture and frame steps.
+    IssueReport/Report.cpp
+    IssueReport/Report.h
+    IssueReport/ReportCapture.cpp
+    IssueReport/ReportCapture.h
   )
   target_sources(core PRIVATE ${AGENT_SERVER_SOURCES})
 

@@ -56,6 +56,7 @@ class ToolBar;
 class WatchWidget;
 class WiiTASInputWindow;
 class WiimoteMotionTesterWindow;
+class IssueReportWindow;
 class WiiSpeakWindow;
 class LogitechMicWindow;
 struct WindowSystemInfo;
@@ -182,6 +183,8 @@ private:
   void ShowVRWindow();
   void ShowFreeLookWindow();
   void ShowWiimoteMotionTester();
+  // Tools > Issue Report. capture: report the frame shown now (the hotkey).
+  void ShowIssueReport(bool capture);
   void ShowAboutDialog();
   void ShowHotkeyDialog();
   void ShowNetPlaySetupDialog();
@@ -276,6 +279,7 @@ private:
   MappingWindow* m_hotkey_window = nullptr;
   FreeLookWindow* m_freelook_window = nullptr;
   WiimoteMotionTesterWindow* m_wiimote_motion_tester = nullptr;
+  IssueReportWindow* m_issue_report = nullptr;
 
   HotkeyScheduler* m_hotkey_scheduler;
   NetPlayDialog* m_netplay_dialog;

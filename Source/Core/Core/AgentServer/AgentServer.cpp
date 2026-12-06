@@ -59,6 +59,7 @@ Server::Server()
   RegisterExperimentTools(m_registry, *this);
   RegisterInputTools(m_registry, *this);
   RegisterVRPatchTools(m_registry, *this);
+  RegisterReportTools(m_registry, *this);
 }
 
 namespace
@@ -92,6 +93,7 @@ void Server::ApplyConfig()
 {
   if (!m_config_callback)
     m_config_callback = Config::AddConfigChangedCallback([this] { OnConfigChanged(); });
+  InstallLogBuffer();
 
   const DesiredConfig desired = ReadConfig();
   std::lock_guard lock(m_mutex);
@@ -108,6 +110,20 @@ void Server::ApplyConfig()
   m_port = desired.port;
   m_token = desired.token;
   Start(desired.port, desired.token);
+}
+
+void Server::InstallLogBuffer()
+{
+  // The log ring runs whether the server does or not: an issue report saves its last lines.
+  if (m_log_buffer)
+    return;
+  if (auto* log_manager = Common::Log::LogManager::GetInstance())
+  {
+    auto buffer = std::make_unique<LogBuffer>();
+    m_log_buffer = buffer.get();
+    log_manager->RegisterListener(Common::Log::LogListener::AGENT_LISTENER, std::move(buffer));
+    log_manager->EnableListener(Common::Log::LogListener::AGENT_LISTENER, true);
+  }
 }
 
 void Server::Shutdown()
@@ -146,16 +162,7 @@ void Server::Start(u16 port, const std::string& token)
   Stop();
   m_stopping.store(false);
 
-  if (auto* log_manager = Common::Log::LogManager::GetInstance())
-  {
-    if (!m_log_buffer)
-    {
-      auto buffer = std::make_unique<LogBuffer>();
-      m_log_buffer = buffer.get();
-      log_manager->RegisterListener(Common::Log::LogListener::AGENT_LISTENER, std::move(buffer));
-    }
-    log_manager->EnableListener(Common::Log::LogListener::AGENT_LISTENER, true);
-  }
+  InstallLogBuffer();
 
   m_frame_counters.SetStateCallback([this](Core::State state) { OnStateChanged(state); });
   m_frame_counters.Start(Core::System::GetInstance());
@@ -196,9 +203,6 @@ void Server::Stop()
   m_http.Stop();
   m_frame_counters.Stop();
   m_mcp.reset();
-
-  if (auto* log_manager = Common::Log::LogManager::GetInstance(); log_manager && m_log_buffer)
-    log_manager->EnableListener(Common::Log::LogListener::AGENT_LISTENER, false);
 
   // Leave nothing the agent changed behind: speed overrides, look offset, previews...
   SetSpeedOverrides(false, false);

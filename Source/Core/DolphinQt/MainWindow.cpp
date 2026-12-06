@@ -130,6 +130,9 @@
 #include "DolphinQt/ToolBar.h"
 #include "DolphinQt/WiiUpdate.h"
 #include "DolphinQt/WiimoteMotionTester/WiimoteMotionTesterWindow.h"
+#ifdef ENABLE_VR
+#include "DolphinQt/IssueReport/IssueReportWindow.h"
+#endif
 
 #include "UICommon/DiscordPresence.h"
 #include "UICommon/GameFile.h"
@@ -627,6 +630,7 @@ void MainWindow::ConnectMenuBar()
   connect(m_menu_bar, &MenuBar::ConnectWiiRemote, this, &MainWindow::OnConnectWiiRemote);
   connect(m_menu_bar, &MenuBar::ShowWiimoteMotionTester, this,
           &MainWindow::ShowWiimoteMotionTester);
+  connect(m_menu_bar, &MenuBar::ShowIssueReport, this, [this] { ShowIssueReport(false); });
 
 #ifdef USE_RETRO_ACHIEVEMENTS
   connect(m_menu_bar, &MenuBar::ShowAchievementsWindow, this, &MainWindow::ShowAchievementsWindow);
@@ -677,6 +681,8 @@ void MainWindow::ConnectHotkeys()
   connect(m_hotkey_scheduler, &HotkeyScheduler::StopHotkey, this, &MainWindow::RequestStop);
   connect(m_hotkey_scheduler, &HotkeyScheduler::ResetHotkey, this, &MainWindow::Reset);
   connect(m_hotkey_scheduler, &HotkeyScheduler::ScreenShotHotkey, this, &MainWindow::ScreenShot);
+  connect(m_hotkey_scheduler, &HotkeyScheduler::IssueReportHotkey, this,
+          [this] { ShowIssueReport(true); });
   connect(m_hotkey_scheduler, &HotkeyScheduler::FullScreenHotkey, this, &MainWindow::FullScreen);
 
   connect(m_hotkey_scheduler, &HotkeyScheduler::StateLoadSlot, this, &MainWindow::StateLoadSlotAt);
@@ -1468,6 +1474,23 @@ void MainWindow::ShowWiimoteMotionTester()
   m_wiimote_motion_tester->show();
   m_wiimote_motion_tester->raise();
   m_wiimote_motion_tester->activateWindow();
+}
+
+void MainWindow::ShowIssueReport(bool capture)
+{
+#ifdef ENABLE_VR
+  if (!m_issue_report)
+  {
+    m_issue_report = new IssueReportWindow(this);
+    InstallHotkeyFilter(m_issue_report);
+  }
+
+  m_issue_report->show();
+  m_issue_report->raise();
+  m_issue_report->activateWindow();
+  if (capture)
+    m_issue_report->StartCapture();
+#endif
 }
 
 void MainWindow::ShowSettingsWindow()

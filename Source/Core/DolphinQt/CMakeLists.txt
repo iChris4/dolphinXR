@@ -465,6 +465,10 @@ add_executable(dolphin-emu
   Updater.h
   WiiUpdate.cpp
   WiiUpdate.h
+  IssueReport/IssueReportWindow.cpp
+  IssueReport/IssueReportWindow.h
+  IssueReport/ReportImageView.cpp
+  IssueReport/ReportImageView.h
   WiimoteMotionTester/WiimoteMotionPlot.cpp
   WiimoteMotionTester/WiimoteMotionPlot.h
   WiimoteMotionTester/WiimoteMotionTesterWindow.cpp

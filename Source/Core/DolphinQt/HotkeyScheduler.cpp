@@ -668,6 +668,11 @@ void HotkeyScheduler::Run()
       if (IsHotkey(HK_VR_TOGGLE_CONTROLLER_ANCHOR))
         ToggleVRSetting(Config::GFX_VR_ENABLE_CONTROLLER_ANCHOR, "Controller Anchor");
 
+#ifdef ENABLE_VR
+      if (IsHotkey(HK_VR_ISSUE_REPORT))
+        emit IssueReportHotkey();
+#endif
+
       // VR Shader Hunting
       auto& shader_hunter = ShaderHunter::GetInstance();
       static ShaderHunter::HandlingType shader_hotkey_handling = ShaderHunter::HandlingType::Skip;

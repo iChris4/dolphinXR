@@ -34,6 +34,7 @@ enum
                           // settings (per game)
   D_GAMESETTINGSVR_IDX,   // per-game VR settings/shader override INIs
   D_VRPATCHES_IDX,        // VR game patches (Lua), one folder per game ID
+  D_REPORTS_IDX,          // Issue reports (Tools > Issue Report), one folder per game
   D_SKYLANDERS_IDX,
 
   D_MAPS_IDX,

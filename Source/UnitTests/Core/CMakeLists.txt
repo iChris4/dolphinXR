@@ -15,6 +15,7 @@ if(ENABLE_VR)
   if(NOT MSVC)
     target_compile_options(AgentServerTest PRIVATE -fexceptions)
   endif()
+  add_dolphin_test(IssueReportTest IssueReport/ReportTest.cpp)
   add_dolphin_test(VRPatchTest
     VRPatch/ArmCannonPatchTest.cpp
     VRPatch/FirstPersonPatchTest.cpp

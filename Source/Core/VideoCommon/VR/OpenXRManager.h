@@ -507,6 +507,16 @@ public:
   {
     return m_estimated_display_period_ms.load(std::memory_order_acquire);
   }
+  // The runtime's and the headset's names (empty before the instance and the system exist), and
+  // the eye images' size the session renders (0 before it), for the issue reports. Set once per
+  // instance; read from any thread.
+  const std::string& GetRuntimeName() const { return m_runtime_name; }
+  const std::string& GetSystemName() const { return m_system_name; }
+  std::array<u32, 2> GetEyeImageSize() const
+  {
+    return {m_view_config_views[0].recommendedImageRectWidth,
+            m_view_config_views[0].recommendedImageRectHeight};
+  }
   // The headset's refresh rate when the session started; 0 until the runtime reports it. Any
   // thread (the VBI override and the VR patches read it on the CPU thread).
   float GetStartupDisplayRefreshRateHz() const

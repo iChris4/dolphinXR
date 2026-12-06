@@ -103,6 +103,7 @@ signals:
   void ShowLogitechMicWindow();
   void ConnectWiiRemote(int id);
   void ShowWiimoteMotionTester();
+  void ShowIssueReport();
 
 #ifdef USE_RETRO_ACHIEVEMENTS
   void ShowAchievementsWindow();

@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,18 @@ namespace Core
 class CPUThreadGuard;
 }
 
+namespace VR::AgentCapture
+{
+struct CapturedFrame;
+struct DrawRecord;
+}  // namespace VR::AgentCapture
+
+namespace VR::FrameInterpolation
+{
+struct DiagnosticsRequest;
+struct FrameDiagnostics;
+}  // namespace VR::FrameInterpolation
+
 namespace AgentServer
 {
 class ToolArgs;
@@ -41,6 +54,23 @@ void RequireSavestatesAllowed();
 std::string AgentStatePath(const std::string& label);
 // Loads a savestate file and waits until the load is done (the pause state is kept).
 void LoadStateAndWait(const std::string& path, std::chrono::milliseconds timeout);
+
+// ---- DrawTools.cpp ----
+
+// A one-frame capture with a draw-ID map (and the frame interpolation's diagnostics of it when
+// asked), as capture_frame ids=true. `setup` runs on the video thread at the present before the
+// capture starts. Paused: steps frames until it is complete. Throws ToolError.
+std::shared_ptr<const VR::AgentCapture::CapturedFrame>
+CaptureFrameForReport(std::chrono::milliseconds timeout, std::function<void()> setup,
+                      std::optional<VR::FrameInterpolation::DiagnosticsRequest> interpolation);
+// capture_frame's summary of a capture.
+std::string SummarizeCapturedFrame(const VR::AgentCapture::CapturedFrame& capture);
+// get_draw's description of a captured draw: its details, the copies that made its textures,
+// what frame interpolation did with it (diagnostics of the capture, or nullptr) and the override
+// entries to start from.
+std::string DescribeCapturedDraw(const VR::AgentCapture::CapturedFrame& capture,
+                                 const VR::AgentCapture::DrawRecord& draw,
+                                 const VR::FrameInterpolation::FrameDiagnostics* diagnostics);
 
 // ---- ScreenshotTools.cpp ----
 

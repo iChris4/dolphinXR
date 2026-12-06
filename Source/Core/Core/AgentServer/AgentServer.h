@@ -57,6 +57,8 @@ public:
 
   FrameCounters& GetFrameCounters() { return m_frame_counters; }
   OverrideSession& GetOverrideSession() { return m_override_session; }
+  // The last log lines, kept from the first ApplyConfig on, whether the server runs or not (the
+  // issue reports save them too).
   LogBuffer* GetLogBuffer() const { return m_log_buffer; }
   const ToolRegistry& GetRegistry() const { return m_registry; }
   CallGate& GetCallGate() { return m_call_gate; }
@@ -107,6 +109,7 @@ private:
 
   void Start(u16 port, const std::string& token);
   void Stop();
+  void InstallLogBuffer();
   void OnStateChanged(Core::State state);
   void OnConfigChanged();
 
@@ -162,4 +165,5 @@ void RegisterPointerTools(ToolRegistry& registry, Server& server);
 void RegisterExperimentTools(ToolRegistry& registry, Server& server);
 void RegisterInputTools(ToolRegistry& registry, Server& server);
 void RegisterVRPatchTools(ToolRegistry& registry, Server& server);
+void RegisterReportTools(ToolRegistry& registry, Server& server);
 }  // namespace AgentServer

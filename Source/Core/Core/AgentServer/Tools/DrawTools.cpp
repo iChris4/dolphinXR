@@ -610,7 +610,8 @@ std::string ElementsStub(const DrawRecord& draw)
   return text;
 }
 
-std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw);
+std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw,
+                         const VR::FrameInterpolation::FrameDiagnostics* diagnostics);
 
 ToolResult GetDraw(const ToolArgs& args)
 {
@@ -633,17 +634,18 @@ ToolResult GetDraw(const ToolArgs& args)
   std::string text;
   if (capture->frames > 1)
     text += fmt::format("Frame f{} of capture {}\n", frame, capture->id);
-  text += DescribeDraw(capture.get(), draw);
+  text += DescribeDraw(capture.get(), draw, GetDiagnosticsOf(*capture).get());
   return ToolResult::Text(std::move(text));
 }
 
 // Everything about one draw: its details, the copies that made its textures, hints, and the
 // override entries to start from.
-std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw)
+std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw,
+                         const VR::FrameInterpolation::FrameDiagnostics* diagnostics)
 {
   std::string text = VR::AgentCapture::FormatDrawDetails(draw);
   // What frame interpolation did with it (a capture with interpolation: its first frame).
-  if (const auto diagnostics = GetDiagnosticsOf(*capture); diagnostics && draw.frame == 0)
+  if (diagnostics && draw.frame == 0)
   {
     const VR::FrameInterpolation::DrawDiagnostic* row = diagnostics->FindDraw(draw.index);
     text += row ? fmt::format("Frame interpolation: {}\n", row->text) :
@@ -931,7 +933,7 @@ ToolResult DrawAtPixel(const ToolArgs& args)
     text += fmt::format("Draw #{} is on top here ({} pixels of the map show it). What is behind "
                         "it: draw_at_pixel again with exclude=[{}].\n\n",
                         id, hit->visible_pixels, id);
-    text += DescribeDraw(capture.get(), *hit);
+    text += DescribeDraw(capture.get(), *hit, GetDiagnosticsOf(*capture).get());
   }
   const auto around = VR::AgentCapture::CountDrawIdsAround(map, layer, x, y, radius);
   if (around.size() > 1)
@@ -1035,6 +1037,25 @@ ToolResult CaptureHideObjectPrefixes(const ToolArgs& args)
   return ToolResult::Text(std::move(text));
 }
 }  // namespace
+
+std::shared_ptr<const VR::AgentCapture::CapturedFrame>
+CaptureFrameForReport(std::chrono::milliseconds timeout, std::function<void()> setup,
+                      std::optional<VR::FrameInterpolation::DiagnosticsRequest> interpolation)
+{
+  return CaptureFrame(timeout, std::move(setup), 1, true, std::move(interpolation));
+}
+
+std::string SummarizeCapturedFrame(const VR::AgentCapture::CapturedFrame& capture)
+{
+  return SummarizeCapture(capture);
+}
+
+std::string DescribeCapturedDraw(const VR::AgentCapture::CapturedFrame& capture,
+                                 const VR::AgentCapture::DrawRecord& draw,
+                                 const VR::FrameInterpolation::FrameDiagnostics* diagnostics)
+{
+  return DescribeDraw(&capture, draw, diagnostics);
+}
 
 void RegisterDrawTools(ToolRegistry& registry, Server& server)
 {
