@@ -12,8 +12,12 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Common/MathUtil.h"
 #include "VideoCommon/ShaderHunter.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
+
+class AbstractTexture;
 
 // Video-thread side of the agent server (Core/AgentServer): eye screenshots, the per-frame draw
 // capture (what "Debug Log Draws" logs, structured and for one frame), and the draw preview
@@ -52,6 +56,10 @@ struct EyeCapture
 // max_width pixels wide. alpha: the XFB's alpha as grey instead of its colour (with passthrough,
 // the opacity the headset gets: white is the game, black the camera feed).
 EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha = false);
+// Video thread. The same from any RGBA8 or BGRA8 texture's rectangle (clamped to it), its layers as
+// the XFB's. max_width 0: the rectangle's width. Waits for the GPU.
+EyeCapture ReadTextureImages(const AbstractTexture& texture, MathUtil::Rectangle<int> rect,
+                             u32 max_width, bool left, bool right, bool alpha = false);
 
 // Area-averaging downscale of an RGB8 image (exposed for tests).
 std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, u32 out_width,
@@ -350,8 +358,11 @@ inline bool HasPreview()
 
 // Video thread (agent job): records every draw and EFB copy of the `frames` frames that follow
 // the next EFB->XFB copy. With draw_ids, the first of them is a draw-ID frame (DrawIdMap): the
-// capture is published once its map is read back, a frame or two later.
-void RequestCapture(u64 id, u32 frames = 1, bool draw_ids = false);
+// capture is published once its map is read back, a frame or two later. With interpolation, VR
+// frame interpolation's diagnostics of the first of them are asked for too (published with the same
+// id: FrameInterpolation::GetLastDiagnostics).
+void RequestCapture(u64 id, u32 frames = 1, bool draw_ids = false,
+                    std::optional<FrameInterpolation::DiagnosticsRequest> interpolation = {});
 // Draw path: a new record for the current draw, or nullptr when the capture is full.
 DrawRecord* BeginRecord();
 // TextureCacheBase, after an EFB or XFB copy (frame and after_index are filled in here).

@@ -15,6 +15,7 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include "Common/Image.h"
 #include "Common/StringUtil.h"
 #include "Core/AgentServer/AgentServer.h"
 #include "Core/AgentServer/ToolHelpers.h"
@@ -23,6 +24,7 @@
 #include "VideoCommon/HideObjectEngine.h"
 #include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/AgentVideoJobs.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VideoConfig.h"
 
@@ -61,10 +63,12 @@ std::shared_ptr<const CapturedFrame> GetCaptureOrThrow()
 
 // Records every draw and EFB copy of the next `frames` frames. Paused: steps frames until the
 // capture is complete. `setup` runs on the video thread just before the capture is requested.
-// With draw_ids the first frame is a draw-ID pass and the capture also has a DrawIdMap.
-std::shared_ptr<const CapturedFrame> CaptureFrame(std::chrono::milliseconds timeout,
-                                                  std::function<void()> setup = {}, u32 frames = 1,
-                                                  bool draw_ids = false)
+// With draw_ids the first frame is a draw-ID pass and the capture also has a DrawIdMap. With
+// interpolation, the frame interpolation's diagnostics of the first frame are waited for too.
+std::shared_ptr<const CapturedFrame>
+CaptureFrame(std::chrono::milliseconds timeout, std::function<void()> setup = {}, u32 frames = 1,
+             bool draw_ids = false,
+             std::optional<VR::FrameInterpolation::DiagnosticsRequest> interpolation = {})
 {
   RequireGame();
   if (g_ActiveConfig.vr_flat_screen)
@@ -75,15 +79,22 @@ std::shared_ptr<const CapturedFrame> CaptureFrame(std::chrono::milliseconds time
 
   const u64 id = s_next_capture_id++;
   // Not waited for: outside a VR session a paused game presents nothing until the frame step.
-  VR::AgentVideoJobs::Post([id, frames, draw_ids, setup = std::move(setup)] {
-    if (setup)
-      setup();
-    VR::AgentCapture::RequestCapture(id, frames, draw_ids);
-  });
+  const bool wants_interpolation = interpolation.has_value();
+  VR::AgentVideoJobs::Post(
+      [id, frames, draw_ids, setup = std::move(setup), interpolation = std::move(interpolation)] {
+        if (setup)
+          setup();
+        VR::AgentCapture::RequestCapture(id, frames, draw_ids, interpolation);
+      });
 
-  const auto done = [id] {
+  const auto done = [id, wants_interpolation] {
     const auto capture = VR::AgentCapture::GetLastCapture();
-    return capture && capture->id == id;
+    if (!capture || capture->id != id)
+      return false;
+    if (!wants_interpolation)
+      return true;
+    const auto diagnostics = VR::FrameInterpolation::GetLastDiagnostics();
+    return diagnostics && diagnostics->id == id;
   };
   // A capture of several frames lets the game run for a while.
   if (frames > 1)
@@ -263,14 +274,153 @@ std::string SummarizeCapture(const CapturedFrame& frame)
   return text;
 }
 
+// The frame interpolation's diagnostics of the last capture (its first frame), or nullptr.
+std::shared_ptr<const VR::FrameInterpolation::FrameDiagnostics>
+GetDiagnosticsOf(const CapturedFrame& capture)
+{
+  auto diagnostics = VR::FrameInterpolation::GetLastDiagnostics();
+  return diagnostics && diagnostics->id == capture.id ? diagnostics : nullptr;
+}
+
+std::shared_ptr<const VR::FrameInterpolation::FrameDiagnostics> GetDiagnosticsOrThrow()
+{
+  const auto capture = GetCaptureOrThrow();
+  auto diagnostics = GetDiagnosticsOf(*capture);
+  if (!diagnostics)
+  {
+    throw ToolError("The last capture has no frame interpolation diagnostics: call capture_frame "
+                    "interpolation=true.");
+  }
+  return diagnostics;
+}
+
 ToolResult CaptureFrameTool(const ToolArgs& args)
 {
   const auto timeout =
       std::chrono::milliseconds(std::clamp<s64>(args.GetInt("timeout_ms", 5000), 500, 30000));
   const u32 frames = static_cast<u32>(
       std::clamp<s64>(args.GetInt("frames", 1), 1, VR::AgentCapture::MAX_CAPTURE_FRAMES));
-  const auto capture = CaptureFrame(timeout, {}, frames, args.GetBool("ids", false));
-  return ToolResult::Text(SummarizeCapture(*capture));
+  std::optional<VR::FrameInterpolation::DiagnosticsRequest> interpolation;
+  if (args.GetBool("interpolation", false))
+  {
+    interpolation.emplace();
+    if (const picojson::array* weights = args.GetArray("weights"))
+    {
+      for (const picojson::value& weight : *weights)
+      {
+        if (!weight.is<double>() || !(weight.get<double>() >= 0.0 && weight.get<double>() < 1.0))
+          throw ToolError("weights: numbers from 0 to below 1.");
+        interpolation->weights.push_back(static_cast<float>(weight.get<double>()));
+      }
+    }
+    else
+    {
+      interpolation->weights = {0.25f, 0.5f, 0.75f};
+    }
+    interpolation->max_width = static_cast<u32>(std::clamp<s64>(args.GetInt("width", 0), 0, 4096));
+  }
+  const auto capture = CaptureFrame(timeout, {}, frames, args.GetBool("ids", false), interpolation);
+  std::string text = SummarizeCapture(*capture);
+  if (interpolation)
+  {
+    const auto diagnostics = GetDiagnosticsOf(*capture);
+    if (!diagnostics)
+    {
+      text += "\n\nFrame interpolation: no diagnostics arrived.";
+    }
+    else
+    {
+      text += fmt::format("\n\nFrame interpolation (frame f0):\n{}", diagnostics->summary);
+      if (!diagnostics->error.empty())
+        text += fmt::format("{}\n", diagnostics->error);
+      text += fmt::format("{} images (get_interpolation_images); each draw's pair and blend: "
+                          "list_interpolation, get_draw.",
+                          diagnostics->images.size());
+    }
+  }
+  return ToolResult::Text(std::move(text));
+}
+
+ToolResult ListInterpolation(const ToolArgs& args)
+{
+  const auto diagnostics = GetDiagnosticsOrThrow();
+  const s64 index_min = args.GetInt("index_min", 0);
+  const s64 index_max = args.GetInt("index_max", std::numeric_limits<s64>::max());
+  const std::string contains = args.GetString("contains");
+  std::vector<const VR::FrameInterpolation::DrawDiagnostic*> matches;
+  for (const VR::FrameInterpolation::DrawDiagnostic& draw : diagnostics->draws)
+  {
+    if (static_cast<s64>(draw.last_index) < index_min ||
+        static_cast<s64>(draw.first_index) > index_max)
+    {
+      continue;
+    }
+    if (!contains.empty() && draw.text.find(contains) == std::string::npos)
+      continue;
+    matches.push_back(&draw);
+  }
+  const size_t page_size =
+      static_cast<size_t>(std::clamp<s64>(args.GetInt("page_size", 80), 1, 300));
+  const size_t pages = std::max<size_t>(1, (matches.size() + page_size - 1) / page_size);
+  const size_t page = static_cast<size_t>(std::clamp<s64>(args.GetInt("page", 1), 1, pages));
+  const size_t first = (page - 1) * page_size;
+  const size_t last = std::min(matches.size(), first + page_size);
+  std::string text = fmt::format(
+      "{}{} of {} recorded draws match; page {}/{}. Each row: #index, blend (none, rigid, palette, "
+      "vertices, proxy), the rule that decided it, its partner in the previous frame and the "
+      "identity that paired them, camera group, what it is, view-space position, identities.\n",
+      diagnostics->summary, matches.size(), diagnostics->draws.size(), page, pages);
+  for (size_t i = first; i < last; ++i)
+  {
+    const VR::FrameInterpolation::DrawDiagnostic& draw = *matches[i];
+    text += draw.first_index == draw.last_index ?
+                fmt::format("#{} {}\n", draw.first_index, draw.text) :
+                fmt::format("#{}..{} {}\n", draw.first_index, draw.last_index, draw.text);
+  }
+  return ToolResult::Text(std::move(text));
+}
+
+ToolResult GetInterpolationImages(const ToolArgs& args)
+{
+  const auto diagnostics = GetDiagnosticsOrThrow();
+  const std::vector<std::string> names = args.GetStringArray("names");
+  const s64 eye = args.GetInt("eye", 0);
+  const u32 max_width = static_cast<u32>(std::clamp<s64>(args.GetInt("max_width", 640), 64, 4096));
+  std::vector<std::vector<u8>> pngs;
+  std::string text;
+  for (const VR::FrameInterpolation::DiagnosticImage& image : diagnostics->images)
+  {
+    if (static_cast<s64>(image.layer) != eye)
+      continue;
+    if (!names.empty() && std::ranges::find(names, image.name) == names.end())
+      continue;
+    const u32 width = std::min(max_width, image.width);
+    const u32 height = std::max(
+        1u, static_cast<u32>(std::lround(static_cast<double>(image.height) * width / image.width)));
+    const std::vector<u8> rgb =
+        VR::AgentCapture::DownscaleRGB(image.rgb, image.width, image.height, width, height);
+    const auto png =
+        Common::EncodePNG(rgb.data(), Common::ImageByteFormat::RGB, width, height, width * 3, 4);
+    if (!png)
+      throw ToolError("PNG encoding failed.");
+    text += fmt::format("{}{} (weight {:.2f}, {}x{})", text.empty() ? "" : "; ", image.name,
+                        image.weight, width, height);
+    pngs.push_back(std::move(*png));
+  }
+  if (text.empty())
+  {
+    text = diagnostics->error.empty() ? "No image matches." :
+                                        fmt::format("No image: {}", diagnostics->error);
+  }
+  ToolResult result = ToolResult::Text(std::move(text));
+  for (const std::vector<u8>& png : pngs)
+    result.AddImagePng(png);
+  return result;
+}
+
+ToolResult InterpolationStatus(const ToolArgs&)
+{
+  return ToolResult::Text(VR::FrameInterpolation::GetStatusText());
 }
 
 // The `frame` argument of a multi-frame capture.
@@ -492,6 +642,14 @@ ToolResult GetDraw(const ToolArgs& args)
 std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw)
 {
   std::string text = VR::AgentCapture::FormatDrawDetails(draw);
+  // What frame interpolation did with it (a capture with interpolation: its first frame).
+  if (const auto diagnostics = GetDiagnosticsOf(*capture); diagnostics && draw.frame == 0)
+  {
+    const VR::FrameInterpolation::DrawDiagnostic* row = diagnostics->FindDraw(draw.index);
+    text += row ? fmt::format("Frame interpolation: {}\n", row->text) :
+                  "Frame interpolation: not recorded (skipped, or after the frame stopped being "
+                  "recorded).\n";
+  }
   size_t ps_draws = 0;
   for (const DrawRecord& other : capture->draws)
     ps_draws += other.frame == draw.frame && other.ps == draw.ps;
@@ -905,8 +1063,72 @@ void RegisterDrawTools(ToolRegistry& registry, Server& server)
                .Boolean("ids", "Also run the draw-ID pass on the first frame: a map of which draw "
                                "shows at each pixel (draw_at_pixel, list_draws visible=true, the "
                                "vis column). The headset shows the previous image once more.")
+               .Boolean("interpolation",
+                        "Also VR frame interpolation's diagnostics of the first frame: each draw's "
+                        "partner in the previous frame and its blend, and why "
+                        "(list_interpolation, get_draw), and the frame drawn between the previous "
+                        "one and it (get_interpolation_images), from the frame's own head pose.")
+               .ArrayOf("weights",
+                        "With interpolation: the replays' weights (default 0.25, 0.5, 0.75; 0 is "
+                        "the previous frame's place, 1 is always drawn).",
+                        picojson::object{{"type", picojson::value("number")}})
+               .Integer("width",
+                        "With interpolation: the images' width at most (default: the "
+                        "frame's).",
+                        0, 4096)
                .Build(),
        .handler = CaptureFrameTool});
+
+  registry.Add(
+      {.name = "list_interpolation",
+       .title = "Frame interpolation of the captured draws",
+       .description =
+           "One line per draw of the last capture's first frame as VR frame interpolation recorded "
+           "it (capture_frame interpolation=true): its blend, the rule that decided it (no "
+           "partner, still, jumped off course, every other frame, refused by the gate, vertex "
+           "blend, follower...), its partner's #index in the previous frame, its camera and "
+           "identities. Draw numbers are the capture's.",
+       .input_schema =
+           Schema()
+               .Integer("index_min", "First draw index.")
+               .Integer("index_max", "Last draw index.")
+               .String("contains", "Only rows with this text (\"no partner\", \"jumped\", "
+                                   "\"view-space\"...).")
+               .Integer("page", "1-based page.", 1)
+               .Integer("page_size", "Rows per page (default 80, at most 300).", 1, 300)
+               .Build(),
+       .read_only = true,
+       .idempotent = true,
+       .handler = ListInterpolation});
+
+  registry.Add(
+      {.name = "get_interpolation_images",
+       .title = "Frame interpolation images of the captured frame",
+       .description =
+           "The last capture's first frame as frame interpolation draws it (capture_frame "
+           "interpolation=true): previous (the game's picture of the frame before), w0.25... "
+           "(replays at those weights), frame (a replay at weight 1) and game (the game's own "
+           "picture of the frame; left out of a draw-ID frame, whose picture repeats the previous "
+           "one: frame stands for it). Replays are drawn from the frame's own head pose.",
+       .input_schema = Schema()
+                           .StringArray("names", "Only these images (default all).")
+                           .Integer("eye", "0 left (or mono), 1 right.", 0, 1)
+                           .Integer("max_width", "Default 640.", 64, 4096)
+                           .Build(),
+       .read_only = true,
+       .idempotent = true,
+       .handler = GetInterpolationImages});
+
+  registry.Add({.name = "interpolation_status",
+                .title = "Frame interpolation status",
+                .description = "Whether frame interpolation runs (or why not) and its last "
+                               "statistics windows (the XRInterp log line, kept whether the log is "
+                               "on or not).",
+                .input_schema = Schema().Build(),
+                .read_only = true,
+                .idempotent = true,
+                .anytime = true,
+                .handler = InterpolationStatus});
 
   registry.Add({.name = "frame_summary",
                 .title = "Summary of the captured frame",

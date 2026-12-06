@@ -5,6 +5,8 @@
 
 #include <array>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 #include "Common/MathUtil.h"
@@ -90,6 +92,9 @@ struct DrawRecordInput
   const u8* vertices = nullptr;
   u32 vertex_count = 0;
   const PortableVertexDeclaration* vertex_declaration = nullptr;
+  // Its number in the frame (VertexManagerBase's draw counter: VR_DRAW #n, the agent capture's
+  // index), for the diagnostics.
+  u32 draw_index = 0;
 };
 enum class RecordedDraw : u8
 {
@@ -150,4 +155,65 @@ bool ReplacesWindowPresent();
 
 // Video backend shutdown.
 void Shutdown();
+
+// ---- Diagnostics (the Issue Report, the agent tools) ----
+
+// What the interpolation did with one frame: its draws' pairs and blends, and the frame drawn
+// between the previous one and it at chosen weights.
+struct DiagnosticsRequest
+{
+  // The replays' weights (0: the previous frame's place, 1: this frame's). Weight 1 is always
+  // drawn.
+  std::vector<float> weights;
+  // The images' width at most (0: the XFB's).
+  u32 max_width = 0;
+  bool images = true;
+  // The frame is the agent capture's draw-ID frame: the EFB colour is frozen, so its XFB copy
+  // holds the previous picture and "game" is left out ("frame", the replay at weight 1, stands
+  // for it).
+  bool draw_id_frame = false;
+};
+struct DiagnosticImage
+{
+  // "previous" (the game's picture of the frame before), "game" (the game's picture of the frame),
+  // "w0.50" (a replay at that weight), "frame" (a replay at weight 1).
+  std::string name;
+  float weight = 1.0f;
+  // 0: the left eye (or mono), 1: the right one.
+  u32 layer = 0;
+  u32 width = 0;
+  u32 height = 0;
+  // RGB8, rows top to bottom.
+  std::vector<u8> rgb;
+};
+struct DrawDiagnostic
+{
+  // The draw's number in the frame (VR_DRAW #n, the agent capture's index), and its last piece's
+  // (a batch Dolphin cut in several).
+  u32 first_index = 0;
+  u32 last_index = 0;
+  // Its blend and why, its partner, its camera and identities: one line.
+  std::string text;
+};
+struct FrameDiagnostics
+{
+  u64 id = 0;
+  // The frame: its sequence, whether it was paired with the previous one, the counts.
+  std::string summary;
+  std::vector<DrawDiagnostic> draws;
+  std::vector<DiagnosticImage> images;
+  // Why there are no diagnostics, or no images (empty: none missing).
+  std::string error;
+
+  const DrawDiagnostic* FindDraw(u32 index) const;
+};
+// Video thread. The frame being recorded now (the one an agent capture starting at this frame end
+// records) gets diagnostics once it is sealed and matched (published with this id). A frame not
+// recorded publishes an error at once.
+void RequestDiagnostics(u64 id, const DiagnosticsRequest& request);
+// Any thread.
+std::shared_ptr<const FrameDiagnostics> GetLastDiagnostics();
+// Any thread: whether interpolation runs (or why not), and its last statistics windows (the
+// XRInterp log line's contents, kept whether the log is on or not).
+std::string GetStatusText();
 }  // namespace VR::FrameInterpolation

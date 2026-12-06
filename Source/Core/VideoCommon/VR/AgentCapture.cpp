@@ -38,6 +38,7 @@ namespace
 u64 s_pending_capture_id = 0;
 u32 s_pending_capture_frames = 1;
 bool s_pending_capture_draw_ids = false;
+std::optional<FrameInterpolation::DiagnosticsRequest> s_pending_interpolation;
 std::unique_ptr<CapturedFrame> s_current;
 u32 s_current_target_frames = 1;
 // The frame being rendered is s_current's draw-ID frame.
@@ -103,29 +104,33 @@ std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, 
 
 EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha)
 {
-  EyeCapture capture;
   if (!g_presenter || !g_gfx)
+    return {.error = "The video backend is not running."};
+  const AbstractTexture* texture = g_presenter->GetCurrentXFBTexture();
+  if (!texture)
+    return {.error = "No frame has been shown yet."};
+  return ReadTextureImages(*texture, g_presenter->GetCurrentXFBRect(), max_width, left, right,
+                           alpha);
+}
+
+EyeCapture ReadTextureImages(const AbstractTexture& source, MathUtil::Rectangle<int> rect,
+                             u32 max_width, bool left, bool right, bool alpha)
+{
+  EyeCapture capture;
+  if (!g_gfx)
   {
     capture.error = "The video backend is not running.";
     return capture;
   }
-
-  const AbstractTexture* texture = g_presenter->GetCurrentXFBTexture();
-  if (!texture)
-  {
-    capture.error = "No frame has been shown yet.";
-    return capture;
-  }
-
+  const AbstractTexture* texture = &source;
   const AbstractTextureFormat format = texture->GetFormat();
   if (format != AbstractTextureFormat::RGBA8 && format != AbstractTextureFormat::BGRA8)
   {
     capture.error =
-        fmt::format("The XFB texture format ({}) cannot be read back.", static_cast<int>(format));
+        fmt::format("The texture format ({}) cannot be read back.", static_cast<int>(format));
     return capture;
   }
 
-  MathUtil::Rectangle<int> rect = g_presenter->GetCurrentXFBRect();
   rect.ClampUL(0, 0, static_cast<int>(texture->GetWidth()), static_cast<int>(texture->GetHeight()));
   const u32 width = static_cast<u32>(rect.GetWidth());
   const u32 height = static_cast<u32>(rect.GetHeight());
@@ -146,7 +151,7 @@ EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha)
     return capture;
   }
 
-  const u32 out_width = std::clamp(max_width, 16u, width);
+  const u32 out_width = max_width == 0 ? width : std::clamp(max_width, 16u, width);
   const u32 out_height =
       std::max(1u, static_cast<u32>(std::lround(static_cast<double>(height) * out_width / width)));
 
@@ -208,11 +213,13 @@ EyeCapture CaptureEyeImages(u32 max_width, bool left, bool right, bool alpha)
   return capture;
 }
 
-void RequestCapture(u64 id, u32 frames, bool draw_ids)
+void RequestCapture(u64 id, u32 frames, bool draw_ids,
+                    std::optional<FrameInterpolation::DiagnosticsRequest> interpolation)
 {
   s_pending_capture_id = id;
   s_pending_capture_frames = std::clamp(frames, 1u, MAX_CAPTURE_FRAMES);
   s_pending_capture_draw_ids = draw_ids;
+  s_pending_interpolation = std::move(interpolation);
 }
 
 // Builds the capture's map from the readback (FramebufferManager::MapDrawIdReadback).
@@ -391,6 +398,13 @@ void OnEndFrame(u32 head_culled_draws, bool flat_mode)
                                   "game is shown as a flat screen.";
       }
     }
+    // The frame interpolation records the same frame (sealed at the XFB copy just before).
+    if (s_pending_interpolation)
+    {
+      s_pending_interpolation->draw_id_frame = s_draw_id_frame;
+      FrameInterpolation::RequestDiagnostics(s_current->id, *s_pending_interpolation);
+      s_pending_interpolation.reset();
+    }
   }
 }
 
@@ -404,6 +418,7 @@ void ResetForShutdown()
 {
   s_pending_capture_id = 0;
   s_pending_capture_draw_ids = false;
+  s_pending_interpolation.reset();
   s_current.reset();
   s_finishing.reset();
   s_draw_id_frame = false;

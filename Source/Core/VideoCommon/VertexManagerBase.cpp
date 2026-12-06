@@ -3675,7 +3675,9 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
       VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::CoveragePrepass);
     else if (bounding_box)
       VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::BoundingBox);
-    else if (draw_id_frame || m_force_pink_ps)
+    // The draw-ID frame of an agent capture is recorded with the draws' own pipelines: its replays
+    // draw it as the game would have, and its diagnostics describe the draws its map shows.
+    else if (m_force_pink_ps)
       VR::FrameInterpolation::MarkFrameUnsafe(UnsafeReason::DebugDraw);
     else
     {
@@ -3762,6 +3764,7 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
           .vertex_count = m_index_generator.GetNumVerts(),
           .vertex_declaration =
               &VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration(),
+          .draw_index = m_draw_counter,
       });
       if (recorded == VR::FrameInterpolation::RecordedDraw::Continued)
       {

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -49,6 +50,7 @@
 #include "VideoCommon/Present.h"
 #include "VideoCommon/RenderState.h"
 #include "VideoCommon/TextureCacheBase.h"
+#include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolationMath.h"
 #include "VideoCommon/VR/InterpolationCameraSource.h"
@@ -106,6 +108,108 @@ enum class Blend : u8
   // them, with the camera's in it (not in the eye rows).
   Proxy,
 };
+constexpr std::array<const char*, 5> BLEND_NAMES = {"none", "rigid", "palette", "vertices",
+                                                    "proxy"};
+
+// The rule that last decided a draw's blend (diagnostics only: FrameDiagnostics).
+enum class Note : u8
+{
+  None,
+  // 2D, a screen or head-locked content: drawn as in the frame.
+  NotInterpolable,
+  // An effect drawn around a point of its own (InterpolationScopes anchor): never paired.
+  Anchor,
+  NoPartner,
+  // The camera cut: the frame as it is.
+  Cut,
+  // Particles (RetainedDraw::sprites), and meshes of a family whose vertex count keeps changing.
+  Sprites,
+  UnstableFamily,
+  // Vertex blends (PrepareVertexBlend): another vertex layout than its partner's, still, listed
+  // anew in place, vertices further than the mesh is wide, vertices that jumped, another shape.
+  VertexLayout,
+  VertexStill,
+  Reordered,
+  VerticesTooFar,
+  VerticesJumped,
+  ShapeChanged,
+  VertexBlend,
+  // One matrix: a looping animation back at its start, still in the world, off its partner's
+  // course, back where a look-alike was two frames ago, a motion the gate refused, blended.
+  Wrap,
+  Still,
+  Jump,
+  EveryOtherFrame,
+  TooFar,
+  Rigid,
+  // A palette: its rows did not pass the gate, still, blended.
+  PaletteTooFar,
+  PaletteStill,
+  Palette,
+  // Moved as another draw with its matrix (MatrixMotions).
+  SameMatrix,
+  // An anchor moved by its point's step; a follower of the blended meshes it touches; a layer moved
+  // by what it surrounds; a character's part moved by its step; a mesh moved with the draw it
+  // touches (SpriteFollowStep).
+  AnchorMoved,
+  Follower,
+  Layer,
+  CharacterStep,
+  MeshFollowed,
+  // A near-camera proxy (NearCameraProxy): its matrix's motion scaled down.
+  Proxy,
+  // Matched, but no vertex copy to blend (the vertex budget, or vertex blends off).
+  NoVertices,
+  Count,
+};
+constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES = {
+    "-",
+    "not interpolable (2D, screen or head-locked)",
+    "anchor (not paired)",
+    "no partner",
+    "camera cut",
+    "particles",
+    "unstable family",
+    "vertex layout differs",
+    "vertices still",
+    "reordered in place",
+    "vertices too far",
+    "vertices jumped",
+    "shape changed",
+    "vertex blend",
+    "animation wrap",
+    "still",
+    "jumped off course",
+    "every other frame",
+    "motion refused by the gate",
+    "rigid",
+    "palette refused by the gate",
+    "palette still",
+    "palette",
+    "same matrix as a blended draw",
+    "anchor moved by its point",
+    "follower",
+    "layer moved",
+    "character's step",
+    "moved with the draw it touches",
+    "near-camera proxy",
+    "no vertex copy",
+};
+
+// The identity its partner was found by (MatchFrames compares them in this order).
+enum class PairedBy : u8
+{
+  None,
+  Combined,
+  Geometry,
+  Stable,
+  Family,
+  Shape,
+  Mesh,
+  Other,
+};
+constexpr std::array<const char*, 8> PAIRED_BY_NAMES = {"-",      "combined", "geometry", "stable",
+                                                        "family", "shape",    "mesh",     "other"};
 
 // A GX draw as RenderDrawCall issued it. Its vertices, indices and constant blocks stay in the
 // backend's stream buffers (retention); its textures are kept by holding their cache entries.
@@ -128,8 +232,12 @@ struct RetainedDraw
     u32 vertex_count = 0;
     u64 pixel_constants = 0;
     u64 custom_pixel_constants = 0;
+    // Its number in the frame (DrawRecordInput::draw_index).
+    u32 draw_index = 0;
   };
   std::vector<Piece> pieces;
+  // Its number in the frame (DrawRecordInput::draw_index; the first piece's).
+  u32 draw_index = 0;
   // GPU addresses of the constant blocks by slot: pixel, vertex, custom pixel, geometry.
   std::array<u64, 4> constants{};
   // The vertex block's contents (Frame::vs_blocks).
@@ -222,6 +330,13 @@ struct RetainedDraw
   InterpolationScopes::Scope scope;
   // Texture coordinates the vertex shader generates (XF numTexGen): the texture matrices in use.
   u8 tex_gens = 0;
+  // Diagnostics (FrameDiagnostics): its partner (an index in the previous frame's draws, -1: none)
+  // and that one's number in its frame, the identity that paired them, and the rule that decided
+  // its blend.
+  s32 partner = -1;
+  u32 partner_draw_index = 0;
+  PairedBy paired_by = PairedBy::None;
+  Note note = Note::None;
 };
 
 // Two keys in one (never 0: 0 means unknown).
@@ -359,9 +474,14 @@ struct Frame
   OpenXRManager::RigSnapshot rig{};
   // The previous frame's rig (a Camera Anchor moves with the scene: it is blended too).
   OpenXRManager::RigSnapshot previous_rig{};
+  // The head pose its draws were rendered from (diagnostic replays are drawn from it).
+  std::array<XREyeView, 2> rendered_views{};
   u64 sequence = 0;
-  // Its draws were paired with the frame sealed before it.
+  // Its draws were paired with the frame sealed before it; the camera cut (MatchWithPrevious).
   bool continuous = false;
+  bool cut = false;
+  // Diagnostics were asked for it (RequestDiagnostics): their id.
+  u64 diagnostics_id = 0;
   u32 matched = 0;
   u32 blended = 0;
   u32 wrap_cuts = 0;
@@ -487,8 +607,11 @@ struct Frame
     unsafe = UnsafeReason::None;
     rig = {};
     previous_rig = {};
+    rendered_views = {};
     sequence = 0;
     continuous = false;
+    cut = false;
+    diagnostics_id = 0;
     matched = 0;
     blended = 0;
     wrap_cuts = 0;
@@ -956,9 +1079,47 @@ struct State
   u64 fast_frames_until_us = 0;
   u64 fast_frames_window_start_us = 0;
   u32 fast_frames_seals = 0;
+  // Diagnostics asked for (RequestDiagnostics) the frame tagged with diagnostics_id: ready once it
+  // is the sealed frame, matched; drawn at the next ServiceReplayRequest.
+  DiagnosticsRequest diagnostics;
+  u64 diagnostics_id = 0;
+  bool diagnostics_ready = false;
 };
 
 State s_state;
+
+// Published for any thread: the last diagnostics, the last statistics windows (newest last).
+constexpr size_t STATS_WINDOWS_KEPT = 3;
+std::mutex s_published_mutex;
+std::shared_ptr<const FrameDiagnostics> s_published_diagnostics;
+std::deque<std::string> s_stats_windows;
+// Whether interpolation runs, or why not (UpdateActive).
+std::string s_status = "not started";
+
+void PublishDiagnostics(std::shared_ptr<const FrameDiagnostics> diagnostics)
+{
+  std::lock_guard lock(s_published_mutex);
+  s_published_diagnostics = std::move(diagnostics);
+}
+
+void PublishDiagnosticsError(u64 id, std::string error, std::string summary = {})
+{
+  auto diagnostics = std::make_shared<FrameDiagnostics>();
+  diagnostics->id = id;
+  diagnostics->error = std::move(error);
+  diagnostics->summary = std::move(summary);
+  PublishDiagnostics(std::move(diagnostics));
+}
+
+// Diagnostics asked for a frame that goes before they are drawn.
+void AbandonDiagnostics(const char* why)
+{
+  State& s = s_state;
+  if (s.diagnostics_id != 0)
+    PublishDiagnosticsError(s.diagnostics_id, why);
+  s.diagnostics_id = 0;
+  s.diagnostics_ready = false;
+}
 
 const char* ComputeInactiveReason(bool* self_test, bool* desktop)
 {
@@ -1029,6 +1190,8 @@ void ResetFrames()
 {
   State& s = s_state;
   AbandonMatch();
+  AbandonDiagnostics("The frames were dropped (a state load, a setting change, the video backend "
+                     "stopped) before the diagnostics were drawn.");
   s.recording_frame->Reset();
   s.sealed_frame->Reset();
   s.previous_frame->Reset();
@@ -1091,6 +1254,15 @@ void UpdateActive()
       INFO_LOG_FMT(OPENXR, "VR frame interpolation: on{}.", self_test ? " (self-test)" : "");
     else if (s.active || g_ActiveConfig.vr_frame_interpolation || desktop)
       INFO_LOG_FMT(OPENXR, "Frame interpolation: inactive ({}).", reason);
+    std::string status =
+        !active   ? fmt::format("inactive ({})", reason) :
+        desktop   ? (rate_setting == FRAME_INTERPOLATION_AUTO ?
+                         std::string("on, on a monitor at its refresh rate") :
+                         fmt::format("on, on a monitor at up to {} Hz", rate_setting)) :
+        self_test ? std::string("on (self-test: no OpenXR session, dumps on)") :
+                    std::string("on, in the headset");
+    std::lock_guard lock(s_published_mutex);
+    s_status = std::move(status);
   }
   s.inactive_reason = reason;
   if (self_test != s.self_test)
@@ -1143,7 +1315,7 @@ void LogStats()
     return;
 
   const PlaybackClock::Diagnostics playback = s.clock.TakeDiagnostics();
-  if (g_ActiveConfig.vr_frame_interpolation_log && s.active)
+  if (s.active)
   {
     // The clock's closest sample to each end of its blend window (none: 0).
     const auto RoomMs = [](s64 ns) {
@@ -1161,9 +1333,8 @@ void LogStats()
     const std::array<u32, 3> retained =
         g_vertex_manager ? g_vertex_manager->GetRetainedBytes() : std::array<u32, 3>{};
     const double frames = std::max<u32>(st.sealed, 1);
-    INFO_LOG_FMT(
-        OPENXR,
-        "XRInterp: sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
+    std::string line = fmt::format(
+        "sealed={} unsafe={}{} | replays={} failed={} unserved={} gpu_busy={} | weight "
         "avg={:.2f} min={:.2f} max={:.2f} | per frame: draws={} clears={} interpolable={:.0f} "
         "texture passes={:.1f} keyed passes={:.1f} matched={:.0f} blended={:.0f} vertex "
         "blends={:.1f} turned={:.1f} "
@@ -1233,6 +1404,13 @@ void LogStats()
                         g_ActiveConfig.bVSyncActive ? "on" : "off", s.pacer.TakeLateCount(),
                         st.display_waits, st.display_late) :
             std::string());
+    if (g_ActiveConfig.vr_frame_interpolation_log)
+      INFO_LOG_FMT(OPENXR, "XRInterp: {}", line);
+    // Kept for the diagnostics (GetStatusText), whether the log is on or not.
+    std::lock_guard lock(s_published_mutex);
+    s_stats_windows.push_back(std::move(line));
+    while (s_stats_windows.size() > STATS_WINDOWS_KEPT)
+      s_stats_windows.pop_front();
   }
   st = {};
   st.window_start_us = now;
@@ -1864,21 +2042,36 @@ OpenXRManager::RigSnapshot BlendRig(const OpenXRManager::RigSnapshot& previous,
   return rig;
 }
 
-// request: the headset frame the replay is for; none in the self-test.
-bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::ReplayRequest* request)
+// A replay drawn for the diagnostics (ServeDiagnostics): at its weight, from the frame's own head
+// pose, read back instead of shown. Not counted in the statistics nor the playback clock.
+struct DiagnosticReplay
+{
+  float weight = 1.0f;
+  std::function<void(const AbstractTexture& xfb, const MathUtil::Rectangle<int>& rect)> read;
+};
+
+// request: the headset frame the replay is for; none in the self-test and the diagnostics.
+bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::ReplayRequest* request,
+                  const DiagnosticReplay* diagnostic = nullptr)
 {
   if (!frame.xfb || !EnsureTargets(frame))
     return false;
   ReplayTargets& t = s_state.targets;
 
-  const bool headset = kind == ReplayKind::Headset && request;
+  const bool headset = kind == ReplayKind::Headset && (request || diagnostic);
   const OpenXRManager::ReplayViews views =
-      headset ? g_openxr->PrepareReplayViews(request->views) : OpenXRManager::ReplayViews{};
+      !headset   ? OpenXRManager::ReplayViews{} :
+      diagnostic ? OpenXRManager::ReplayViews{frame.rendered_views, frame.rendered_views} :
+                   g_openxr->PrepareReplayViews(request->views);
   // Where between the previous frame and this one the replay is (the self-test draws the frame):
   // the scene time its image shows (PlaybackClock), from the display time of the headset frame or
   // of the monitor pacer's tick.
   float weight = 1.0f;
-  if (kind != ReplayKind::SelfTest)
+  if (diagnostic)
+  {
+    weight = std::clamp(diagnostic->weight, 0.0f, 1.0f);
+  }
+  else if (kind != ReplayKind::SelfTest)
   {
     u64 display_ns = 0, period_ns = 0;
     if (headset)
@@ -1896,18 +2089,21 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
     const u64 scene = clock.SampleTime(display_ns, period_ns, Common::Timer::NowUs() * 1000);
     weight = InterpolationWeight(scene, clock.GetBoundaryNs(), clock.GetIntervalNs());
   }
-  if (g_ActiveConfig.vr_frame_interpolation_debug_weight >= 0.0f)
+  if (g_ActiveConfig.vr_frame_interpolation_debug_weight >= 0.0f && !diagnostic)
     weight = std::min(g_ActiveConfig.vr_frame_interpolation_debug_weight, 1.0f);
   if (!frame.continuous)
     weight = 1.0f;
   const OpenXRManager::RigSnapshot rig =
       frame.continuous ? BlendRig(frame.previous_rig, frame.rig, weight) : frame.rig;
   Stats& stats = s_state.stats;
-  stats.weight_sum += weight;
-  stats.weight_min = std::min(stats.weight_min, weight);
-  stats.weight_max = std::max(stats.weight_max, weight);
-  if (weight >= 1.0f && frame.continuous)
-    ++stats.held_at_one;
+  if (!diagnostic)
+  {
+    stats.weight_sum += weight;
+    stats.weight_min = std::min(stats.weight_min, weight);
+    stats.weight_max = std::max(stats.weight_max, weight);
+    if (weight >= 1.0f && frame.continuous)
+      ++stats.held_at_one;
+  }
   // The game camera between the frames, per viewport.
   std::vector<Affine> cameras;
   if (weight < 1.0f)
@@ -2081,11 +2277,14 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
     source_rect = t.xfb->GetRect();
   }
   bool published = false;
-  if (headset)
+  if (diagnostic)
+    diagnostic->read(*t.xfb, source_rect);
+  else if (headset)
     published = g_presenter->SubmitOpenXRReplayFrame(t.xfb.get(), source_rect, views.submitted);
   else if (kind == ReplayKind::Desktop)
     published = g_presenter->PresentFrameInterpolationReplay(t.xfb.get(), source_rect);
 
+  if (!diagnostic)
   {
     const u64 end_us = Common::Timer::NowUs();
     const double draws_us = static_cast<double>(xfb_start_us - draws_start_us);
@@ -2099,7 +2298,11 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
 
   // Debug: a replay and the game's frames side by side while the setting is on: one a second, or
   // with a fixed weight the first replay of every frame (the self-test is scheduled at the seal).
-  if (kind == ReplayKind::SelfTest)
+  if (diagnostic)
+  {
+    // Read back above.
+  }
+  else if (kind == ReplayKind::SelfTest)
   {
     DumpReplay(frame, *t.xfb);
   }
@@ -2120,7 +2323,7 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
   g_gfx->EndUtilityDrawing();
   VertexManagerBase::InvalidateConstants();
   g_vertex_manager->RestoreGXConstantBindings();
-  return published || kind == ReplayKind::SelfTest;
+  return published || kind == ReplayKind::SelfTest || diagnostic;
 }
 
 // ---- Match ----
@@ -2916,6 +3119,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       partner.position_offset != draw.position_offset ||
       partner.normal_offset != draw.normal_offset)
   {
+    draw.note = Note::VertexLayout;
     return false;
   }
   const Affine& m = motion ? *motion : IDENTITY_AFFINE;
@@ -2939,7 +3143,10 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
     moved = !(step2 <= 1.0e-8f * std::max(1.0f, distance2));
   }
   if (!moved)
+  {
+    draw.note = Note::VertexStill;
     return true;
+  }
   const Affine n = NormalTransform(m);
   PreviousVertices previous;
   previous.positions.resize(static_cast<size_t>(draw.vertex_count) * 3);
@@ -2958,7 +3165,10 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
     {
       const float q = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
       if (!std::isfinite(q) || !std::isfinite(c[r]))
+      {
+        draw.note = Note::VerticesTooFar;
         return false;
+      }
       previous.positions[v * 3 + r] = q;
       step2 += (q - c[r]) * (q - c[r]);
       radius2 += (c[r] - centre[r * 4 + 3]) * (c[r] - centre[r * 4 + 3]);
@@ -2983,6 +3193,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
                          0.002f * std::max(upm, 1.0f) + 2.0e-4f * distance + 1.0e-3f))
     {
       ++frame.reordered;
+      draw.note = Note::Reordered;
       return true;
     }
   }
@@ -3006,23 +3217,29 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   if (!(step_sum <=
         (std::sqrt(centre_step2) + radius_sum / draw.vertex_count) * draw.vertex_count + 1.0e-3))
   {
+    draw.note = Note::VerticesTooFar;
     return false;
   }
   // Vertices that jumped: a particle's slot given to a new particle (its previous position put
   // where the others' step takes it), or a shape built anew every frame (Sonic Adventure 2's
   // shield: no blend, it then moves with what it touches).
   if (!SettleJumpedVertices(now, previous.positions))
+  {
+    draw.note = Note::VerticesJumped;
     return false;
+  }
   // Its shape changed (SA2B VR: a shield built anew in another shape each frame): blended vertex
   // by vertex it was torn apart; it follows what it surrounds instead.
   if (ShapeChanged(now, previous.positions))
   {
     ++frame.shape_changes;
+    draw.note = Note::ShapeChanged;
     return false;
   }
   previous.turn = FitVertexTurn(previous.positions, now);
   frame.vertex_turns += previous.turn ? 1 : 0;
   draw.blend = Blend::Vertices;
+  draw.note = Note::VertexBlend;
   draw.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
   frame.previous_vertices.push_back(std::move(previous));
   ++frame.vertex_blended;
@@ -3233,7 +3450,8 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
   // Applied after the search: the meshes above point into frame.previous_vertices.
   for (const auto& [i, step] : settled)
   {
-    const RetainedDraw& d = frame.draws[i];
+    RetainedDraw& d = frame.draws[i];
+    d.note = Note::Layer;
     PreviousVertices& previous = frame.previous_vertices[d.previous_vertices];
     const std::vector<float> now = PositionsOf(d);
     for (size_t v = 0; v + 2 < now.size(); v += 3)
@@ -3252,6 +3470,7 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
     PreviousVertices previous;
     previous.positions = std::move(before);
     d.blend = Blend::Vertices;
+    d.note = Note::Follower;
     d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
     frame.previous_vertices.push_back(std::move(previous));
     ++frame.followers;
@@ -3507,6 +3726,19 @@ void MarkTexturePasses(Frame& frame)
 }
 
 // Returns false when the frame does not continue the previous one (a camera cut).
+// The identity two paired draws share (diagnostics), as MatchFrames tries them.
+PairedBy PairedByOf(const RetainedDraw& a, const RetainedDraw& b)
+{
+  const auto same = [](u64 x, u64 y) { return x != 0 && x == y; };
+  return same(a.combined_id, b.combined_id) ? PairedBy::Combined :
+         same(a.geometry_id, b.geometry_id) ? PairedBy::Geometry :
+         same(a.stable_id, b.stable_id)     ? PairedBy::Stable :
+         same(a.family_id, b.family_id)     ? PairedBy::Family :
+         same(a.shape_id, b.shape_id)       ? PairedBy::Shape :
+         same(a.mesh_id, b.mesh_id)         ? PairedBy::Mesh :
+                                              PairedBy::Other;
+}
+
 bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& options)
 {
   const float upm = options.upm;
@@ -3518,9 +3750,18 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   bool cut = false;
   const std::vector<const Affine*> previous_motion =
       FindCameraMotion(frame, previous, options, &motions, &rotations, &cut);
+  // Diagnostics: each draw before the rules below decide its blend.
+  for (RetainedDraw& d : frame.draws)
+  {
+    d.note = !d.interpolable                                   ? Note::NotInterpolable :
+             d.scope.kind == InterpolationScopes::Kind::Anchor ? Note::Anchor :
+             cut                                               ? Note::Cut :
+                                                                 Note::NoPartner;
+  }
   if (cut)
   {
     // Shown as it is: blending across a cut draws the scene between two shots.
+    frame.cut = true;
     frame.cameras.clear();
     for (RetainedDraw& d : frame.draws)
       d.camera = -1;
@@ -3691,8 +3932,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     frame.named_paired += current_entries[i].named && match[i] >= 0 ? 1 : 0;
     if (match[i] >= 0)
     {
-      const RetainedDraw& d = frame.draws[i];
+      RetainedDraw& d = frame.draws[i];
       const RetainedDraw& partner = previous.draws[match[i]];
+      d.partner = match[i];
+      d.partner_draw_index = partner.draw_index;
+      d.paired_by = PairedByOf(d, partner);
       frame.state_changes += d.mesh_id != 0 && d.mesh_id == partner.mesh_id &&
                                      d.stable_id != partner.stable_id &&
                                      d.family_id != partner.family_id ?
@@ -3799,10 +4043,19 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // previous frame was an option until 2026-11-29: it flickered or stretched them where the
       // match was wrong.)
       if (draw.sprites)
+      {
+        draw.note = Note::Sprites;
         continue;
-      if (options.vertex_blends && !draw.cpu_vertices.empty() &&
-          !s_state.unstable_families.contains(draw.family_id) &&
-          PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], upm))
+      }
+      if (!options.vertex_blends || draw.cpu_vertices.empty())
+      {
+        draw.note = Note::NoVertices;
+      }
+      else if (s_state.unstable_families.contains(draw.family_id))
+      {
+        draw.note = Note::UnstableFamily;
+      }
+      else if (PrepareVertexBlend(frame, draw, partner, previous_motion[match[i]], upm))
       {
         ++blended;
         placed[i] = true;
@@ -3825,6 +4078,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
           IsAnimationWrap(partner_at, AtPivot(previous_predictions[match[i]], pivot), current_at))
       {
         ++frame.wrap_cuts;
+        draw.note = Note::Wrap;
         continue;
       }
       // Still in the world: the camera's motion alone (the eye rows).
@@ -3837,6 +4091,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         still[i] = true;
         in_world[i] = draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id;
         motions_of_matrices.Add(draw.transform, partner_transform);
+        draw.note = Note::Still;
         continue;
       }
       // A draw still in the world a frame ago does not jump half a meter: this is another piece
@@ -3866,6 +4121,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
           draw.has_prediction = true;
         }
         ++frame.jumps;
+        draw.note = Note::Jump;
         continue;
       }
       // Back where a draw that looks the same was two frames ago: the game draws it every other
@@ -3884,11 +4140,13 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
                                earlier_tests_left))
       {
         ++frame.every_other_frame;
+        draw.note = Note::EveryOtherFrame;
         continue;
       }
       if (!PrepareAffinePair(partner_transform, draw.transform, gate, true, &draw.position_pair,
                              pivot))
       {
+        draw.note = Note::TooFar;
         continue;
       }
       Affine normal{}, partner_normal{};
@@ -3902,6 +4160,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       }
       draw.normal_blend = PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
       draw.blend = Blend::Rigid;
+      draw.note = Note::Rigid;
       frame.left_splits += draw.position_pair.left ? 1 : 0;
       frame.pivots += pivot != std::array<float, 3>{} ? 1 : 0;
       draw.predicted = ExtrapolateAffine(partner_transform, draw.transform);
@@ -3930,7 +4189,10 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
                                   std::span(block.transformmatrices).subspan(row, 3), gate);
     }
     if (!rows_ok)
+    {
+      draw.note = Note::PaletteTooFar;
       continue;
+    }
     bool unmoved = draw.camera >= 0;
     for (u64 mask = draw.rows_mask; mask != 0; mask &= mask - 1)
     {
@@ -3943,8 +4205,12 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     ++blended;
     placed[i] = true;
     if (unmoved)
+    {
+      draw.note = Note::PaletteStill;
       continue;
+    }
     draw.blend = Blend::Palette;
+    draw.note = Note::Palette;
     if (slots_moved)
     {
       draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
@@ -3994,6 +4260,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         draw.has_prediction = true;
       }
       ++frame.mapped;
+      draw.note = Note::SameMatrix;
       continue;
     }
     // A palette without a blend of its own: its slots' matrices, when all moved with other draws.
@@ -4017,6 +4284,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     if (!found)
       continue;
     ++frame.mapped;
+    draw.note = Note::SameMatrix;
     if (unmoved)
       continue;
     draw.blend = Blend::Palette;
@@ -4102,15 +4370,21 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       if (!step)
         continue;
       known.emplace_back(now->position, *step);
-      if (!tiny(*step))
-        frame.anchors_moved += move_in_one_piece(d, *step) ? 1 : 0;
+      if (!tiny(*step) && move_in_one_piece(d, *step))
+      {
+        ++frame.anchors_moved;
+        d.note = Note::AnchorMoved;
+      }
     }
     for (const auto& [i, point] : new_pieces)
     {
       const auto it =
           std::ranges::find_if(known, [&point](const auto& k) { return k.first == point; });
-      if (it != known.end() && !tiny(it->second))
-        frame.anchors_moved += move_in_one_piece(frame.draws[i], it->second) ? 1 : 0;
+      if (it != known.end() && !tiny(it->second) && move_in_one_piece(frame.draws[i], it->second))
+      {
+        ++frame.anchors_moved;
+        frame.draws[i].note = Note::AnchorMoved;
+      }
     }
   }
 
@@ -4137,7 +4411,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       ++frame.character_unplaced;
     if (!(length >= 1e-4f * std::max(upm, 0.0001f)))
       continue;
-    frame.character_steps += move_in_one_piece(d, c->step) ? 1 : 0;
+    if (move_in_one_piece(d, c->step))
+    {
+      ++frame.character_steps;
+      d.note = Note::CharacterStep;
+    }
   }
   // Meshes the game builds in view space that moved with the draw they touch (SpriteFollowStep):
   // F-Zero GX's engine glows and flames, quads built behind the ship every frame. Sprites keep
@@ -4243,7 +4521,10 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       const std::optional<std::array<float, 3>> step =
           SpriteFollowStep(centre, radius, look_alikes->second, leaders[d.camera]);
       if (step && move_in_one_piece(d, *step))
+      {
         ++frame.meshes_followed;
+        d.note = Note::MeshFollowed;
+      }
     }
   }
   // Where each mesh the game builds in view space goes in the next frame at the same step (the mean
@@ -4315,6 +4596,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.proxy_moved = draw.blend == Blend::Rigid;
     draw.normal_blend = false;
     draw.blend = draw.camera >= 0 || draw.proxy_moved ? Blend::Proxy : Blend::None;
+    if (draw.blend == Blend::Proxy)
+      draw.note = Note::Proxy;
   }
   frame.matched = matched;
   frame.blended = blended;
@@ -4783,7 +5066,8 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
                          .num_indices = input.num_indices,
                          .vertex_count = input.vertex_count,
                          .pixel_constants = addresses[0],
-                         .custom_pixel_constants = addresses[2]});
+                         .custom_pixel_constants = addresses[2],
+                         .draw_index = input.draw_index});
   draw.combined_id = input.continued->combined;
   draw.geometry_id = input.continued->geometry;
   draw.stable_id = input.continued->stable;
@@ -4831,6 +5115,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.scope = InterpolationScopes::Current();
   frame.scoped_draws += draw.scope.kind != InterpolationScopes::Kind::None ? 1 : 0;
   draw.pipeline = input.pipeline;
+  draw.draw_index = input.draw_index;
   draw.tex_gens = static_cast<u8>(std::min<u32>(xfmem.numTexGen.numTexGens, 8));
   draw.base_vertex = input.base_vertex;
   draw.base_index = input.base_index;
@@ -5167,6 +5452,225 @@ void ServeReplay(ReplayKind kind, const OpenXRManager::ReplayRequest* request, b
     ++st.requests_unserved;
   }
 }
+
+// ---- Diagnostics ----
+
+const char* ScopeKindName(InterpolationScopes::Kind kind)
+{
+  switch (kind)
+  {
+  case InterpolationScopes::Kind::Object:
+    return "object";
+  case InterpolationScopes::Kind::Player:
+    return "player";
+  case InterpolationScopes::Kind::Anchor:
+    return "anchor";
+  case InterpolationScopes::Kind::None:
+    break;
+  }
+  return "none";
+}
+
+// One draw's line: its blend and the rule that decided it, its partner, its camera, what it is,
+// where it is (view space) and its identities.
+std::string DescribeDraw(const Frame& frame, const RetainedDraw& d)
+{
+  const char* note = NOTE_NAMES[static_cast<size_t>(d.note)];
+  if (d.note == Note::None)
+  {
+    note = !d.interpolable  ? NOTE_NAMES[static_cast<size_t>(Note::NotInterpolable)] :
+           frame.continuous ? "-" :
+                              "no previous frame to pair with";
+  }
+  std::string text = fmt::format("{:<8} {}", BLEND_NAMES[static_cast<size_t>(d.blend)], note);
+  if (d.partner >= 0)
+  {
+    text += fmt::format(" | partner #{} by {}", d.partner_draw_index,
+                        PAIRED_BY_NAMES[static_cast<size_t>(d.paired_by)]);
+  }
+  if (d.camera >= 0)
+    text += fmt::format(" | camera {}", d.camera);
+  if (IsViewSpaceMesh(d))
+  {
+    text += fmt::format(" | view-space mesh of {} vertices{}", d.vertex_count,
+                        d.cpu_vertices.empty() ? " (not copied)" : "");
+  }
+  else if (d.rows_mask != 0)
+  {
+    text += fmt::format(" | palette of {} matrices", std::popcount(d.rows_mask));
+  }
+  if (d.sprites)
+    text += " | particles";
+  if (d.texture_pass)
+    text += " | texture pass";
+  if (d.pass != 0)
+    text += fmt::format(" | pass of copy {:08x}", d.pass & ~1u);
+  if (d.native_orthographic && !d.texture_pass)
+    text += " | orthographic";
+  if (d.skybox)
+    text += " | skybox";
+  if (d.proxy_scale > 0.0f)
+    text += fmt::format(" | near-camera proxy x{:.3f}", d.proxy_scale);
+  if (d.scope.kind != InterpolationScopes::Kind::None)
+  {
+    text += fmt::format(" | scope {} {:08x} owner {:08x} part {}", ScopeKindName(d.scope.kind),
+                        d.scope.id, d.scope.owner, d.scope.part);
+  }
+  if (!d.pieces.empty())
+    text += fmt::format(" | {} pieces", d.pieces.size() + 1);
+  const Affine& at = d.cpu_vertices.empty() ? d.transform : d.match_transform;
+  text += fmt::format(" | at ({:.2f}, {:.2f}, {:.2f})", at[3], at[7], at[11]);
+  text +=
+      fmt::format(" | ids combined {:016x} geometry {:016x} stable {:016x} family {:016x} "
+                  "shape {:016x} mesh {:016x}",
+                  d.combined_id, d.geometry_id, d.stable_id, d.family_id, d.shape_id, d.mesh_id);
+  return text;
+}
+
+// The frame: whether it was paired, its cameras, and how many draws each rule decided.
+std::string DescribeFrame(const Frame& frame)
+{
+  const size_t interpolable =
+      std::ranges::count_if(frame.draws, [](const RetainedDraw& d) { return d.interpolable; });
+  std::string text = fmt::format(
+      "Frame {}: {} draws ({} interpolable, {} paired, {} placed by their pair), {} clears, {} EFB "
+      "copies.\n",
+      frame.sequence, frame.draws.size(), interpolable, frame.matched, frame.blended,
+      frame.clears.size(), frame.copies.size());
+  if (frame.unsafe != UnsafeReason::None)
+  {
+    text += fmt::format("Not replayable: {} (its draws after that were not recorded).\n",
+                        GetUnsafeReasonName(frame.unsafe));
+  }
+  else if (frame.cut)
+  {
+    text += "The camera cut: the frame is drawn as it is.\n";
+  }
+  else if (!frame.continuous)
+  {
+    text += "Not paired with the previous frame (none replayable just before it).\n";
+  }
+  text += fmt::format("Viewport groups {}, cameras found {} (game camera {}: estimate agreed {}, "
+                      "differed {}; estimate off {}, few pairs {}, split {}, far {}).\n",
+                      frame.camera_groups, frame.cameras.size(), frame.camera_engine,
+                      frame.camera_engine_agreed, frame.camera_engine_differed,
+                      frame.camera_estimate_off, frame.camera_few, frame.camera_split,
+                      frame.camera_far);
+  for (size_t i = 0; i < frame.cameras.size(); ++i)
+  {
+    const Affine step = frame.cameras[i].Evaluate(1.0f);
+    text += fmt::format("  camera {}: translation ({:.3f}, {:.3f}, {:.3f})\n", i, step[3], step[7],
+                        step[11]);
+  }
+  text += fmt::format(
+      "Rules: vertex blends {}, turned {}, followers {}, layers {} (settled {}), shape changed {}, "
+      "reordered {}, jumps {}, every other frame {}, wrap cuts {}, viewport cuts {}, same matrix "
+      "{}, pivots {}, texture passes {}, keyed passes {}, named {} (paired within {}), characters "
+      "{} (parts {}, steps {}), anchors {} (moved {}), particles {}, meshes moved with a draw {}, "
+      "rewritten pieces {}, pieces {}.\n",
+      frame.vertex_blended, frame.vertex_turns, frame.followers, frame.layers, frame.settled_layers,
+      frame.shape_changes, frame.reordered, frame.jumps, frame.every_other_frame, frame.wrap_cuts,
+      frame.viewport_cuts, frame.mapped, frame.pivots, frame.texture_passes, frame.keyed_passes,
+      frame.named, frame.named_paired, frame.characters, frame.character_parts,
+      frame.character_steps, frame.anchors, frame.anchors_moved, frame.sprite_meshes,
+      frame.meshes_followed, frame.rewritten, frame.pieces);
+  std::array<u32, static_cast<size_t>(Note::Count)> notes{};
+  for (const RetainedDraw& d : frame.draws)
+    ++notes[static_cast<size_t>(d.note)];
+  text += "Draws by rule:";
+  for (size_t i = 1; i < notes.size(); ++i)
+  {
+    if (notes[i] != 0)
+      text += fmt::format(" {}={}", NOTE_NAMES[i], notes[i]);
+  }
+  text += "\n";
+  return text;
+}
+
+// The diagnostics of the sealed frame (RequestDiagnostics), its match done: its draws, then the
+// replays at the weights asked for, read back.
+void ServeDiagnostics()
+{
+  State& s = s_state;
+  s.diagnostics_ready = false;
+  const Frame& frame = *s.sealed_frame;
+  auto diagnostics = std::make_shared<FrameDiagnostics>();
+  diagnostics->id = frame.diagnostics_id;
+  s.diagnostics_id = 0;
+  diagnostics->summary = DescribeFrame(frame);
+  diagnostics->draws.reserve(frame.draws.size());
+  for (const RetainedDraw& d : frame.draws)
+  {
+    const u32 last = d.pieces.empty() ? d.draw_index : d.pieces.back().draw_index;
+    diagnostics->draws.push_back(
+        {.first_index = d.draw_index, .last_index = last, .text = DescribeDraw(frame, d)});
+  }
+  const DiagnosticsRequest& request = s.diagnostics;
+  if (!s.sealed_valid)
+  {
+    diagnostics->error = "The frame cannot be drawn again: no images.";
+  }
+  else if (request.images)
+  {
+    const auto add = [&](const std::string& name, float weight, const AbstractTexture& texture,
+                         const MathUtil::Rectangle<int>& rect) {
+      AgentCapture::EyeCapture eyes =
+          AgentCapture::ReadTextureImages(texture, rect, request.max_width, true, true);
+      if (!eyes.error.empty() && diagnostics->error.empty())
+        diagnostics->error = fmt::format("{}: {}", name, eyes.error);
+      for (AgentCapture::EyeImage& eye : eyes.images)
+      {
+        diagnostics->images.push_back({.name = name,
+                                       .weight = weight,
+                                       .layer = eye.layer,
+                                       .width = eye.width,
+                                       .height = eye.height,
+                                       .rgb = std::move(eye.rgb)});
+      }
+    };
+    MathUtil::Rectangle<int> shown =
+        g_presenter ? g_presenter->GetCurrentXFBRect() : MathUtil::Rectangle<int>{};
+    const auto rect_of = [&shown](const AbstractTexture& texture) {
+      MathUtil::Rectangle<int> rect = shown;
+      if (rect.GetWidth() <= 0 || rect.GetHeight() <= 0 ||
+          rect.right > static_cast<int>(texture.GetWidth()) ||
+          rect.bottom > static_cast<int>(texture.GetHeight()))
+      {
+        rect = texture.GetRect();
+      }
+      return rect;
+    };
+    if (frame.previous_xfb_entry && frame.previous_xfb_entry->texture)
+    {
+      const AbstractTexture& previous = *frame.previous_xfb_entry->texture;
+      add("previous", 0.0f, previous, rect_of(previous));
+    }
+    if (frame.xfb && frame.xfb->entry && frame.xfb->entry->texture && !request.draw_id_frame)
+    {
+      const AbstractTexture& game = *frame.xfb->entry->texture;
+      add("game", 1.0f, game, rect_of(game));
+    }
+    const ReplayKind kind = s.desktop   ? ReplayKind::Desktop :
+                            s.self_test ? ReplayKind::SelfTest :
+                                          ReplayKind::Headset;
+    std::vector<float> weights = request.weights;
+    weights.push_back(1.0f);
+    for (const float weight : weights)
+    {
+      const std::string name = weight >= 1.0f ? "frame" : fmt::format("w{:.2f}", weight);
+      const DiagnosticReplay replay{
+          .weight = weight,
+          .read = [&](const AbstractTexture& xfb, const MathUtil::Rectangle<int>& rect) {
+            add(name, weight, xfb, rect);
+          }};
+      if (!EncodeReplay(frame, kind, nullptr, &replay) && diagnostics->error.empty())
+        diagnostics->error = fmt::format("The replay at weight {:.2f} could not be drawn.", weight);
+    }
+  }
+  INFO_LOG_FMT(OPENXR, "VR frame interpolation: diagnostics of frame {} ({} draws, {} images).",
+               frame.sequence, diagnostics->draws.size(), diagnostics->images.size());
+  PublishDiagnostics(std::move(diagnostics));
+}
 }  // namespace
 
 void Seal(bool ends_frame)
@@ -5243,6 +5747,8 @@ void Seal(bool ends_frame)
   }
   s.last_seal_us = now;
   frame.rig = g_openxr ? g_openxr->CaptureRigSnapshot() : OpenXRManager::RigSnapshot{};
+  if (g_openxr)
+    frame.rendered_views = g_openxr->GetRenderedEyeViews();
   frame.sequence = ++s.sequence;
   frame.engine_views = InterpolationCameraSource::GetRecent();
   frame.engine_cuts = InterpolationCameraSource::GetCutRule();
@@ -5276,6 +5782,13 @@ void Seal(bool ends_frame)
     g_vertex_manager->SealRetainedFrame();
   else
     g_vertex_manager->ClearRetainedFrames();
+  // Diagnostics the game did not run long enough to draw (ServiceReplayRequest runs between FIFO
+  // chunks): the frame goes now.
+  if (s.diagnostics_ready)
+  {
+    AbandonDiagnostics("The next frame was sealed before the diagnostics were drawn (the game "
+                       "paused or stepped right after the frame).");
+  }
   Frame* const previous = s.sealed_frame;
   s.sealed_frame = s.recording_frame;
   s.recording_frame = s.previous_frame;
@@ -5308,6 +5821,9 @@ void Seal(bool ends_frame)
     frame.continuous = false;
     BeginScene(s, now, false);
   }
+  // The frame diagnostics were asked for: drawn once its match is done.
+  if (frame.diagnostics_id != 0 && frame.diagnostics_id == s.diagnostics_id)
+    s.diagnostics_ready = true;
   BeginRecording();
   UpdateAvailability();
   if (s.self_test && s.sealed_valid && now - s.last_self_test_dump_us >= LOG_INTERVAL_US)
@@ -5356,7 +5872,8 @@ void SetEmulationRunning(bool running)
 
 bool HasPendingRequest()
 {
-  return s_state.self_test_pending || (s_state.desktop && s_state.pacer.HasRequest()) ||
+  return s_state.self_test_pending || s_state.diagnostics_ready ||
+         (s_state.desktop && s_state.pacer.HasRequest()) ||
          (g_openxr && g_openxr->HasPendingReplayRequest());
 }
 
@@ -5378,6 +5895,8 @@ void ServiceReplayRequest()
   CompleteMatch();
   if (s.match_pending)
     return;
+  if (s.diagnostics_ready) [[unlikely]]
+    ServeDiagnostics();
   if (s.self_test_pending) [[unlikely]]
   {
     s.self_test_pending = false;
@@ -5437,6 +5956,11 @@ void Shutdown()
   State& s = s_state;
   s.recording = false;
   ResetFrames();
+  {
+    std::lock_guard lock(s_published_mutex);
+    s_status = "not started";
+    s_stats_windows.clear();
+  }
   s.matcher.Stop();
   s.pacer.Stop();
   s.desktop = false;
@@ -5466,5 +5990,51 @@ void Shutdown()
   s.overload_window_busy = 0;
   s.overload_window_replay_us = 0;
   s.overload_window_match_us = 0;
+}
+
+const DrawDiagnostic* FrameDiagnostics::FindDraw(u32 index) const
+{
+  const auto it = std::ranges::find_if(draws, [index](const DrawDiagnostic& d) {
+    return index >= d.first_index && index <= d.last_index;
+  });
+  return it != draws.end() ? &*it : nullptr;
+}
+
+void RequestDiagnostics(u64 id, const DiagnosticsRequest& request)
+{
+  State& s = s_state;
+  if (!s.active)
+  {
+    PublishDiagnosticsError(id, fmt::format("Frame interpolation is inactive ({}).",
+                                            s.inactive_reason ? s.inactive_reason : "off"));
+    return;
+  }
+  if (!s.recording)
+  {
+    PublishDiagnosticsError(id, "Frame interpolation records from the next frame on (it just "
+                                "started, or a state was loaded).");
+    return;
+  }
+  AbandonDiagnostics("Replaced by a newer request.");
+  s.diagnostics = request;
+  s.diagnostics_id = id;
+  s.recording_frame->diagnostics_id = id;
+}
+
+std::shared_ptr<const FrameDiagnostics> GetLastDiagnostics()
+{
+  std::lock_guard lock(s_published_mutex);
+  return s_published_diagnostics;
+}
+
+std::string GetStatusText()
+{
+  std::lock_guard lock(s_published_mutex);
+  std::string text = fmt::format("Frame interpolation: {}.\n", s_status);
+  if (!s_stats_windows.empty())
+    text += "Last seconds (XRInterp, oldest first):\n";
+  for (const std::string& window : s_stats_windows)
+    text += fmt::format("  {}\n", window);
+  return text;
 }
 }  // namespace VR::FrameInterpolation
