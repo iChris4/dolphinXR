@@ -277,6 +277,9 @@ struct MatchEntry
   // The pipeline state, vertex count and topology without the textures (0 = unknown): a mesh the
   // game transforms itself whose texture is animated (Sonic Adventure 2's Chaos bodies).
   u64 shape = 0;
+  // The mesh alone, whatever the pipeline state and textures (0 = unknown): a character whose
+  // material flashes (Kirby Air Ride's riders change every draw's state for a few frames).
+  u64 mesh = 0;
   // A matrix palette draw: the transform rows (64 rows of the XF matrix memory) and the first rows
   // of the matrices its vertices use (bit i: rows i, i + 1, i + 2).
   bool indexed = false;
@@ -291,10 +294,11 @@ struct MatchEntry
   bool named = false;
 };
 
-// For each current entry, the previous entry it continues, or -1. Five passes: the same draw
+// For each current entry, the previous entry it continues, or -1. Six passes: the same draw
 // (combined), the same mesh (geometry), the same material (stable), then for one-matrix draws the
 // same family whatever the mesh's size, and the same shape whatever the textures (close partners
-// only, or a named draw within its object), by their transforms. The passes run first within a
+// only, or a named draw within its object), and last the same mesh whatever its state and
+// textures, by their transforms. The passes run first within a
 // sixth of the gate (close partners, whatever their identity), then within the gate for the draws
 // that had no close candidate. Within a group of look-alike draws: two to four, as many in both
 // frames, are assigned as a whole (the closest in total with the most even steps); else the

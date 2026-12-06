@@ -1556,7 +1556,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     Geometry,
     Stable,
     Family,
-    Shape
+    Shape,
+    Mesh
   };
   const auto key_of = [](const MatchEntry& e, Pass pass) {
     switch (pass)
@@ -1571,8 +1572,11 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
       // One-matrix draws only: a palette's rows belong to its mesh.
       return e.indexed ? 0 : e.family;
     case Pass::Shape:
-    default:
       return e.indexed ? 0 : e.shape;
+    case Pass::Mesh:
+    default:
+      // Last: a draw whose state changed for a few frames (a flash) is still its mesh.
+      return e.mesh;
     }
   };
 
@@ -1588,7 +1592,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
   for (const bool close_phase : {true, false})
   {
     const TranslationGate& phase_gate = close_phase ? tight : gate;
-    for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape})
+    for (Pass pass :
+         {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape, Pass::Mesh})
     {
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)

@@ -1070,6 +1070,30 @@ TEST(FrameInterpolationMatch, AnimatedTexturesPairByShape)
   EXPECT_EQ(MatchFrames(no_shape_previous, no_shape_current, gate), (std::vector<s32>{-1, 0}));
 }
 
+TEST(FrameInterpolationMatch, AFlashingMaterialPairsByItsMesh)
+{
+  // Kirby Air Ride: a rider's draws all change pipeline state for a few frames (every identity
+  // but the mesh), a one-matrix body and a skinned body alike.
+  const auto draw = [](u64 state, u64 mesh, float x) {
+    MatchEntry e = Entry(state, state + 10, state + 20, Make(0, 1, {x, -3, -7}));
+    e.family = state + 30;
+    e.shape = state + 40;
+    e.mesh = mesh;
+    return e;
+  };
+  std::vector<MatchEntry> previous = {draw(1, 500, -0.3f), draw(2, 600, -16.0f)};
+  std::vector<MatchEntry> current = {draw(3, 500, -0.2f), draw(4, 600, -15.8f)};
+  previous[1].indexed = current[1].indexed = true;
+  previous[1].rows_mask = current[1].rows_mask = 0x49;
+  const std::array<Row, 64> rows{};
+  previous[1].rows = current[1].rows = rows.data();
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{0, 1}));
+
+  // Another mesh in the new state is not the draw.
+  current[0].mesh = 501;
+  EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{-1, 1}));
+}
+
 TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};

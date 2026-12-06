@@ -149,6 +149,7 @@ struct RetainedDraw
   u64 stable_id = 0;
   u64 family_id = 0;
   u64 shape_id = 0;
+  u64 mesh_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
   // Detect Skybox's verdict (VR: GeometryShaderManager), IsSkybox.
@@ -433,6 +434,8 @@ struct Frame
   // Draws of objects that drew in both frames (paired within their object), and those paired.
   u32 named = 0;
   u32 named_paired = 0;
+  // Draws paired with a partner in another pipeline state (MatchEntry::mesh).
+  u32 state_changes = 0;
   // Meshes the game transforms itself listed anew in place (ReorderedInPlace): kept still.
   u32 reordered = 0;
   // Draws of effects drawn around a point of their own (InterpolationScopes anchors), and of those
@@ -518,6 +521,7 @@ struct Frame
     scopes_unbalanced = 0;
     named = 0;
     named_paired = 0;
+    state_changes = 0;
     reordered = 0;
     anchors = 0;
     anchors_moved = 0;
@@ -800,6 +804,7 @@ struct Stats
   u64 scopes_unbalanced = 0;
   u64 named = 0;
   u64 named_paired = 0;
+  u64 state_changes = 0;
   u64 reordered = 0;
   u64 anchors = 0;
   u64 anchors_moved = 0;
@@ -1149,7 +1154,8 @@ void LogStats()
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
         "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} jumps={} "
         "every other frame={} "
-        "pieces={:.1f} same-matrix={:.1f} wrap cuts={} camera cuts={} viewport cuts={} "
+        "pieces={:.1f} same-matrix={:.1f} state changed={} wrap cuts={} camera cuts={} "
+        "viewport cuts={} "
         "cameras={}/{} (game {}: "
         "estimate agreed {} differed {}; far {}; "
         "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
@@ -1170,8 +1176,8 @@ void LogStats()
         st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
         st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
         st.meshes_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.viewport_cuts,
-        st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.pieces / frames, st.mapped / frames, st.state_changes, st.wrap_cuts, st.camera_cuts,
+        st.viewport_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
         st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
         st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
@@ -3517,6 +3523,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // Meshes the game transforms itself only: their textures may be animated, and their vertex
       // count and topology say more than a matrix draw's.
       e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
+      e.mesh = d.mesh_id;
       if (const u64 scope = ScopeKey(d); scope != 0 && named_scopes.contains(scope))
       {
         // Within its object every identity holds, and its shape whatever its textures (a piece
@@ -3529,6 +3536,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.stable = in_scope(e.stable);
         e.family = in_scope(e.family);
         e.shape = in_scope(d.shape_id);
+        e.mesh = in_scope(e.mesh);
       }
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
@@ -3549,6 +3557,16 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   {
     frame.named += current_entries[i].named ? 1 : 0;
     frame.named_paired += current_entries[i].named && match[i] >= 0 ? 1 : 0;
+    if (match[i] >= 0)
+    {
+      const RetainedDraw& d = frame.draws[i];
+      const RetainedDraw& partner = previous.draws[match[i]];
+      frame.state_changes += d.mesh_id != 0 && d.mesh_id == partner.mesh_id &&
+                                     d.stable_id != partner.stable_id &&
+                                     d.family_id != partner.family_id ?
+                                 1 :
+                                 0;
+    }
   }
 
   // The meshes made of sprites facing the camera: particles (RetainedDraw::sprites).
@@ -4638,6 +4656,7 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.geometry_id = input.continued->geometry;
   draw.stable_id = input.continued->stable;
   draw.rows_mask = input.continued->rows_mask;
+  draw.mesh_id = input.continued->mesh;
   AppendViewSpaceVertices(frame, draw, input);
   CopyModelPositions(frame, draw, input, false);
   MeasureModelBox(frame, draw, input, false);
@@ -4711,6 +4730,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.stable_id = input.identity.stable;
   draw.family_id = input.identity.family;
   draw.shape_id = input.identity.shape;
+  draw.mesh_id = input.identity.mesh;
   draw.rows_mask = input.identity.rows_mask;
   const VSBlock& vs = frame.vs_blocks[draw.vs_block];
   for (size_t r = 0; r < 3; ++r)
@@ -4887,6 +4907,7 @@ void CompleteMatch()
   st.anchors += frame.anchors;
   st.anchors_moved += frame.anchors_moved;
   st.named_paired += frame.named_paired;
+  st.state_changes += frame.state_changes;
   st.characters += frame.characters;
   st.character_parts += frame.character_parts;
   st.character_pairs += frame.character_pairs;

@@ -59,6 +59,9 @@ struct DrawIdentity
   // The pipeline state, the vertex count and the topology, whatever the textures: a mesh the game
   // transforms itself whose texture is animated (Sonic Adventure 2's Chaos bodies).
   u64 shape = 0;
+  // The mesh alone (its vertices, their count and the topology), whatever the pipeline state and
+  // textures: a character whose material flashes (Kirby Air Ride's riders).
+  u64 mesh = 0;
 };
 
 // What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.
