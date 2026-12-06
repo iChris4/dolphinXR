@@ -331,6 +331,26 @@ ToolResult PlayReportTool(const ToolArgs& args)
   if (!IssueReport::StartPlayback(report.folder, pause_at_end, &error))
     throw ToolError(error);
   const IssueReport::PlaybackStatus started = IssueReport::GetPlaybackStatus();
+  if (args.Has("frame"))
+  {
+    // Frame by frame from the start savestate (still paused): frame 0 is the first one presented
+    // after it, as in recording/frames/.
+    const u32 frame = static_cast<u32>(std::clamp<s64>(args.GetInt("frame", 0), 0, 100000));
+    const u32 stepped = AdvanceFrames(frame + 1);
+    const IssueReport::PlaybackStatus status = IssueReport::GetPlaybackStatus();
+    std::string text =
+        stepped == frame + 1 ?
+            fmt::format("Played the recording of \"{}\" to its frame {} and paused: the screen "
+                        "shows recording/frames/{:06}.jpg. capture_frame with interpolation now "
+                        "draws frame {} and the pictures between them.",
+                        report.title, frame, frame, frame + 1) :
+            fmt::format("Stopped after {} of {} frames (the call was cancelled).", stepped,
+                        frame + 1);
+    if (status.finished)
+      text += " The recording ran out before: the controllers have their live input again.";
+    return ToolResult::Text(
+        fmt::format("{} {}\n{}", text, DescribePlayback(status), DescribeEmulationState()));
+  }
   ResumeEmulation();
   if (!args.GetBool("wait", true))
   {
@@ -554,6 +574,11 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
                .Boolean("wait", "Wait for the end (default true); false returns at once.")
                .Boolean("pause_at_end", "Pause when the recording ends (default true).")
                .Number("timeout_s", "Most seconds to wait (default 4x the recording + 30).")
+               .Integer("frame",
+                        "Stop at this frame of the recording instead (recording/frames/ "
+                        "numbering, a pin's frame): steps there frame by frame and pauses. "
+                        "capture_frame then gives the next frame's draws and interpolation.",
+                        0, 100000)
                .Required({"report"})
                .Build(),
        .handler = PlayReportTool});
