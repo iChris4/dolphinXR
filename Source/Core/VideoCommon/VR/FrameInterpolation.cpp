@@ -55,6 +55,7 @@
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
+#include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/XFMemory.h"
 
@@ -78,6 +79,13 @@ constexpr u64 LOG_INTERVAL_US = 1'000'000;
 
 // A vertex constant block as the frame uploaded it.
 using VSBlock = VertexShaderConstants;
+
+// The EFB's far depth on this backend, as the game clears it
+// (FramebufferManager::ClearEFBForOpenXR).
+float FarDepth()
+{
+  return g_backend_info.bSupportsReversedDepthRange ? MAX_EFB_DEPTH : 1.0f - MAX_EFB_DEPTH;
+}
 
 // How a replay draws a draw between the previous frame and this one.
 enum class Blend : u8
@@ -326,6 +334,9 @@ struct Frame
   // Debug dumps: the game's XFB copy of the previous frame.
   RcTcacheEntry previous_xfb_entry;
   u64 last_vs_address = 0;
+  // The depth a replay starts from, and the one a full clear writes. A frame without a full clear
+  // (Super Mario Galaxy resets its EFB with a quad, which its VR profile skips) starts far: 0 is
+  // the near plane on backends with a reversed depth range, and every depth-tested draw failed.
   float full_clear_depth = 0.0f;
   // Replays start at the last command that clears the whole EFB: the draws before it are hidden.
   u32 first_command = 0;
@@ -448,7 +459,7 @@ struct Frame
     previous_vs_blocks.clear();
     previous_xfb_entry.reset();
     last_vs_address = 0;
-    full_clear_depth = 0.0f;
+    full_clear_depth = FarDepth();
     first_command = 0;
     xfb.reset();
     xfb_copies = 0;
