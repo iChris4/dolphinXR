@@ -49,9 +49,10 @@ struct FramesOptions
 {
   // Enter the agent server's call gate (false for the agent's own tool call, which holds it).
   bool enter_gate = true;
-  // The pictures' width at most, and their JPEG quality.
-  u32 max_width = 960;
-  int quality = 80;
+  // The pictures' width at most, and their JPEG quality. About 35 KB a picture (608x480), four
+  // pictures a game frame with interpolation: about 8 MB a second of recording.
+  u32 max_width = 640;
+  int quality = 50;
   // Loaded when done (the report's state.sav: back where it was captured); otherwise emulation
   // stays paused at the recording's end.
   std::string restore_state;

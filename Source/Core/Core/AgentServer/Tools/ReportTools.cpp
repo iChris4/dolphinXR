@@ -391,7 +391,10 @@ ToolResult RenderReportFramesTool(const ToolArgs& args)
     throw ToolError("The report has no recording.");
   IssueReport::FramesOptions options;
   options.enter_gate = false;
-  options.max_width = static_cast<u32>(std::clamp<s64>(args.GetInt("max_width", 960), 160, 4096));
+  options.max_width =
+      static_cast<u32>(std::clamp<s64>(args.GetInt("max_width", options.max_width), 160, 4096));
+  options.quality =
+      static_cast<int>(std::clamp<s64>(args.GetInt("quality", options.quality), 10, 95));
   options.restore_state = report.folder + "/state.sav";
   std::string error;
   const std::optional<IssueReport::FramesSummary> summary =
@@ -568,7 +571,8 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
        .input_schema =
            Schema()
                .String("report", "Its number in list_reports (1: the newest) or its folder.")
-               .Integer("max_width", "The pictures' width at most (default 960).", 160, 4096)
+               .Integer("max_width", "The pictures' width at most (default 640).", 160, 4096)
+               .Integer("quality", "Their JPEG quality (default 50).", 10, 95)
                .Required({"report"})
                .Build(),
        .handler = RenderReportFramesTool});

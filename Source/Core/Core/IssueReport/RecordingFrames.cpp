@@ -238,7 +238,7 @@ private:
   }
 
   std::string m_dir;
-  int m_quality = 90;
+  int m_quality = 50;
   FramesSummary* m_summary = nullptr;
   const std::function<void(const RecordedFrame&)>* m_on_frame = nullptr;
   std::optional<RecordedFrame> m_pending;
