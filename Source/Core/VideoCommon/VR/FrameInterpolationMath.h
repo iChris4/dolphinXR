@@ -82,6 +82,16 @@ bool CanLerpMatrixRows(std::span<const Row> previous, std::span<const Row> curre
                        const TranslationGate& gate);
 Row LerpRow(const Row& previous, const Row& current, float weight);
 
+// A palette's matrices, slot by slot, against its partner's in the previous frame. The game may
+// load other objects into the same slots from one frame to the next (Wind Waker loads its grass
+// clumps by visibility): when the slots' matrices have much closer ones among the partner's other
+// slots, they pair by closeness, and `source` (as many as the slots) gets for each slot the
+// partner's slot it pairs with. Not when the same slots move together, by one rotation and
+// translation of the whole: a skeleton that moved further than its bones are apart (Super Mario
+// Sunshine's Mario falling 50 units a frame) keeps its bones in their slots. False: the same slots.
+bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Affine> current,
+                           std::span<u32> source);
+
 // The projections among texture matrices (three rows each: VertexShaderConstants::texmatrices)
 // between a draw's two frames, at the weight, into current: a projected shadow moves with its
 // caster (Sonic Adventure 2's drop shadows: a projection from above, its rows in world units).

@@ -3290,11 +3290,9 @@ private:
   std::pair<Affine, double> m_found;
 };
 
-// The previous matrices of a palette draw's slots. The game may load other objects into the same
-// slots from one frame to the next (Wind Waker loads its grass clumps by visibility): when the
-// slots' matrices have much closer ones among the partner's other slots, they pair by closeness
-// (a skeleton keeps its bones in their slots). Fills `remapped`, the partner's block with its rows
-// moved, and returns true then.
+// The previous matrices of a palette draw's slots, when the game loaded other objects into them
+// (FindMovedPaletteSlots). Fills `remapped`, the partner's block with its rows moved, and returns
+// true then.
 bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows_mask,
                        VSBlock* remapped)
 {
@@ -3310,34 +3308,25 @@ bool RemapPaletteSlots(const VSBlock& previous, const VSBlock& current, u64 rows
   }
   if (count < 2)
     return false;
-  std::array<u32, 64> source{};
-  double same = 0.0, closest = 0.0;
+  std::array<Affine, 64> before{}, now{};
   for (size_t i = 0; i < count; ++i)
   {
-    const Affine c = RowsToAffine(&current.transformmatrices[starts[i]]);
-    double best = std::numeric_limits<double>::infinity();
-    for (size_t j = 0; j < count; ++j)
-    {
-      const double d =
-          AffineDistanceSquared(RowsToAffine(&previous.transformmatrices[starts[j]]), c);
-      if (j == i)
-        same += d;
-      if (d < best)
-      {
-        best = d;
-        source[i] = starts[j];
-      }
-    }
-    closest += best;
+    before[i] = RowsToAffine(&previous.transformmatrices[starts[i]]);
+    now[i] = RowsToAffine(&current.transformmatrices[starts[i]]);
   }
-  if (!std::isfinite(same) || !(same > 4.0 * closest + 1.0e-6))
+  std::array<u32, 64> slot{};
+  if (!FindMovedPaletteSlots(std::span(before).first(count), std::span(now).first(count),
+                             std::span(slot).first(count)))
+  {
     return false;
+  }
   *remapped = previous;
   for (size_t i = 0; i < count; ++i)
   {
+    const u32 source = starts[slot[i]];
     for (u32 k = 0; k < 3; ++k)
-      remapped->transformmatrices[starts[i] + k] = previous.transformmatrices[source[i] + k];
-    const u32 to = NormalRow(starts[i]), from = NormalRow(source[i]);
+      remapped->transformmatrices[starts[i] + k] = previous.transformmatrices[source + k];
+    const u32 to = NormalRow(starts[i]), from = NormalRow(source);
     if (to + 3 <= 32 && from + 3 <= 32)
     {
       for (u32 k = 0; k < 3; ++k)

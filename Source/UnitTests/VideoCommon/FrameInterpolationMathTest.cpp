@@ -251,6 +251,69 @@ TEST(FrameInterpolationMath, PaletteRows)
   EXPECT_FALSE(CanLerpMatrixRows(a, b, {}));
 }
 
+TEST(FrameInterpolationMath, PaletteSlotsReloadedByTheGame)
+{
+  // Wind Waker's grass clumps: the game loaded the same clumps into other slots.
+  const std::vector<Affine> before = {Make(0, 1, {0, 0, -300}), Make(10, 1, {40, 0, -320}),
+                                      Make(20, 1, {-30, 5, -280}), Make(30, 1, {15, -8, -350})};
+  const std::vector<Affine> now = {before[2], before[0], before[3], before[1]};
+  std::array<u32, 4> source{};
+  ASSERT_TRUE(FindMovedPaletteSlots(before, now, source));
+  EXPECT_EQ(source, (std::array<u32, 4>{2, 0, 3, 1}));
+  // Two clumps swapped.
+  const std::vector<Affine> swapped = {before[1], before[0], before[2], before[3]};
+  ASSERT_TRUE(FindMovedPaletteSlots(before, swapped, source));
+  EXPECT_EQ(source, (std::array<u32, 4>{1, 0, 2, 3}));
+  // The same slots unmoved, or moved a little.
+  EXPECT_FALSE(FindMovedPaletteSlots(before, before, source));
+}
+
+TEST(FrameInterpolationMath, PaletteSlotsOfASkeletonMovingFast)
+{
+  // Super Mario Sunshine: Mario's thigh (its slots as traced), bones 5 to 50 units apart, moved 52
+  // units up and 14 towards the camera between two frames while its bones swung a little. The
+  // knee's bones are now where the hip's were: each slot has a closer matrix among the other slots,
+  // and the same slots still hold.
+  const std::vector<Affine> now = {
+      Make(0, 1, {-2, -18, -783}),  Make(5, 1, {-7, -20, -778}),  Make(10, 1, {-7, -22, -775}),
+      Make(15, 1, {0, 33, -758}),   Make(20, 1, {-3, -19, -782}), Make(25, 1, {-5, -20, -778}),
+      Make(30, 1, {-11, 27, -764}), Make(35, 1, {0, -17, -787}),  Make(40, 1, {3, -19, -777})};
+  std::vector<Affine> before;
+  for (size_t i = 0; i < now.size(); ++i)
+  {
+    Affine m = now[i];
+    m[3] += i % 2 ? 1.5f : -1.0f;
+    m[7] -= 52.0f;
+    m[11] -= 14.0f;
+    before.push_back(m);
+  }
+  // Without the motion the slots would pair by closeness.
+  std::array<u32, 9> source{};
+  double same = 0.0, closest = 0.0;
+  for (size_t i = 0; i < now.size(); ++i)
+  {
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t j = 0; j < now.size(); ++j)
+      best = std::min(best, AffineDistanceSquared(before[j], now[i]));
+    same += AffineDistanceSquared(before[i], now[i]);
+    closest += best;
+  }
+  ASSERT_GT(same, 4.0 * closest);
+  EXPECT_FALSE(FindMovedPaletteSlots(before, now, source));
+  // Turning 25 degrees as well.
+  const Affine turn = MakeRotY(25, {0, 0, 0});
+  std::vector<Affine> turned;
+  for (const Affine& m : now)
+  {
+    Affine centred = m;
+    centred[11] += 780.0f;
+    Affine t = MultiplyAffine(turn, centred);
+    t[11] -= 780.0f;
+    turned.push_back(t);
+  }
+  EXPECT_FALSE(FindMovedPaletteSlots(before, turned, source));
+}
+
 TEST(FrameInterpolationMath, AnimationWrapsAreCuts)
 {
   // Coconut Mall's escalator steps move 1 unit a frame, then jump back 19 to start again.

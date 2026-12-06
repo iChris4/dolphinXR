@@ -323,6 +323,65 @@ Row LerpRow(const Row& previous, const Row& current, float weight)
   return r;
 }
 
+bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Affine> current,
+                           std::span<u32> source)
+{
+  const size_t count = current.size();
+  if (count < 2 || previous.size() != count || source.size() != count)
+    return false;
+  // Each slot's closest matrix among the partner's slots, and how far the same slot's is.
+  double same = 0.0, closest = 0.0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t j = 0; j < count; ++j)
+    {
+      const double d = AffineDistanceSquared(previous[j], current[i]);
+      if (j == i)
+        same += d;
+      if (d < best)
+      {
+        best = d;
+        source[i] = static_cast<u32>(j);
+      }
+    }
+    closest += best;
+  }
+  if (!std::isfinite(same) || !(same > 4.0 * closest + 1.0e-6))
+    return false;
+  // The same slots given the motion that fits their origins: a rotation and translation, or their
+  // mean translation when the origins do not fix a rotation. Sunshine's Mario moved 52 units
+  // between two frames, and his thigh's bones, 5 to 50 units apart, each took another bone's
+  // matrix: half-way the thigh folded away.
+  std::vector<float> from(count * 3), to(count * 3);
+  std::array<double, 3> mean{};
+  for (size_t i = 0; i < count; ++i)
+  {
+    for (size_t k = 0; k < 3; ++k)
+    {
+      from[i * 3 + k] = previous[i][k * 4 + 3];
+      to[i * 3 + k] = current[i][k * 4 + 3];
+      mean[k] += (static_cast<double>(to[i * 3 + k]) - from[i * 3 + k]) / count;
+    }
+  }
+  Affine motion = IDENTITY_AFFINE;
+  if (const std::optional<Affine> fit =
+          FitRigidMotion(from, to, std::numeric_limits<float>::infinity()))
+  {
+    motion = *fit;
+  }
+  else
+  {
+    for (size_t k = 0; k < 3; ++k)
+      motion[k * 4 + 3] = static_cast<float>(mean[k]);
+  }
+  double moved = 0.0;
+  for (size_t i = 0; i < count; ++i)
+    moved += AffineDistanceSquared(MultiplyAffine(motion, previous[i]), current[i]);
+  // NaN keeps the slots.
+  return moved > 4.0 * closest + 1.0e-6;
+}
+
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
                          float weight)
 {
