@@ -1953,6 +1953,92 @@ TEST(FrameInterpolationSprites, QuadsAtOneDepthAreSprites)
   EXPECT_TRUE(is_sprites(interleaved, 20));
 }
 
+// F-Zero GX's engine glows: quads built in view space behind the ship every frame. The ship moved
+// 4.3 units forward between the frames (in the current camera's view space); the glows' look-alikes
+// were where its motion takes them back, so they take its step.
+TEST(FrameInterpolationSprites, AGlowMovesWithTheShip)
+{
+  SpriteLeader ship;
+  ship.low = {-1.26f, -2.58f, -9.7f};
+  ship.high = {1.26f, -1.39f, -5.42f};
+  ship.now = Make(0, 1, {0.0f, -2.26f, -7.67f});
+  ship.before = Make(0, 1, {0.0f, -2.84f, -3.37f});
+  const std::vector<std::array<float, 3>> before = {{-0.42f, -2.25f, 1.08f},
+                                                    {0.42f, -2.24f, 1.08f}};
+  const auto step = SpriteFollowStep({0.42f, -1.65f, -3.22f}, 0.93f, before, {&ship, 1});
+  ASSERT_TRUE(step);
+  EXPECT_NEAR((*step)[0], 0.0f, 1e-4f);
+  EXPECT_NEAR((*step)[1], 0.58f, 1e-4f);
+  EXPECT_NEAR((*step)[2], -4.3f, 1e-4f);
+  // The sparkles, 2.5 units behind the ship's box: within its size.
+  const std::vector<std::array<float, 3>> sparkles = {{0.38f, -2.08f, 1.38f}};
+  EXPECT_TRUE(SpriteFollowStep({0.38f, -1.5f, -2.92f}, 0.36f, sparkles, {&ship, 1}));
+  // No look-alike where the ship's motion takes it back (within its radius): stays.
+  const std::vector<std::array<float, 3>> elsewhere = {{0.42f, -2.24f, 2.5f}};
+  EXPECT_FALSE(SpriteFollowStep({0.42f, -1.65f, -3.22f}, 0.93f, elsewhere, {&ship, 1}));
+  // Far from the ship: stays.
+  EXPECT_FALSE(SpriteFollowStep({40.42f, -1.65f, -3.22f}, 0.93f,
+                                std::vector<std::array<float, 3>>{{40.42f, -2.23f, 1.08f}},
+                                {&ship, 1}));
+  // A leader smaller than the sprite leads nothing.
+  SpriteLeader bolt = ship;
+  bolt.low = {0.4f, -1.7f, -5.5f};
+  bolt.high = {0.5f, -1.6f, -5.4f};
+  EXPECT_FALSE(SpriteFollowStep({0.42f, -1.65f, -3.22f}, 0.93f, before, {&bolt, 1}));
+  // Nothing to compare with.
+  EXPECT_FALSE(SpriteFollowStep({0.42f, -1.65f, -3.22f}, 0.93f, {}, {&ship, 1}));
+}
+
+// A trail the ship leaves behind (the camera still): the newest puff, at the engine, was not there
+// in the previous frame but a look-alike was where the ship's motion takes it back, so it moves
+// with the ship; the older puffs were where they are, still in the world.
+TEST(FrameInterpolationSprites, ATrailLeftBehindStays)
+{
+  SpriteLeader ship;
+  ship.low = {-1.5f, -1.0f, -16.0f};
+  ship.high = {1.5f, 1.0f, -11.0f};
+  ship.now = Make(0, 1, {0, 0, -13.5f});
+  ship.before = Make(0, 1, {0, 0, -9.5f});
+  const std::vector<std::array<float, 3>> before = {{0, 0, -6}, {0, 0, -2}, {0, 0, 2}};
+  const auto newest = SpriteFollowStep({0, 0, -10}, 0.5f, before, {&ship, 1});
+  ASSERT_TRUE(newest);
+  EXPECT_NEAR((*newest)[2], -4.0f, 1e-4f);
+  EXPECT_FALSE(SpriteFollowStep({0, 0, -6}, 0.5f, before, {&ship, 1}));
+  EXPECT_FALSE(SpriteFollowStep({0, 0, -2}, 0.5f, before, {&ship, 1}));
+}
+
+// A leader that turned: the step is its motion at the sprite's centre, not its origin's (here
+// still), and of two leaders the one that takes the sprite closest to a look-alike wins, whatever
+// their order.
+TEST(FrameInterpolationSprites, TheStepAtTheSpriteAndTheBestLeader)
+{
+  SpriteLeader turned;
+  turned.low = {-2, -2, -12};
+  turned.high = {2, 2, -8};
+  turned.now = MakeRotY(90, {0, 0, -10});
+  turned.before = MakeRotY(0, {0, 0, -10});
+  // Model point (2, 0, 0): now at (0, 0, -12), before at (2, 0, -10).
+  const std::vector<std::array<float, 3>> before = {{2, 0, -10}};
+  const auto step = SpriteFollowStep({0, 0, -12}, 0.5f, before, {&turned, 1});
+  ASSERT_TRUE(step);
+  EXPECT_NEAR((*step)[0], -2.0f, 1e-4f);
+  EXPECT_NEAR((*step)[1], 0.0f, 1e-4f);
+  EXPECT_NEAR((*step)[2], -2.0f, 1e-4f);
+
+  SpriteLeader near_miss;
+  near_miss.low = {-2, -2, -12};
+  near_miss.high = {2, 2, -8};
+  near_miss.now = Make(0, 1, {0, 0, -10});
+  near_miss.before = Make(0, 1, {0, 0, -6.4f});
+  SpriteLeader exact = near_miss;
+  exact.before = Make(0, 1, {0, 0, -6});
+  const std::vector<std::array<float, 3>> trail = {{0, 0, -9}};
+  const std::array<SpriteLeader, 2> leaders = {near_miss, exact};
+  const auto best = SpriteFollowStep({0, 0, -13}, 0.5f, trail, leaders);
+  ASSERT_TRUE(best);
+  EXPECT_NEAR((*best)[2], -4.0f, 1e-4f);
+}
+
 // Crazy Gadget's lit floor bars: one mesh the game lists anew each frame as the lights cycle. The
 // same quads in another order, a few of them changed, are still; a mesh that moved is not.
 TEST(FrameInterpolationVertices, ReorderedInPlace)

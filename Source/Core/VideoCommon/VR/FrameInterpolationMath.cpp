@@ -2488,6 +2488,65 @@ float MedianStepOff(std::span<const float> now, std::span<const float> before,
   return off[samples / 2];
 }
 
+std::optional<std::array<float, 3>> SpriteFollowStep(const std::array<float, 3>& centre,
+                                                     float radius,
+                                                     std::span<const std::array<float, 3>> before,
+                                                     std::span<const SpriteLeader> leaders)
+{
+  if (!(radius > 0.0f) || before.empty() || !std::isfinite(centre[0]) ||
+      !std::isfinite(centre[1]) || !std::isfinite(centre[2]))
+  {
+    return std::nullopt;
+  }
+  const auto closest2 = [&before](const std::array<float, 3>& p) {
+    float best = std::numeric_limits<float>::infinity();
+    for (const std::array<float, 3>& b : before)
+    {
+      float d2 = 0.0f;
+      for (size_t c = 0; c < 3; ++c)
+        d2 += (b[c] - p[c]) * (b[c] - p[c]);
+      best = std::min(best, d2);
+    }
+    return best;
+  };
+  // Where a look-alike was if the sprite stood still in the world.
+  const float still2 = closest2(centre);
+  std::optional<std::array<float, 3>> step;
+  float best2 = radius * radius;
+  for (const SpriteLeader& leader : leaders)
+  {
+    float diagonal2 = 0.0f;
+    for (size_t c = 0; c < 3; ++c)
+      diagonal2 += (leader.high[c] - leader.low[c]) * (leader.high[c] - leader.low[c]);
+    const float diagonal = std::sqrt(diagonal2);
+    if (!(diagonal >= 2.0f * radius))
+      continue;
+    const float reach = std::max(2.0f * radius, diagonal);
+    bool touches = true;
+    for (size_t c = 0; c < 3 && touches; ++c)
+      touches = centre[c] >= leader.low[c] - reach && centre[c] <= leader.high[c] + reach;
+    if (!touches)
+      continue;
+    const std::optional<Affine> inverse = InvertAffine(leader.now);
+    if (!inverse)
+      continue;
+    const Affine back = MultiplyAffine(leader.before, *inverse);
+    std::array<float, 3> target;
+    for (size_t r = 0; r < 3; ++r)
+    {
+      target[r] = back[r * 4] * centre[0] + back[r * 4 + 1] * centre[1] +
+                  back[r * 4 + 2] * centre[2] + back[r * 4 + 3];
+    }
+    const float off2 = closest2(target);
+    // NaN fails.
+    if (!(off2 <= best2) || !(off2 < still2))
+      continue;
+    best2 = off2;
+    step = {centre[0] - target[0], centre[1] - target[1], centre[2] - target[2]};
+  }
+  return step;
+}
+
 double PacerRate(int setting, double display_hz, double host_hz)
 {
   const auto plausible = [](double hz) { return hz >= 20.0 && hz <= 500.0; };

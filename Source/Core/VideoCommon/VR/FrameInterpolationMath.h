@@ -457,6 +457,32 @@ bool ShapeChanged(std::span<const float> now, std::span<const float> before);
 float MedianStepOff(std::span<const float> now, std::span<const float> before,
                     const std::array<float, 3>& step);
 
+// A draw a sprite may have moved with (SpriteFollowStep): its box (an object's draws with one
+// matrix together), and its matrix in the previous frame and in this one, all in this frame's view
+// space.
+struct SpriteLeader
+{
+  std::array<float, 3> low{};
+  std::array<float, 3> high{};
+  Affine before{};
+  Affine now{};
+};
+
+// The step (now - before, view space) of the draw a sprite moved with, or nullopt. F-Zero GX builds
+// its engine glows every frame as quads in view space behind the ship; drawn where the camera puts
+// them, in the world, they were half a frame ahead of the ship, over its cockpit at top speed.
+// centre, radius: the sprite's box centre and half its diagonal. before: the centres of the
+// previous frame's sprites that look the same. A leader is no smaller than the sprite, and its box
+// widened by the larger of the sprite's size and its own holds the centre (F-Zero GX's sparkles
+// are 2.5 units behind a ship 4.3 units long). The sprite
+// moved with it when a look-alike was where the leader's motion takes the centre back, within the
+// sprite's radius, and closer than any look-alike is to the centre itself: a sprite still in the
+// world (the puffs a trail leaves behind) stays. The leader with the closest look-alike wins.
+std::optional<std::array<float, 3>> SpriteFollowStep(const std::array<float, 3>& centre,
+                                                     float radius,
+                                                     std::span<const std::array<float, 3>> before,
+                                                     std::span<const SpriteLeader> leaders);
+
 // Which moment of the game each replayed image shows. Adapted from Wiicompiled VR's aurora
 // (aurora-main/lib/stereo_interpolation.hpp, commit ba583c7, MIT licence, Copyright (c) 2022 Luke
 // Street and contributors), as SA2B VR and SADX VR use it.

@@ -389,8 +389,10 @@ struct Frame
   u32 shape_changes = 0;
   u32 layers = 0;
   u32 settled_layers = 0;
-  // Meshes of sprites facing the camera (RetainedDraw::sprites).
+  // Meshes of sprites facing the camera (RetainedDraw::sprites), and those moved with the draw
+  // they touch (SpriteFollowStep).
   u32 sprite_meshes = 0;
+  u32 sprites_followed = 0;
   // Positions copied of small meshes under one matrix (a budget, as copied_vertices), and their
   // pieces the game moved by rewriting their vertices (PrepareOwnMotions).
   u32 copied_model_vertices = 0;
@@ -486,6 +488,7 @@ struct Frame
     layers = 0;
     settled_layers = 0;
     sprite_meshes = 0;
+    sprites_followed = 0;
     copied_model_vertices = 0;
     rewritten = 0;
     boxed_vertices = 0;
@@ -788,6 +791,7 @@ struct Stats
   u64 character_unplaced = 0;
   u64 character_steps = 0;
   u64 sprite_meshes = 0;
+  u64 sprites_followed = 0;
   u64 rewritten = 0;
   u64 jumps = 0;
   u64 every_other_frame = 0;
@@ -1125,9 +1129,9 @@ void LogStats()
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} rewritten={:.1f} jumps={} every other frame={} pieces={:.1f} "
-        "same-matrix={:.1f} wrap "
-        "cuts={} camera cuts={} cameras={}/{} (game {}: estimate agreed {} differed {}; far {}; "
+        "sprites={:.1f} moved with a draw={:.1f} rewritten={:.1f} jumps={} every other frame={} "
+        "pieces={:.1f} same-matrix={:.1f} wrap cuts={} camera cuts={} cameras={}/{} (game {}: "
+        "estimate agreed {} differed {}; far {}; "
         "none: {} estimate off, {} few pairs, {} split: pairs {:.0f} best {:.0f} at {:.0f} next "
         "{:.0f} at {:.0f}) match={:.3f}ms | encode avg={:.2f}ms max={:.2f}ms | retained KiB "
         "vtx={} idx={} ubo={} | drops={} | seal interval min={:.1f} max={:.1f}ms, "
@@ -1145,10 +1149,10 @@ void LogStats()
         st.scopes_unbalanced, st.named / frames, st.named_paired / frames, st.characters / frames,
         st.character_parts / frames, st.character_pairs, st.character_unplaced, st.character_steps,
         st.anchors / frames, st.anchors_moved / frames, st.sprite_meshes / frames,
-        st.rewritten / frames, st.jumps, st.every_other_frame, st.pieces / frames,
-        st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras, st.camera_groups,
-        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
-        st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.sprites_followed / frames, st.rewritten / frames, st.jumps, st.every_other_frame,
+        st.pieces / frames, st.mapped / frames, st.wrap_cuts, st.camera_cuts, st.cameras,
+        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
+        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -3944,6 +3948,104 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       continue;
     frame.character_steps += move_in_one_piece(d, c->step) ? 1 : 0;
   }
+  // Sprites that moved with the draw they touch (SpriteFollowStep): F-Zero GX's engine glows,
+  // quads the game builds in view space behind the ship every frame. Drawn as in their frame they
+  // stayed where the camera puts them, in the world, while the ship was drawn between its two
+  // frames. Moved in one piece by the step of a one-matrix draw that blended (its own pair or its
+  // node's matrix). Only sprites as small as followers (a meter in half-size).
+  if (options.vertex_blends && frame.sprite_meshes > 0 && !frame.cameras.empty())
+  {
+    std::vector<std::vector<SpriteLeader>> leaders(frame.cameras.size());
+    // An object's draws with one matrix are one leader: their boxes together.
+    std::unordered_map<u64, size_t> leader_of_matrix;
+    bool any_leader = false;
+    for (const RetainedDraw& d : frame.draws)
+    {
+      if (!d.interpolable || d.blend != Blend::Rigid || d.rows_mask != 0 || !d.model_box ||
+          d.camera < 0 || static_cast<size_t>(d.camera) >= leaders.size())
+      {
+        continue;
+      }
+      constexpr float INF = std::numeric_limits<float>::infinity();
+      SpriteLeader leader;
+      leader.low = {INF, INF, INF};
+      leader.high = {-INF, -INF, -INF};
+      for (u32 corner = 0; corner < 8; ++corner)
+      {
+        const std::array<float, 3> p = {(corner & 1) ? d.model_high[0] : d.model_low[0],
+                                        (corner & 2) ? d.model_high[1] : d.model_low[1],
+                                        (corner & 4) ? d.model_high[2] : d.model_low[2]};
+        for (size_t r = 0; r < 3; ++r)
+        {
+          const float v = d.transform[r * 4] * p[0] + d.transform[r * 4 + 1] * p[1] +
+                          d.transform[r * 4 + 2] * p[2] + d.transform[r * 4 + 3];
+          leader.low[r] = std::min(leader.low[r], v);
+          leader.high[r] = std::max(leader.high[r], v);
+        }
+      }
+      leader.now = d.transform;
+      leader.before = EvaluateAffinePair(d.position_pair, d.transform, 0.0f);
+      std::vector<SpriteLeader>& list = leaders[d.camera];
+      u64 key = 0xCBF29CE484222325ull ^ static_cast<u64>(d.camera);
+      for (const float v : leader.now)
+        key = (key ^ std::bit_cast<u32>(v)) * 0x100000001B3ull;
+      for (const float v : leader.before)
+        key = (key ^ std::bit_cast<u32>(v)) * 0x100000001B3ull;
+      const auto [it, inserted] = leader_of_matrix.try_emplace(key, list.size());
+      if (!inserted && it->second < list.size() && list[it->second].now == leader.now &&
+          list[it->second].before == leader.before)
+      {
+        SpriteLeader& same = list[it->second];
+        for (size_t r = 0; r < 3; ++r)
+        {
+          same.low[r] = std::min(same.low[r], leader.low[r]);
+          same.high[r] = std::max(same.high[r], leader.high[r]);
+        }
+        continue;
+      }
+      if (!inserted)
+        it->second = list.size();
+      list.push_back(leader);
+      any_leader = true;
+    }
+    // The previous frame's sprites by their looks (pipeline state and textures), their centres in
+    // this frame's view space. Told here: a frame that followed a cut was not told its sprites.
+    std::unordered_map<u64, std::vector<std::array<float, 3>>> previous_sprites;
+    for (size_t k = 0; k < previous.draws.size() && any_leader; ++k)
+    {
+      const RetainedDraw& d = previous.draws[k];
+      if (d.interpolable && d.family_id != 0 && IsViewSpaceMesh(d) && HasPositions(d) &&
+          IsSpriteMesh(d.cpu_vertices.data() + d.position_offset, d.vertex_count, d.vertex_stride))
+      {
+        const Affine& m = previous_match[k];
+        previous_sprites[d.family_id].push_back({m[3], m[7], m[11]});
+      }
+    }
+    const float max_radius = upm > 1.0f ? upm : 0.0f;
+    for (size_t i = 0; i < frame.draws.size() && any_leader; ++i)
+    {
+      RetainedDraw& d = frame.draws[i];
+      if (!d.sprites || placed[i] || d.blend != Blend::None || d.camera < 0 ||
+          static_cast<size_t>(d.camera) >= leaders.size() || !HasPositions(d))
+      {
+        continue;
+      }
+      const auto look_alikes = previous_sprites.find(d.family_id);
+      if (look_alikes == previous_sprites.end())
+        continue;
+      std::array<float, 3> low, high;
+      float radius;
+      MeshBox(PositionsOf(d), &low, &high, &radius);
+      if (max_radius > 0.0f && !(radius <= max_radius))
+        continue;
+      const std::array<float, 3> centre = {d.match_transform[3], d.match_transform[7],
+                                           d.match_transform[11]};
+      const std::optional<std::array<float, 3>> step =
+          SpriteFollowStep(centre, radius, look_alikes->second, leaders[d.camera]);
+      if (step && move_in_one_piece(d, *step))
+        ++frame.sprites_followed;
+    }
+  }
   // A still draw with the matrix of geometry still in the world is geometry too, whatever its
   // vertices: Metroid Prime 3 draws its level with one matrix, and a level chunk whose surfaces
   // change from frame to frame pairs by its family, with another geometry id (0.75 chunks a frame
@@ -4707,6 +4809,7 @@ void CompleteMatch()
   st.layers += frame.layers;
   st.settled_layers += frame.settled_layers;
   st.sprite_meshes += frame.sprite_meshes;
+  st.sprites_followed += frame.sprites_followed;
   st.rewritten += frame.rewritten;
   st.jumps += frame.jumps;
   st.every_other_frame += frame.every_other_frame;
