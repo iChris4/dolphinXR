@@ -549,6 +549,52 @@ TEST(FrameInterpolationMath, CameraMotionIsTheFarWorldBehindTwoCharacters)
   ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-2f);
 }
 
+// A close character drawn in many pieces outnumbers a room of a few big ones by more than three
+// to one, and the room is not three times as far (Chibi-Robo: 86 and 35 pairs of his about 75
+// units away, the furniture's 20 at 180): the room is still the camera's.
+TEST(FrameInterpolationMath, CameraMotionIsTheRoomBehindACloseCharacter)
+{
+  const Affine view0 = View(5, {0, 0, 0});
+  const Affine view1 = View(6, {0.05f, -0.2f, -1.0f});
+  const auto run = [&](float room_distance, CameraEstimateReport* report) {
+    std::vector<std::pair<Affine, Affine>> pairs;
+    std::vector<float> distances;
+    const auto add = [&](const Affine& from, const Affine& to) {
+      pairs.emplace_back(from, to);
+      distances.push_back(std::sqrt(to[3] * to[3] + to[7] * to[7] + to[11] * to[11]));
+    };
+    const std::array<std::pair<int, float>, 2> groups{{{86, 72.0f}, {35, 77.0f}}};
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+      const Affine motion = MakeRotY(2.0f - 5.0f * g, {0.1f * g, 0.05f, 0.3f});
+      for (int i = 0; i < groups[g].first; ++i)
+      {
+        const Affine part = Make(static_cast<float>(i) * 7.0f, 0.3f,
+                                 {i * 0.05f - 2, -8 + i * 0.03f, -groups[g].second - i * 0.01f});
+        add(part, MultiplyAffine(motion, part));
+      }
+    }
+    for (int i = 0; i < 20; ++i)
+    {
+      const Affine piece = Make(static_cast<float>(i) * 17.0f, 8,
+                                {i * 4.0f - 40, -10 + i * 0.5f, -room_distance - i * 0.5f});
+      add(MultiplyAffine(view0, piece), MultiplyAffine(view1, piece));
+    }
+    return EstimateCameraMotion(pairs, 0.05f, report, distances);
+  };
+  CameraEstimateReport report;
+  const std::optional<CameraMotion> estimate = run(180.0f, &report);
+  ASSERT_TRUE(estimate);
+  EXPECT_TRUE(report.far_world);
+  EXPECT_EQ(estimate->inliers, 20u);
+  ExpectNear(estimate->motion, MultiplyAffine(view1, *InvertAffine(view0)), 1e-2f);
+  // Furniture not twice as far as the character (a platform he stands on): the character's.
+  const std::optional<CameraMotion> close = run(110.0f, &report);
+  ASSERT_TRUE(close);
+  EXPECT_FALSE(report.far_world);
+  EXPECT_EQ(close->inliers, 86u);
+}
+
 // Between the frames every static object is seen from one camera turning by slerp and moving on a
 // straight line: pieces of a building stay together, whatever their distance.
 // A mesh the game moved itself: the rigid motion of its vertices, or nothing when they do not fix

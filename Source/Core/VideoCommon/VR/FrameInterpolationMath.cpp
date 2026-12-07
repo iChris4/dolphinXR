@@ -730,8 +730,8 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
   constexpr size_t MAX_GROUPS = 6;
   constexpr size_t MAX_GROUP_CANDIDATES = 48;
   // Fewer pairs left than a world group needs (below): the search stops. A runner-up it did not
-  // look for is smaller than a third of the best, which the rules below need no more about.
-  const size_t enough = std::max<size_t>(MIN_INLIERS, (best->inliers + 2) / 3);
+  // look for is smaller than a fifth of the best, which the rules below need no more about.
+  const size_t enough = std::max<size_t>(MIN_INLIERS, (best->inliers + 4) / 5);
   while (groups.size() < MAX_GROUPS && rest.size() >= enough)
   {
     const size_t rest_step = std::max<size_t>(1, rest.size() / MAX_GROUP_CANDIDATES);
@@ -775,16 +775,18 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
   // The world is the far motion. Characters that run with the camera move alike, each with its
   // parts, and can outnumber the level's pairs (Sonic Heroes: two characters of 20 parts each 70
   // units away, then the level's 20 pieces thousands of units away; up to four characters' groups
-  // before it): the farthest of the groups with at least 8 pairs and a third of the largest's,
-  // three times further than the largest, is the camera, whatever share the largest has.
+  // before it). A close character drawn in many pieces outnumbers a room of a few big ones more
+  // (Chibi-Robo: his parts make 86 and 35 pairs about 75 units away, the room's furniture 20 pairs
+  // 180 units away): the farthest of the groups with at least 8 pairs and a fifth of the largest's,
+  // twice as far as the largest, is the camera, whatever share the largest has.
   if (distance > 0.0f)
   {
     const Group* world = nullptr;
     for (size_t g = 1; g < groups.size(); ++g)
     {
       const Group& group = groups[g];
-      if (group.inliers >= MIN_INLIERS && 3 * group.inliers >= groups[0].inliers &&
-          group.distance >= 3.0f * distance && (!world || group.distance > world->distance))
+      if (group.inliers >= MIN_INLIERS && 5 * group.inliers >= groups[0].inliers &&
+          group.distance >= 2.0f * distance && (!world || group.distance > world->distance))
       {
         world = &group;
       }

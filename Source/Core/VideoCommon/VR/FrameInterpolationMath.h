@@ -173,10 +173,11 @@ struct CameraEstimateReport
   bool far_world = false;
 };
 // distances: each pair's draw's distance from the camera (empty: unknown). The world is the far
-// motion: among the six largest motion groups, the farthest with at least 8 pairs and a third of
-// the largest's, three times further than the largest, is the camera (characters running with the
-// camera outnumber the level: Sonic Heroes' two characters of 20 parts 70 units away, then its
-// level's 20 pieces thousands of units away). Else a best motion under 30% of the pairs is the
+// motion: among the six largest motion groups, the farthest with at least 8 pairs and a fifth of
+// the largest's, twice as far as the largest, is the camera (characters running with the camera
+// outnumber the level: Sonic Heroes' two characters of 20 parts 70 units away, then its level's
+// 20 pieces thousands of units away; Chibi-Robo's 86 parts 72 units away, then the room's 20
+// pieces of furniture at 180). Else a best motion under 30% of the pairs is the
 // camera's when it explains twice as many pairs as the runner-up, or as many and twice as far.
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance,
