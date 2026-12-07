@@ -972,6 +972,87 @@ TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
   EXPECT_TRUE(IsCameraCut(Make(0, 1, {std::nanf(""), 0, 0}), &slow, 100.0f));
 }
 
+// Rogue Leader's camera flies 4.9 units a frame from a mission's first frame, the X-wing 40 units
+// in front of it: a cut against a still camera, then travel.
+TEST(FrameInterpolationCamera, AFastCameraFromTheStartIsTravel)
+{
+  CameraTravel travel;
+  EXPECT_TRUE(AdvanceCameraTravel(travel, Make(0, 1, {0, -0.16f, 4.92f}), 10, 39.7f));
+  EXPECT_FALSE(AdvanceCameraTravel(travel, Make(0, 1, {0, -0.16f, 4.9f}), 11, 39.7f));
+  EXPECT_FALSE(AdvanceCameraTravel(travel, Make(0, 1, {0, -0.16f, 4.87f}), 12, 39.7f));
+  ASSERT_NE(ContinuedTravel(travel, 13), nullptr);
+  ExpectNear(*ContinuedTravel(travel, 13), Make(0, 1, {0, -0.16f, 4.87f}), 1e-6f);
+  // Not the frame after: unknown.
+  EXPECT_EQ(ContinuedTravel(travel, 14), nullptr);
+
+  // A load: a jump from an unknown travel, then a camera that walks.
+  CameraTravel load;
+  EXPECT_TRUE(AdvanceCameraTravel(load, Make(0, 1, {300, 0, -50}), 20, 100.0f));
+  EXPECT_FALSE(AdvanceCameraTravel(load, Make(0, 1, {0, 0, 1.0f}), 21, 100.0f));
+  // A cut during the travel: the frame after compares with the travel before it.
+  EXPECT_TRUE(AdvanceCameraTravel(load, Make(0, 1, {0, 0, 400.0f}), 22, 100.0f));
+  EXPECT_EQ(ContinuedTravel(load, 23), nullptr);
+  EXPECT_FALSE(AdvanceCameraTravel(load, Make(0, 1, {0, 0, 1.1f}), 23, 100.0f));
+
+  // A cut that takes two frames from an unknown travel, each a jump elsewhere: two cuts.
+  CameraTravel twice;
+  EXPECT_TRUE(AdvanceCameraTravel(twice, Make(0, 1, {300, 0, -50}), 40, 100.0f));
+  EXPECT_TRUE(AdvanceCameraTravel(twice, Make(0, 1, {-120, 80, 200}), 41, 100.0f));
+  EXPECT_FALSE(AdvanceCameraTravel(twice, Make(0, 1, {0, 0, 1.0f}), 42, 100.0f));
+}
+
+// Rogue Leader's valley: the camera flies 3.4 units a frame without turning, the X-wing 35 units in
+// front of it, the sky's draws at the camera, the terrain's pieces 1600 to 3000 units away. The far
+// pieces agree with a still camera too (a thousandth of their distance): with the X-wing and the
+// sky they make the largest group, still, and the terrain's own pieces are too few for a group.
+// The camera's travel finds them.
+TEST(FrameInterpolationCamera, TheTravelKeepsTheWorldItFliesThrough)
+{
+  const Affine camera = Make(0, 1, {0, -0.1f, 3.4f});
+  const Affine ship_motion = Make(0, 1, {0, 0.01f, -0.03f});
+  std::vector<std::pair<Affine, Affine>> pairs;
+  std::vector<float> distances;
+  const auto add = [&](const Affine& from, const Affine& motion) {
+    const Affine to = MultiplyAffine(motion, from);
+    pairs.emplace_back(from, to);
+    distances.push_back(std::sqrt(to[3] * to[3] + to[7] * to[7] + to[11] * to[11]));
+  };
+  for (int i = 0; i < 18; ++i)
+    add(Make(static_cast<float>(i) * 9.0f, 1, {i * 2.0f - 18, -4, -30.0f - i * 0.5f}), ship_motion);
+  for (int i = 0; i < 5; ++i)
+    add(Make(static_cast<float>(i) * 30.0f, 50, {0, 0, 0}), IDENTITY_AFFINE);
+  for (int i = 0; i < 4; ++i)
+    add(Make(0, 40, {-163.0f + i, -1117, -3040.0f - i * 5}), camera);
+  for (int i = 0; i < 6; ++i)
+  {
+    add(Make(0, 40,
+             {i < 3 ? -150.0f : 55.0f, i < 3 ? -528.0f : -342.0f,
+              i < 3 ? -1620.0f - i : 2452.0f + i}),
+        camera);
+  }
+
+  CameraEstimateReport report;
+  const std::optional<CameraMotion> still = EstimateCameraMotion(pairs, 0.5f, &report, distances);
+  ASSERT_TRUE(still);
+  ExpectNear(still->motion, IDENTITY_AFFINE, 0.05f);
+
+  // Last frame's motion, a little faster.
+  const Affine travel = Make(0, 1, {0, -0.1f, 3.43f});
+  const std::optional<CameraMotion> world =
+      EstimateCameraMotion(pairs, 0.5f, &report, distances, &travel);
+  ASSERT_TRUE(world);
+  EXPECT_TRUE(report.far_world);
+  EXPECT_EQ(world->inliers, 10u);
+  ExpectNear(world->motion, camera, 1e-4f);
+
+  // A travel the X-wing's group shares is no far group: the same choice as without it.
+  const std::optional<CameraMotion> near =
+      EstimateCameraMotion(pairs, 0.5f, &report, distances, &ship_motion);
+  ASSERT_TRUE(near);
+  EXPECT_FALSE(report.far_world);
+  ExpectNear(near->motion, still->motion, 1e-6f);
+}
+
 // Skies of Arcadia's battle camera, from the game (its patch: "jumps"): a swoop that starts at a
 // 49 degree turn and halves it every frame, a sweep that starts from still, and a cut.
 TEST(FrameInterpolationMath, CameraJumps)

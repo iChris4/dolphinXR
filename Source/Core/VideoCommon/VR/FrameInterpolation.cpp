@@ -1070,13 +1070,6 @@ struct State
   // newest last: a family is unstable when that happens often.
   std::unordered_map<u64, std::vector<u64>> family_changes;
   // Each viewport's camera travel (ViewportKey -> CameraTravel), to tell a cut from it.
-  struct CameraTravel
-  {
-    // The last motion that was not a cut, the frame it was last checked in, and the cuts since.
-    Affine motion{};
-    u64 sequence = 0;
-    u32 cuts = 0;
-  };
   std::unordered_map<u64, CameraTravel> camera_travel;
   u64 last_dump_us = 0;
   u64 last_dump_sequence = 0;
@@ -3009,7 +3002,11 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     }
     else if (options.camera_estimate)
     {
-      estimate = EstimateCameraMotion(pairs[g], tolerance, &report, distances[g]);
+      const auto travel = s_state.camera_travel.find(keys[g]);
+      const Affine* continued = travel != s_state.camera_travel.end() ?
+                                    ContinuedTravel(travel->second, frame.sequence) :
+                                    nullptr;
+      estimate = EstimateCameraMotion(pairs[g], tolerance, &report, distances[g], continued);
       if (estimate && report.far_world)
         ++frame.camera_far;
     }
@@ -3045,7 +3042,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
       scene_distance = d[d.size() / 2];
     }
-    State::CameraTravel& travel = s_state.camera_travel[keys[g]];
+    CameraTravel& travel = s_state.camera_travel[keys[g]];
     // The game's camera, whose patch says it starts and stops abruptly: its motion is exact, and
     // only a jump is a cut (Skies of Arcadia's battle camera swoops in, its turn halving every
     // frame, or starts a sweep from still: the travel rule took three frames of each for cuts).
@@ -3054,6 +3051,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       travel.sequence = frame.sequence;
       travel.motion = estimate->motion;
       travel.cuts = 0;
+      travel.tentative = false;
       if (IsCameraJump(estimate->motion, scene_distance))
       {
         cut_groups.push_back(g);
@@ -3067,29 +3065,7 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
       frame.cameras.push_back(blend);
       continue;
     }
-    const bool known = travel.sequence != 0 && travel.sequence + 1 == frame.sequence;
-    const bool camera_cut =
-        IsCameraCut(estimate->motion, known ? &travel.motion : nullptr, scene_distance);
-    travel.sequence = frame.sequence;
-    // A jump from an unknown motion (a load) is not the travel either.
-    if (camera_cut && !known)
-    {
-      s_state.camera_travel.erase(keys[g]);
-      cut_groups.push_back(g);
-      continue;
-    }
-    // The frames after a cut are compared with the travel before it (a cut can take two frames
-    // and the frame after it does not continue it), unless the cuts go on: then the camera's
-    // travel changed.
-    if (camera_cut && known && travel.cuts < 2)
-    {
-      ++travel.cuts;
-      cut_groups.push_back(g);
-      continue;
-    }
-    travel.motion = estimate->motion;
-    travel.cuts = 0;
-    if (camera_cut)
+    if (AdvanceCameraTravel(travel, estimate->motion, frame.sequence, scene_distance))
     {
       cut_groups.push_back(g);
       continue;

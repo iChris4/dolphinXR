@@ -578,7 +578,8 @@ Affine MirrorAffine(const Affine& m, bool flip_x, bool flip_y)
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance,
                                                  CameraEstimateReport* report,
-                                                 std::span<const float> distances)
+                                                 std::span<const float> distances,
+                                                 const Affine* travel)
 {
   constexpr size_t MIN_INLIERS = 8;
   constexpr size_t MAX_CANDIDATES = 24;
@@ -772,6 +773,56 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
     report->runner_up_distance = runner_up_distance;
   }
 
+  // The camera's travel: the pairs that still agree with its motion in the frame before, whatever
+  // the groups above took. Far pieces agree with other motions too, within a thousandth of their
+  // distance: Rogue Leader's camera flies through a valley 3.4 units a frame, and its terrain
+  // pieces 3000 units away also agreed with a still camera, as do the sky's five draws at the
+  // camera and the X-wing in front of it. The still group took them, the terrain's pieces left
+  // made fewer than 8 pairs, and the camera stood still until the step grew again: the X-wing's
+  // 44 draws, still while the camera stood, jumped off their course at each change. Its motion is
+  // its pairs' own, as any group's (the travel is the frame before's): the one of theirs that most
+  // of them agree with. Taken by the world rule below as any group, and only looked for when that
+  // rule could take it (most frames the travel is the largest group's motion: Paper Mario's still
+  // camera cost a fifth more matching).
+  if (travel && with_distances && distance > 0.0f)
+  {
+    std::vector<size_t> members;
+    double members_distance = 0.0;
+    for (size_t i = 0; i < pairs.size(); ++i)
+    {
+      if (agrees(*travel, pairs[i]))
+      {
+        members.push_back(i);
+        members_distance += distances[i];
+      }
+    }
+    u32 top = 0;
+    Affine top_motion{};
+    if (members.size() >= MIN_INLIERS && 5 * members.size() >= groups[0].inliers &&
+        members_distance >= 2.0 * distance * static_cast<double>(members.size()))
+    {
+      const size_t member_step = std::max<size_t>(1, members.size() / MAX_GROUP_CANDIDATES);
+      for (size_t k = 0; k < members.size(); k += member_step)
+      {
+        const std::optional<Affine> inverse = InvertAffine(pairs[members[k]].first);
+        if (!inverse)
+          continue;
+        const Affine motion = MultiplyAffine(pairs[members[k]].second, *inverse);
+        if (!IsFinite(motion))
+          continue;
+        u32 inliers = 0;
+        for (const size_t j : members)
+          inliers += agrees(motion, pairs[j]) ? 1 : 0;
+        if (inliers > top)
+        {
+          top = inliers;
+          top_motion = motion;
+        }
+      }
+    }
+    if (top >= MIN_INLIERS)
+      groups.push_back({top_motion, top, mean_distance(top_motion, members)});
+  }
   // The world is the far motion. Characters that run with the camera move alike, each with its
   // parts, and can outnumber the level's pairs (Sonic Heroes: two characters of 20 parts each 70
   // units away, then the level's 20 pieces thousands of units away; up to four characters' groups
@@ -814,9 +865,13 @@ std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affin
 // Whether the camera's motion is a cut (the game put the camera elsewhere) rather than its
 // travel, against its motion in the frame before (none: unknown): a turn that changed by more than
 // 20 degrees, or a step that changed by more than twice the step before and a tenth of the
-// scene's distance (scene_distance: the median distance of the draws the motion was found from).
-// Not in metres: many games have no units per meter set.
-bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
+// scene's distance (scene_distance: the median distance of the viewport's paired draws). Not in
+// metres: many games have no units per meter set.
+namespace
+{
+// IsCameraCut with the step's change limited to step_factor times the step before.
+bool IsCameraCutAt(const Affine& motion, const Affine* last, float scene_distance,
+                   float step_factor)
 {
   const Affine& before = last ? *last : IDENTITY_AFFINE;
   constexpr float MAX_DEGREES = 20.0f;
@@ -827,7 +882,7 @@ bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
     step2 += d * d;
     last_step2 += before[r * 4 + 3] * before[r * 4 + 3];
   }
-  const float limit = std::max(2.0f * std::sqrt(last_step2), 0.1f * scene_distance);
+  const float limit = std::max(step_factor * std::sqrt(last_step2), 0.1f * scene_distance);
   // The rotation between them: trace(A * B^T) = 1 + 2 cos(angle).
   float trace = 0.0f;
   for (size_t r = 0; r < 3; ++r)
@@ -838,6 +893,56 @@ bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
   const float min_cos = std::cos(MAX_DEGREES * std::numbers::pi_v<float> / 180.0f);
   // NaN: a cut.
   return !(step2 <= limit * limit) || !((trace - 1.0f) * 0.5f >= min_cos);
+}
+}  // namespace
+
+bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance)
+{
+  return IsCameraCutAt(motion, last, scene_distance, 2.0f);
+}
+
+const Affine* ContinuedTravel(const CameraTravel& travel, u64 sequence)
+{
+  const bool known = travel.sequence != 0 && travel.sequence + 1 == sequence;
+  return known && travel.cuts == 0 ? &travel.motion : nullptr;
+}
+
+bool AdvanceCameraTravel(CameraTravel& travel, const Affine& motion, u64 sequence,
+                         float scene_distance)
+{
+  const bool known = travel.sequence != 0 && travel.sequence + 1 == sequence;
+  // After a cut from an unknown travel, its motion or a still camera. Rogue Leader's camera flies
+  // 4.9 units a frame from the first frame of a mission: a cut against a still camera with the
+  // X-wing 40 units in front of it (a tenth of the scene's distance: 4 units). The travel was
+  // dropped at each such cut, so every frame compared with a still camera again: 92 frames in a
+  // row drawn without their blends, until the X-wing slowed down. A cut's motion is no travel
+  // yet: continued when its step changed by half of it at most, not twice (a cut that takes two
+  // frames, each a jump elsewhere).
+  const bool cut = known && travel.tentative ?
+                       IsCameraCutAt(motion, &travel.motion, scene_distance, 0.5f) &&
+                           IsCameraCut(motion, nullptr, scene_distance) :
+                       IsCameraCut(motion, known ? &travel.motion : nullptr, scene_distance);
+  travel.sequence = sequence;
+  // A jump from an unknown motion (a load) is not the travel either, but may start it.
+  if (cut && (!known || travel.tentative))
+  {
+    travel.motion = motion;
+    travel.cuts = 0;
+    travel.tentative = true;
+    return true;
+  }
+  // The frames after a cut are compared with the travel before it (a cut can take two frames and
+  // the frame after it does not continue it), unless the cuts go on: then the camera's travel
+  // changed.
+  if (cut && travel.cuts < 2)
+  {
+    ++travel.cuts;
+    return true;
+  }
+  travel.motion = motion;
+  travel.cuts = 0;
+  travel.tentative = false;
+  return cut;
 }
 
 bool IsCameraJump(const Affine& motion, float scene_distance)

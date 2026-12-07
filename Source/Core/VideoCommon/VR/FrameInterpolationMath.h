@@ -177,19 +177,44 @@ struct CameraEstimateReport
 // the largest's, twice as far as the largest, is the camera (characters running with the camera
 // outnumber the level: Sonic Heroes' two characters of 20 parts 70 units away, then its level's
 // 20 pieces thousands of units away; Chibi-Robo's 86 parts 72 units away, then the room's 20
-// pieces of furniture at 180). Else a best motion under 30% of the pairs is the
-// camera's when it explains twice as many pairs as the runner-up, or as many and twice as far.
+// pieces of furniture at 180). travel: the camera's motion in the frame before (nullptr: unknown),
+// one more group there, of the pairs that agree with it: the world the camera moves through still
+// moves alike when another group took some of its far pieces. Else a best motion under 30% of the
+// pairs is the camera's when it explains twice as many pairs as the runner-up, or as many and twice
+// as far.
 std::optional<CameraMotion> EstimateCameraMotion(std::span<const std::pair<Affine, Affine>> pairs,
                                                  float translation_tolerance,
                                                  CameraEstimateReport* report = nullptr,
-                                                 std::span<const float> distances = {});
+                                                 std::span<const float> distances = {},
+                                                 const Affine* travel = nullptr);
 
 // Whether the camera's motion between two frames is a cut (the game put the camera elsewhere)
 // rather than its travel, against its motion in the frame before (nullptr: unknown): a turn that
 // changed by more than 20 degrees, or a step that changed by more than twice the step before and a
-// tenth of the scene's distance (scene_distance: the median distance from the camera of the draws
-// the motion was found from). Not in metres: many games have no units per meter set.
+// tenth of the scene's distance (scene_distance: the median distance from the camera of the
+// viewport's paired draws). Not in metres: many games have no units per meter set.
 bool IsCameraCut(const Affine& motion, const Affine* last, float scene_distance);
+// A viewport's camera travel, to tell a cut from it.
+struct CameraTravel
+{
+  // The last motion that was not a cut, the frame it was last checked in (0: none), and the cuts
+  // since. Tentative: the motion of a cut from an unknown travel, which the next frame may
+  // continue.
+  Affine motion{};
+  u64 sequence = 0;
+  u32 cuts = 0;
+  bool tentative = false;
+};
+// The camera motion the frame `sequence` continues: the travel's, when it was checked in the frame
+// before and no cut came since (nullptr: none).
+const Affine* ContinuedTravel(const CameraTravel& travel, u64 sequence);
+// Takes the camera's motion in the frame `sequence` into its travel: whether it is a cut. A cut
+// against the travel of the frame before, or against a still camera when that is unknown. A cut
+// from an unknown travel starts a tentative one: the next frame is a cut when it is one against
+// both. The frames after a cut compare with the travel before it, up to two; a third cut is the
+// new travel.
+bool AdvanceCameraTravel(CameraTravel& travel, const Affine& motion, u64 sequence,
+                         float scene_distance);
 // Whether the game camera's exact motion between two frames is a jump to another shot, for a camera
 // that starts and stops abruptly (vr.set_interpolation_camera's "jumps"): a turn over 60 degrees,
 // or a step longer than the scene's distance (scene_distance as IsCameraCut's; 0: unknown, the
