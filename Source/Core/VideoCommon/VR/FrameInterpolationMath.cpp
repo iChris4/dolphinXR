@@ -1643,7 +1643,9 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     Stable,
     Family,
     Shape,
-    Mesh
+    Mesh,
+    // In place only, last.
+    PlaceShape
   };
   const auto key_of = [](const MatchEntry& e, Pass pass) {
     switch (pass)
@@ -1660,35 +1662,125 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     case Pass::Shape:
       return e.indexed ? 0 : e.shape;
     case Pass::Mesh:
-    default:
       // Last: a draw whose state changed for a few frames (a flash) is still its mesh.
       return e.mesh;
+    case Pass::PlaceShape:
+    default:
+      return e.indexed ? 0 : e.place_shape;
     }
   };
 
-  // Close partners first, whatever the pass: a draw whose identity changed (a strip whose length
+  // Draws found where their predecessor was expected, by another identity than the full one
+  // (combined), first: a still object whose look changed is its own successor before a neighbour
+  // that took on its new look pairs with it by its full identity, a few units away (Paper Mario's
+  // crowd of X-Nauts, each stepping through four poses a frame apart, so that a neighbour always
+  // held the pose an X-Naut takes next: they slid between neighbours). In place, a one-matrix
+  // draw pairs by its shape too, last (a pose is another texture and quad width, another mesh).
+  // Not a draw with one of its full identity in place, nor that one: they pair in the close phase
+  // as without this phase, among the same candidates (an object drawn twice at one place, a base
+  // and an overlay, pairs each draw with its own; a new row of grass beside the rows in place
+  // finds its candidates taken, not the row that left the view).
+  // Then close partners, whatever the pass: a draw whose identity changed (a strip whose length
   // changes every frame) finds its own successor by family before a look-alike of another object
   // within the full gate takes its place (Sonic Heroes' Power Plant: the bolts of two enemies 113
   // units apart crossed, and the wrong pair's prediction crossed the next frame's too). Then
   // within the full gate, the draws that had no close candidate at all (a fast object without a
   // prediction); not those whose close candidates went to closer draws (a new row of grass, a new
   // bolt), which would take whatever is left within the gate.
-  const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
-  std::vector<bool> had_close(current.size(), false);
-  for (const bool close_phase : {true, false})
+  enum class Phase
   {
-    const TranslationGate& phase_gate = close_phase ? tight : gate;
-    for (Pass pass :
-         {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape, Pass::Mesh})
+    InPlace,
+    Close,
+    Full
+  };
+  // In place: within float noise of the expected place.
+  constexpr float IN_PLACE = 1.0e-5f;
+  const TranslationGate in_place{gate.base * IN_PLACE, IN_PLACE};
+  const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
+  // The one-matrix draws that have one of the other frame in place, the only ones in that phase
+  // (the draws sorted by x, a few compared each): the passes over every draw cost a third more
+  // matching while the camera moved and nothing was in place (Twilight Princess, 1450 draws), and
+  // a fifth more in still scenes where the full identity's pairs were made twice (Wind Waker).
+  // Not a place many draws share (meshes past the copy budget at their identity matrix's origin):
+  // those pair in order in the close phase.
+  std::vector<bool> previous_in_place(previous.size(), false);
+  std::vector<bool> current_in_place(current.size(), false);
+  {
+    std::vector<bool> previous_same(previous.size(), false);
+    std::vector<bool> current_same(current.size(), false);
+    constexpr std::ptrdiff_t MAX_AT_ONE_PLACE = 64;
+    std::vector<std::pair<float, u32>> by_x;
+    by_x.reserve(previous.size());
+    for (u32 p = 0; p < previous.size(); ++p)
     {
+      const MatchEntry& e = previous[p];
+      const float x = Translation(e.has_prediction ? e.predicted : e.transform)[0];
+      if (!e.indexed && std::isfinite(x))
+        by_x.emplace_back(x, p);
+    }
+    std::ranges::sort(by_x);
+    for (u32 c = 0; c < current.size(); ++c)
+    {
+      if (current[c].indexed)
+        continue;
+      const std::array<float, 3> t = Translation(current[c].transform);
+      // The gate's limit at twice the draw's distance: a previous place up to that far.
+      const float reach =
+          2.0f * std::max(in_place.base, in_place.relative * std::hypot(t[0], t[1], t[2]));
+      if (!std::isfinite(reach))
+        continue;
+      const auto first =
+          std::ranges::lower_bound(by_x, t[0] - reach, {}, &std::pair<float, u32>::first);
+      const auto last = std::ranges::upper_bound(first, by_x.end(), t[0] + reach, {},
+                                                 &std::pair<float, u32>::first);
+      if (last - first > MAX_AT_ONE_PLACE)
+        continue;
+      for (auto it = first; it != last; ++it)
+      {
+        const MatchEntry& e = previous[it->second];
+        if (in_place.Allows(Translation(e.has_prediction ? e.predicted : e.transform), t))
+        {
+          current_in_place[c] = true;
+          previous_in_place[it->second] = true;
+          if (current[c].combined != 0 && e.combined == current[c].combined)
+          {
+            current_same[c] = true;
+            previous_same[it->second] = true;
+          }
+        }
+      }
+    }
+    for (u32 c = 0; c < current.size(); ++c)
+      current_in_place[c] = current_in_place[c] && !current_same[c];
+    for (u32 p = 0; p < previous.size(); ++p)
+      previous_in_place[p] = previous_in_place[p] && !previous_same[p];
+  }
+  std::vector<bool> had_close(current.size(), false);
+  for (const Phase phase : {Phase::InPlace, Phase::Close, Phase::Full})
+  {
+    const bool close_phase = phase != Phase::Full;
+    const TranslationGate& phase_gate =
+        phase == Phase::InPlace ? in_place : (close_phase ? tight : gate);
+    for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape,
+                      Pass::Mesh, Pass::PlaceShape})
+    {
+      // In place: not by the full identity (above); by a one-matrix draw's shape, only there.
+      if ((phase == Phase::InPlace && pass == Pass::Combined) ||
+          (phase != Phase::InPlace && pass == Pass::PlaceShape))
+      {
+        continue;
+      }
       // Another mesh or material: one scale (EntryDistance).
-      const bool same_scale = pass == Pass::Family || pass == Pass::Shape || pass == Pass::Mesh;
+      const bool same_scale = pass == Pass::Family || pass == Pass::Shape || pass == Pass::Mesh ||
+                              pass == Pass::PlaceShape;
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)
       {
         // By shape only as close partners: without its textures a mesh has look-alikes
         // everywhere. Not a named draw: paired within its own object.
         if (pass == Pass::Shape && !close_phase && !current[i].named)
+          continue;
+        if (phase == Phase::InPlace && !current_in_place[i])
           continue;
         const u64 key = key_of(current[i], pass);
         if (match[i] < 0 && key != 0 && (close_phase || !had_close[i]))
@@ -1698,7 +1790,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         continue;
       for (u32 i = 0; i < previous.size(); ++i)
       {
-        if (previous_taken[i])
+        if (previous_taken[i] || (phase == Phase::InPlace && !previous_in_place[i]))
           continue;
         const auto it = groups.find(key_of(previous[i], pass));
         if (it != groups.end())
@@ -1715,7 +1807,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         // both bolts unblended. Not by family or shape: one draw going and another of the same
         // material or shape coming are not one.
         if (group.previous.size() == 1 && group.current.size() == 1 && pass != Pass::Family &&
-            pass != Pass::Shape)
+            pass != Pass::Shape && pass != Pass::PlaceShape)
         {
           const u32 p = group.previous[0], c = group.current[0];
           if (previous[p].indexed == current[c].indexed &&

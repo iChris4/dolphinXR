@@ -1283,6 +1283,42 @@ TEST(FrameInterpolationMatch, AnotherScaleIsNotTheDraw)
   EXPECT_EQ(MatchFrames(one_scale_previous, one_scale_current, gate), (std::vector<s32>{1, 0}));
 }
 
+// Paper Mario's crowd of X-Nauts: still one-matrix sprites of one shape, each stepping through
+// four poses (another texture and quad width, so every identity but the shape changes) a frame
+// apart, so that the neighbour 4 units away held the pose a sprite takes next. Each is its own
+// successor, in place; by its full identity it paired with that neighbour and slid.
+TEST(FrameInterpolationMatch, AStillSpriteThatChangedItsPoseStaysItself)
+{
+  const TranslationGate gate{150.0f, 0.25f};
+  const auto sprite = [](int place, int pose) {
+    MatchEntry e = Entry(100 + pose, 200 + pose, 300 + pose,
+                         Make(0, 1.0f, {place * 4.0f - 14.0f, -30.0f, -760.0f}));
+    e.family = 400 + pose;
+    e.mesh = 500 + pose;
+    e.place_shape = 9;
+    e.has_prediction = true;
+    e.predicted = e.transform;
+    return e;
+  };
+  std::vector<MatchEntry> previous, current;
+  for (int i = 0; i < 8; ++i)
+  {
+    previous.push_back(sprite(i, i % 4));
+    current.push_back(sprite(i, (i + 1) % 4));
+  }
+  EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1, 2, 3, 4, 5, 6, 7}));
+
+  // An object drawn twice at one place (a base and an overlay of one shape) keeps each draw's own
+  // partner, whatever the order of the draws.
+  MatchEntry base = Entry(1, 11, 21, Make(0, 1.0f, {0, 0, -50}));
+  base.place_shape = 9;
+  MatchEntry overlay = Entry(2, 12, 22, Make(0, 1.0f, {0, 0, -50}));
+  overlay.place_shape = 9;
+  EXPECT_EQ(MatchFrames(std::vector<MatchEntry>{base, overlay},
+                        std::vector<MatchEntry>{overlay, base}, gate),
+            (std::vector<s32>{1, 0}));
+}
+
 TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};

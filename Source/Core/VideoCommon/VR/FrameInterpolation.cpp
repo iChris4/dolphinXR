@@ -2543,8 +2543,11 @@ bool ShowsCamera(const RetainedDraw& d)
 void PrepareOwnMotions(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
                        const Affine& partner_transform, const TranslationGate& gate)
 {
+  // Another texture or state is another picture, not a mesh the game moved by its vertices: a
+  // sprite's next pose has its own quad (Paper Mario's X-Nauts, 33 or 34 units wide, slid by half
+  // the difference through the in-between frames).
   if (draw.model_positions.empty() || partner.model_positions.empty() ||
-      draw.model_positions == partner.model_positions)
+      draw.model_positions == partner.model_positions || draw.family_id != partner.family_id)
   {
     return;
   }
@@ -4058,6 +4061,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // count and topology say more than a matrix draw's.
       e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
       e.mesh = d.mesh_id;
+      e.place_shape = d.shape_id;
       if (const u64 scope = ScopeKey(d); scope != 0 && named_scopes.contains(scope))
       {
         // Within its object every identity holds, and its shape whatever its textures (a piece
@@ -4071,6 +4075,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.family = in_scope(e.family);
         e.shape = in_scope(d.shape_id);
         e.mesh = in_scope(e.mesh);
+        e.place_shape = in_scope(e.place_shape);
       }
       // A pass into a texture told apart by its copy: its draws pair only within it (a cube map's
       // faces show the same buildings).
@@ -4083,6 +4088,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.family = in_pass(e.family);
         e.shape = in_pass(e.shape);
         e.mesh = in_pass(e.mesh);
+        e.place_shape = in_pass(e.place_shape);
       }
       e.indexed = d.rows_mask != 0;
       e.rows_mask = d.rows_mask;
