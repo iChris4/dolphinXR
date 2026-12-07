@@ -1208,6 +1208,35 @@ TEST(FrameInterpolationMatch, AFlashingMaterialPairsByItsMesh)
   EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{-1, 1}));
 }
 
+// Chibi-Robo's drawers: the front and its knob share a material (one family), the knob's matrix a
+// quarter of the front's scale, 3 units apart. The camera pans by a little more than that: the
+// knob's previous place is the front's closest candidate. Another mesh of another scale is not
+// the draw: each pairs with its own (each was drawn between the other's matrix and its own).
+TEST(FrameInterpolationMatch, AnotherScaleIsNotTheDraw)
+{
+  const TranslationGate gate{18.0f, 0.0f};
+  const auto front = [](float x) {
+    MatchEntry e = Entry(1, 11, 21, Make(78, 1.0f, {x, 10.5f, -100}));
+    e.family = 5;
+    return e;
+  };
+  const auto knob = [](float x) {
+    MatchEntry e = Entry(2, 12, 22, Make(-100, 0.27f, {x, 10.9f, -98}));
+    e.family = 5;
+    return e;
+  };
+  const std::vector<MatchEntry> previous = {front(0.0f), knob(3.0f)};
+  const std::vector<MatchEntry> current = {front(3.2f), knob(6.2f)};
+  EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1}));
+
+  // The knob at the front's scale: the closest by family pairs first (a strip whose length
+  // changes), which crossed them.
+  std::vector<MatchEntry> one_scale_previous = previous, one_scale_current = current;
+  one_scale_previous[1].transform = Make(78, 1.0f, {3.0f, 10.9f, -98});
+  one_scale_current[1].transform = Make(78, 1.0f, {6.2f, 10.9f, -98});
+  EXPECT_EQ(MatchFrames(one_scale_previous, one_scale_current, gate), (std::vector<s32>{1, 0}));
+}
+
 TEST(FrameInterpolationMatch, DifferentDrawsDoNotPair)
 {
   const std::vector<MatchEntry> previous = {Entry(1, 10, 100, Make(0, 1, {0, 0, -5}))};

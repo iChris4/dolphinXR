@@ -1310,9 +1310,29 @@ double RowsDistanceSquared(const MatchEntry& a, const MatchEntry& b)
   return sum / count;
 }
 
+// Whether two one-matrix transforms scale each axis alike, within a factor of 1.5.
+bool SameScale(const Affine& a, const Affine& b)
+{
+  constexpr float RATIO = 1.5f;
+  for (size_t c = 0; c < 3; ++c)
+  {
+    const float sa = std::hypot(a[c], a[4 + c], a[8 + c]);
+    const float sb = std::hypot(b[c], b[4 + c], b[8 + c]);
+    if (!(std::max(sa, sb) <= RATIO * std::min(sa, sb)))
+      return false;
+  }
+  return true;
+}
+
 // How far apart two draws are, for pairing look-alike draws; infinity when they cannot pair.
+// same_scale: one-matrix draws pair only when their matrices scale each axis alike (SameScale):
+// the passes that pair another mesh or material. Chibi-Robo's drawer fronts and their knobs share
+// a material, the knob's matrix a quarter of the front's scale; with the camera panning a knob was
+// the closer partner of its front, and each was drawn between the other's matrix and its own (the
+// knob four times its size). The previous transform, not its prediction: a prediction made from
+// such a pair is as wrong, and kept the pairs crossed frame after frame.
 double EntryDistance(const MatchEntry& previous, const MatchEntry& current,
-                     const TranslationGate& gate)
+                     const TranslationGate& gate, bool same_scale)
 {
   if (previous.indexed != current.indexed)
     return std::numeric_limits<double>::infinity();
@@ -1324,6 +1344,8 @@ double EntryDistance(const MatchEntry& previous, const MatchEntry& current,
   }
   const Affine& from = previous.has_prediction ? previous.predicted : previous.transform;
   if (!gate.Allows(Translation(from), Translation(current.transform)))
+    return std::numeric_limits<double>::infinity();
+  if (same_scale && !SameScale(previous.transform, current.transform))
     return std::numeric_limits<double>::infinity();
   return AffineDistanceSquared(from, current.transform);
 }
@@ -1400,7 +1422,7 @@ float GateReach(const TranslationGate& gate, const std::array<float, 3>& positio
 // by ring until it has a few, the cells about one draw each.
 void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntry> current,
                  std::span<const u32> group_previous, std::span<const u32> group_current,
-                 const TranslationGate& gate, std::vector<Edge>* edges)
+                 const TranslationGate& gate, bool same_scale, std::vector<Edge>* edges)
 {
   std::array<float, 3> low, high;
   low.fill(std::numeric_limits<float>::infinity());
@@ -1482,7 +1504,7 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
       for (size_t j = next; j < own->second.size() && j < next + LOOKAHEAD && !paired; ++j)
       {
         const u32 p = own->second[j];
-        if (EntryDistance(previous[p], current[c], gate) == 0.0)
+        if (EntryDistance(previous[p], current[c], gate, same_scale) == 0.0)
         {
           edges->push_back({0.0, p, c});
           next = j + 1;
@@ -1493,7 +1515,7 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
       {
         for (const u32 p : own->second)
         {
-          const double d = EntryDistance(previous[p], current[c], gate);
+          const double d = EntryDistance(previous[p], current[c], gate, same_scale);
           if (std::isfinite(d))
             candidates.push_back({d, p, c});
         }
@@ -1519,7 +1541,7 @@ void NearbyEdges(std::span<const MatchEntry> previous, std::span<const MatchEntr
           continue;
         for (const u32 p : it->second)
         {
-          const double d = EntryDistance(previous[p], current[c], gate);
+          const double d = EntryDistance(previous[p], current[c], gate, same_scale);
           if (std::isfinite(d))
             candidates.push_back({d, p, c});
         }
@@ -1541,11 +1563,10 @@ constexpr size_t MAX_ASSIGNED = 4;
 // ties. A pair's distance is the transforms' (EntryDistance: pieces of one model often share their
 // matrix's origin and differ by rotation; by their positions alone they all tied, and Crazy
 // Gadget's wall panels opened seams); a step runs from the previous draw's predicted place.
-std::optional<std::array<u32, MAX_ASSIGNED>> BestAssignment(std::span<const MatchEntry> previous,
-                                                            std::span<const MatchEntry> current,
-                                                            std::span<const u32> group_previous,
-                                                            std::span<const u32> group_current,
-                                                            const TranslationGate& gate)
+std::optional<std::array<u32, MAX_ASSIGNED>>
+BestAssignment(std::span<const MatchEntry> previous, std::span<const MatchEntry> current,
+               std::span<const u32> group_previous, std::span<const u32> group_current,
+               const TranslationGate& gate, bool same_scale)
 {
   const size_t n = group_current.size();
   if (n < 2 || n > MAX_ASSIGNED || group_previous.size() != n)
@@ -1571,8 +1592,8 @@ std::optional<std::array<u32, MAX_ASSIGNED>> BestAssignment(std::span<const Matc
     bool within = true;
     for (size_t k = 0; k < n && within; ++k)
     {
-      const double distance =
-          EntryDistance(previous[group_previous[order[k]]], current[group_current[k]], gate);
+      const double distance = EntryDistance(previous[group_previous[order[k]]],
+                                            current[group_current[k]], gate, same_scale);
       within = std::isfinite(distance);
       for (size_t c = 0; c < 3; ++c)
       {
@@ -1658,6 +1679,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     for (Pass pass :
          {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape, Pass::Mesh})
     {
+      // Another mesh or material: one scale (EntryDistance).
+      const bool same_scale = pass == Pass::Family || pass == Pass::Shape || pass == Pass::Mesh;
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)
       {
@@ -1695,7 +1718,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
           const u32 p = group.previous[0], c = group.current[0];
           if (previous[p].indexed == current[c].indexed &&
               (!current[c].indexed || previous[p].rows_mask == current[c].rows_mask) &&
-              std::isfinite(EntryDistance(previous[p], current[c], phase_gate)))
+              std::isfinite(EntryDistance(previous[p], current[c], phase_gate, same_scale)))
           {
             match[c] = static_cast<s32>(p);
             previous_taken[p] = true;
@@ -1705,8 +1728,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         }
 
         // Two to four look-alikes, as many in both frames: as a whole (BestAssignment).
-        if (const std::optional<std::array<u32, MAX_ASSIGNED>> order =
-                BestAssignment(previous, current, group.previous, group.current, phase_gate))
+        if (const std::optional<std::array<u32, MAX_ASSIGNED>> order = BestAssignment(
+                previous, current, group.previous, group.current, phase_gate, same_scale))
         {
           for (size_t k = 0; k < group.current.size(); ++k)
           {
@@ -1727,7 +1750,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
           {
             for (const u32 p : group.previous)
             {
-              const double d = EntryDistance(previous[p], current[c], phase_gate);
+              const double d = EntryDistance(previous[p], current[c], phase_gate, same_scale);
               if (std::isfinite(d))
                 edges.push_back({d, p, c});
             }
@@ -1735,7 +1758,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
         }
         else
         {
-          NearbyEdges(previous, current, group.previous, group.current, phase_gate, &edges);
+          NearbyEdges(previous, current, group.previous, group.current, phase_gate, same_scale,
+                      &edges);
         }
         if (close_phase)
         {
@@ -1768,8 +1792,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
           double ordered_cost = 0.0;
           for (size_t i = 0; i < group.current.size() && std::isfinite(ordered_cost); ++i)
           {
-            ordered_cost +=
-                EntryDistance(previous[group.previous[i]], current[group.current[i]], phase_gate);
+            ordered_cost += EntryDistance(previous[group.previous[i]], current[group.current[i]],
+                                          phase_gate, same_scale);
           }
           if (std::isfinite(ordered_cost) &&
               (closest.size() < group.current.size() || ordered_cost <= closest_cost))
