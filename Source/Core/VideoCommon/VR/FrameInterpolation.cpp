@@ -2240,12 +2240,15 @@ bool EncodeReplay(const Frame& frame, ReplayKind kind, const OpenXRManager::Repl
       g_gfx->SetSamplerState(0, copy.linear_filter ? RenderState::GetLinearSamplerState() :
                                                      RenderState::GetPointSamplerState());
       g_gfx->Draw(0, 3);
+      // Back on the replay's EFB (the draws set their own viewport and scissor), then the copy
+      // made readable, in the game's order (EndUtilityDrawing, then FinishedRendering). The
+      // other order is valid Vulkan, but on NVIDIA (GTX 1080) the draws that sampled the copy
+      // then lost Wario World's shadows until the command buffer was split.
+      g_gfx->SetFramebuffer(framebuffer);
       target.texture->FinishedRendering();
       // A copy of the same texture later in the frame replaces this one.
       std::erase_if(substitutions, [&copy](const auto& s) { return s.first == copy.destination; });
       substitutions.emplace_back(copy.destination, target.texture.get());
-      // Back on the replay's EFB (the draws set their own viewport and scissor).
-      g_gfx->SetFramebuffer(framebuffer);
       break;
     }
     case CommandKind::Reinterpret:
