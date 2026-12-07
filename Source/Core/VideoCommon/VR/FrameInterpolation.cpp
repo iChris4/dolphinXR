@@ -575,7 +575,8 @@ struct Frame
   u32 copied_model_vertices = 0;
   u32 rewritten = 0;
   // Meshes under a matrix still in the world whose vertices changed (their first batch's stable id
-  // -> 0 when they moved or it is not known, else the matches since they were found in place):
+  // and their own -> 0 when they moved or it is not known, else the matches since they were found
+  // in place):
   // the frames after this match copy the vertices of those that moved (BlendRewrittenMesh). The
   // vertices copied of them (a budget), and the meshes blended.
   std::unordered_map<u64, u8> rewritten_meshes;
@@ -1103,6 +1104,15 @@ struct State
   // The last match's meshes rewritten under a still matrix (Frame::rewritten_meshes), taken when
   // it completes: the frames recorded after it copy the vertices of those that moved.
   std::unordered_map<u64, u8> rewritten_meshes;
+  // The batches of the draw recorded last whose vertices were not copied (CopyRewrittenVertices):
+  // a batch cut after them can give the draw a listed mesh's identity. Their vertices stay in the
+  // stream buffer, which keeps the frame being recorded.
+  struct UncopiedPiece
+  {
+    const u8* vertices = nullptr;
+    u32 vertex_count = 0;
+  };
+  std::vector<UncopiedPiece> uncopied_pieces;
   u64 last_dump_us = 0;
   u64 last_dump_sequence = 0;
   u32 dump_index = 0;
@@ -3466,10 +3476,22 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   return true;
 }
 
-// The meshes a match remembers as rewritten (Frame::rewritten_meshes), and the matches after which
-// one found in place is copied again, to see whether it moves now.
-constexpr size_t MAX_REWRITTEN_MESHES = 256;
+// The identities a match remembers as rewritten meshes (Frame::rewritten_meshes: one or two a
+// mesh), and the matches after which one found in place is copied again, to see whether it moves
+// now.
+constexpr size_t MAX_REWRITTEN_MESHES = 512;
 constexpr u8 REWRITTEN_STILL_RECHECK = 30;
+
+// A mesh made of separate quads only (four vertices in each of its pieces): particles. Crash
+// Bandicoot's Tornado Alley draws its leaves in the wind one to 128 to a draw, in the world, and
+// which leaf a draw holds shifts from one frame to the next as leaves come and go: a draw's partner
+// held its neighbours, 4 to 20 units away, and the vertex blend swept them through the camera.
+bool IsQuadParticles(const RetainedDraw& d)
+{
+  return d.piece_vertices == 4 && std::ranges::all_of(d.pieces, [](const RetainedDraw::Piece& p) {
+           return p.vertex_count == 4;
+         });
+}
 
 // A draw whose matrix is still in the world (it moved with the camera alone) and whose vertices
 // changed (another geometry identity than its partner's): the game moved the mesh in the world by
@@ -3483,20 +3505,23 @@ constexpr u8 REWRITTEN_STILL_RECHECK = 30;
 void BlendRewrittenMesh(Frame& frame, const Frame& previous, RetainedDraw& draw,
                         const RetainedDraw& partner, bool vertex_blends, float upm)
 {
+  // Quad particles keep the motions of their pieces (PrepareOwnMotions), as a mesh the game moved
+  // by its vertices.
   if (draw.geometry_id == 0 || partner.geometry_id == 0 ||
       draw.geometry_id == partner.geometry_id || !draw.interpolable || draw.rows_mask != 0 ||
-      draw.sprites || frame.rewritten_meshes.size() >= MAX_REWRITTEN_MESHES)
+      draw.sprites || IsQuadParticles(draw) ||
+      frame.rewritten_meshes.size() >= MAX_REWRITTEN_MESHES)
   {
     return;
   }
   // Moved until its vertices tell, or as the last match found: the matches since it was found in
   // place (0: moved).
   u8 still_for = 0;
-  if (const auto known = previous.rewritten_meshes.find(draw.first_batch_stable_id);
-      known != previous.rewritten_meshes.end() && known->second != 0)
-  {
+  auto known = previous.rewritten_meshes.find(draw.first_batch_stable_id);
+  if (known == previous.rewritten_meshes.end())
+    known = previous.rewritten_meshes.find(draw.stable_id);
+  if (known != previous.rewritten_meshes.end() && known->second != 0)
     still_for = known->second >= REWRITTEN_STILL_RECHECK ? 0 : static_cast<u8>(known->second + 1);
-  }
   if (vertex_blends && !draw.rewritten_vertices.empty() && !partner.rewritten_vertices.empty())
   {
     if (PrepareVertexBlend(frame, draw, partner, nullptr, upm) && draw.blend == Blend::Vertices)
@@ -3512,7 +3537,11 @@ void BlendRewrittenMesh(Frame& frame, const Frame& previous, RetainedDraw& draw,
     }
     still_for = draw.note == Note::VertexStill || draw.note == Note::Reordered ? 1 : 0;
   }
+  // By its first batch's identity, which the recorder knows first, and by its own: a draw of
+  // several batches has it once they all joined, whether they were cut there or not
+  // (CopyRewrittenVertices).
   frame.rewritten_meshes.emplace(draw.first_batch_stable_id, still_for);
+  frame.rewritten_meshes.emplace(draw.stable_id, still_for);
 }
 
 // Meshes the game moved itself that no pair placed (a vertex count that changed: a mouth's
@@ -4078,6 +4107,66 @@ PairedBy PairedByOf(const RetainedDraw& a, const RetainedDraw& b)
                                               PairedBy::Other;
 }
 
+// Meshes the game rewrites in the world under the camera's matrix (BlendRewrittenMesh) too large
+// for a box (MeasureModelBox) all sit at the world's origin for the pairing: the knights of Crash
+// Bandicoot's Wizards and Lizards draw their parts with the same materials, and a knight's torso
+// took another knight's, 13 units away, as its partner (its vertex blend swept it off its body).
+// The centre of its copied vertices places such a draw when every draw without a box of its stable
+// identity (material and size) has its copy in both frames; else the origin places them all, the
+// same point in both frames (Crash's head, cut in two batches in one frame and not copied there,
+// lost its partner when its previous frame placed it at its centre). For each draw of a frame, its
+// centre in its model space, or none.
+using CopiedCentres = std::vector<std::optional<std::array<float, 3>>>;
+std::array<CopiedCentres, 2> FindCopiedCentres(const Frame& previous, const Frame& frame)
+{
+  const auto without_box = [](const RetainedDraw& d) {
+    return d.interpolable && !d.model_box && d.rows_mask == 0 && d.cpu_vertices.empty();
+  };
+  const auto copied = [](const RetainedDraw& d) {
+    return d.position_offset >= 0 && d.vertex_count != 0 &&
+           d.rewritten_vertices.size() >= static_cast<size_t>(d.vertex_count) * d.vertex_stride;
+  };
+  std::unordered_map<u64, bool> all_copied;
+  for (const Frame* f : {&previous, &frame})
+  {
+    for (const RetainedDraw& d : f->draws)
+    {
+      if (!without_box(d))
+        continue;
+      const auto [it, added] = all_copied.emplace(d.stable_id, copied(d));
+      it->second = it->second && copied(d);
+    }
+  }
+  std::array<CopiedCentres, 2> centres;
+  for (size_t k = 0; k < 2; ++k)
+  {
+    const Frame& f = k == 0 ? previous : frame;
+    centres[k].resize(f.draws.size());
+    for (size_t i = 0; i < f.draws.size(); ++i)
+    {
+      const RetainedDraw& d = f.draws[i];
+      if (!without_box(d) || !all_copied[d.stable_id])
+        continue;
+      std::array<double, 3> sum{};
+      for (u32 v = 0; v < d.vertex_count; ++v)
+      {
+        float p[3];
+        std::memcpy(p,
+                    d.rewritten_vertices.data() + static_cast<size_t>(v) * d.vertex_stride +
+                        d.position_offset,
+                    sizeof(p));
+        for (size_t r = 0; r < 3; ++r)
+          sum[r] += p[r];
+      }
+      std::array<float, 3> centre;
+      for (size_t r = 0; r < 3; ++r)
+        centre[r] = static_cast<float>(sum[r] / d.vertex_count);
+      centres[k][i] = centre;
+    }
+  }
+  return centres;
+}
+
 bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& options)
 {
   const float upm = options.upm;
@@ -4203,7 +4292,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     frame.character_parts += d.interpolable && character_of(d) ? 1 : 0;
 
   const auto make_entries = [&named_scopes](const Frame& f, const std::vector<Affine>* transforms,
-                                            const std::vector<Affine>* predictions) {
+                                            const std::vector<Affine>* predictions,
+                                            const CopiedCentres& centres) {
     std::vector<MatchEntry> entries(f.draws.size());
     for (size_t i = 0; i < f.draws.size(); ++i)
     {
@@ -4260,16 +4350,20 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       e.rows_mask = d.rows_mask;
       e.rows = f.vs_blocks[d.vs_block].transformmatrices.data();
       // A one-matrix draw turned about its mesh's centre is where that centre is (its matrix's
-      // origin swings around it).
-      e.transform = AtPivot(transforms ? (*transforms)[i] : d.match_transform, d.pivot);
-      e.predicted = AtPivot(predictions ? (*predictions)[i] : d.predicted, d.pivot);
+      // origin swings around it); a rewritten mesh too large for a box, where its copied vertices
+      // are (FindCopiedCentres).
+      const std::array<float, 3> point = centres[i] ? *centres[i] : d.pivot;
+      e.transform = AtPivot(transforms ? (*transforms)[i] : d.match_transform, point);
+      e.predicted = AtPivot(predictions ? (*predictions)[i] : d.predicted, point);
       e.has_prediction = d.has_prediction;
     }
     return entries;
   };
+  const std::array<CopiedCentres, 2> copied_centres = FindCopiedCentres(previous, frame);
   const std::vector<MatchEntry> previous_entries =
-      make_entries(previous, &previous_match, &previous_predictions);
-  const std::vector<MatchEntry> current_entries = make_entries(frame, nullptr, nullptr);
+      make_entries(previous, &previous_match, &previous_predictions, copied_centres[0]);
+  const std::vector<MatchEntry> current_entries =
+      make_entries(frame, nullptr, nullptr, copied_centres[1]);
   const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate);
   for (size_t i = 0; i < current_entries.size(); ++i)
   {
@@ -4899,7 +4993,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     for (const RetainedDraw& d : frame.draws)
     {
       if (!d.interpolable || d.blend != Blend::Rigid || d.rows_mask != 0 || !d.model_box ||
-          d.camera < 0 || static_cast<size_t>(d.camera) >= leaders.size())
+          d.proxy_scale > 0.0f || d.camera < 0 || static_cast<size_t>(d.camera) >= leaders.size())
       {
         continue;
       }
@@ -5205,9 +5299,11 @@ constexpr u32 MAX_MODEL_MESH_VERTICES = 32;
 constexpr u32 MAX_MODEL_DRAW_VERTICES = 512;
 constexpr u32 MAX_COPIED_MODEL_VERTICES = 4096;
 // Meshes under one matrix the game rewrites (CopyRewrittenVertices): a draw of at most that many
-// vertices, and that many a frame (Crash Bandicoot's body: about 7300 in 26 draws).
-constexpr u32 MAX_REWRITTEN_DRAW_VERTICES = 8192;
-constexpr u32 MAX_COPIED_REWRITTEN_VERTICES = 16384;
+// vertices, and that many a frame (Crash Bandicoot: 22000 in Tornado Alley, his plane's pieces
+// included, 46000 in Wizards and Lizards with its knights; past the budget a mesh stays where its
+// frame has it while the others blend, and Crash came apart).
+constexpr u32 MAX_REWRITTEN_DRAW_VERTICES = 16384;
+constexpr u32 MAX_COPIED_REWRITTEN_VERTICES = 131072;
 // The boxes of small one-matrix meshes (MeasureModelBox): per batch, and a frame's budget.
 constexpr u32 MAX_BOX_MESH_VERTICES = 256;
 constexpr u32 MAX_BOXED_VERTICES = 32768;
@@ -5402,8 +5498,10 @@ void CopyModelPositions(Frame& frame, RetainedDraw& draw, const DrawRecordInput&
 // The box of a small mesh under one matrix, in its model space, and the point its blend turns it
 // about (MeshPivot): a batch's vertices are read from the stream buffer (write-combined memory,
 // streaming loads), and a piece's widen its draw's box. A draw without one (too large, no float
-// positions, over the frame's budget, or a near-camera proxy, whose origin is its rule) keeps the
-// origin.
+// positions, over the frame's budget) keeps the origin. A near-camera proxy has one too, though its
+// blend scales its matrix's motion: a mesh crosses the proxy's distance ratio from one frame to
+// the next, and its pairing compares the same point in both (Crash Bandicoot's plane, rewritten in
+// the world under the view, lost its partner each time it did).
 void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
                      bool first_piece)
 {
@@ -5411,9 +5509,8 @@ void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& in
     return;
   const s32 position =
       input.vertex_declaration ? Float3Offset(input.vertex_declaration->position) : -1;
-  if (!draw.interpolable || draw.rows_mask != 0 || draw.proxy_scale != 0.0f || !input.vertices ||
-      input.vertex_count == 0 || input.vertex_count > MAX_BOX_MESH_VERTICES ||
-      IsIdentity(draw.transform) ||
+  if (!draw.interpolable || draw.rows_mask != 0 || !input.vertices || input.vertex_count == 0 ||
+      input.vertex_count > MAX_BOX_MESH_VERTICES || IsIdentity(draw.transform) ||
       frame.boxed_vertices + input.vertex_count > MAX_BOXED_VERTICES || position < 0 ||
       input.vertex_declaration->posmtx.enable ||
       static_cast<u32>(position) + 12 > input.vertex_stride)
@@ -5471,40 +5568,24 @@ void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordI
   UpdateVertexCentre(draw);
 }
 
-// A mesh under one matrix the last match saw rewritten in the world (State::rewritten_meshes,
-// BlendRewrittenMesh): its vertices are copied for a vertex blend in its model space. Its later
-// pieces are appended (first_piece false); a piece that cannot be leaves the draw without any.
-void CopyRewrittenVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
-                           bool first_piece)
+// Appends a batch's vertices to a draw's copy of its rewritten mesh (the first batch starts it).
+// False, and the draw without a copy, when it cannot be.
+bool CopyRewrittenPiece(Frame& frame, RetainedDraw& draw, const u8* vertices, u32 vertex_count,
+                        u32 vertex_stride, const PortableVertexDeclaration* decl, bool first_piece)
 {
-  const State& s = s_state;
-  if (first_piece)
-  {
-    if (s.rewritten_meshes.empty())
-      return;
-    const auto known = s.rewritten_meshes.find(draw.first_batch_stable_id);
-    if (known == s.rewritten_meshes.end() || known->second != 0)
-      return;
-  }
-  else if (draw.rewritten_vertices.empty())
-  {
-    return;
-  }
-  const PortableVertexDeclaration* decl = input.vertex_declaration;
   const s32 position = decl ? Float3Offset(decl->position) : -1;
   const u32 kept = first_piece ? 0 : draw.vertex_count;
-  if (!draw.interpolable || draw.rows_mask != 0 || IsIdentity(draw.transform) || !input.vertices ||
-      input.vertex_count == 0 || kept + input.vertex_count > MAX_REWRITTEN_DRAW_VERTICES ||
-      frame.copied_rewritten_vertices + input.vertex_count > MAX_COPIED_REWRITTEN_VERTICES ||
-      position < 0 || decl->posmtx.enable ||
-      static_cast<u32>(position) + 12 > input.vertex_stride ||
+  if (!draw.interpolable || draw.rows_mask != 0 || IsIdentity(draw.transform) || !vertices ||
+      vertex_count == 0 || kept + vertex_count > MAX_REWRITTEN_DRAW_VERTICES ||
+      frame.copied_rewritten_vertices + vertex_count > MAX_COPIED_REWRITTEN_VERTICES ||
+      position < 0 || decl->posmtx.enable || static_cast<u32>(position) + 12 > vertex_stride ||
       (!first_piece && position != draw.position_offset))
   {
     draw.rewritten_vertices.clear();
     draw.vertex_count = 0;
     draw.position_offset = -1;
     draw.normal_offset = -1;
-    return;
+    return false;
   }
   if (first_piece)
   {
@@ -5512,12 +5593,70 @@ void CopyRewrittenVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInp
     draw.rewritten_vertices.clear();
     draw.position_offset = position;
     draw.normal_offset =
-        normal >= 0 && static_cast<u32>(normal) + 12 <= input.vertex_stride ? normal : -1;
+        normal >= 0 && static_cast<u32>(normal) + 12 <= vertex_stride ? normal : -1;
   }
-  AppendUploadMemory(draw.rewritten_vertices, input.vertices,
-                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
-  draw.vertex_count = kept + input.vertex_count;
-  frame.copied_rewritten_vertices += input.vertex_count;
+  AppendUploadMemory(draw.rewritten_vertices, vertices,
+                     static_cast<size_t>(vertex_count) * vertex_stride);
+  draw.vertex_count = kept + vertex_count;
+  frame.copied_rewritten_vertices += vertex_count;
+  return true;
+}
+
+// A mesh under one matrix the last match saw rewritten in the world (State::rewritten_meshes,
+// BlendRewrittenMesh): its vertices are copied for a vertex blend in its model space. Its later
+// pieces are appended (first_piece false); a piece that cannot be leaves the draw without any.
+// The list knows a mesh by its first batch's stable identity and by its own. A batch Dolphin cut
+// in a frame where it usually does not (a replay flushed it) gives the draw another first batch,
+// and the batch after it the mesh's own identity: the batches before are copied then. Crash
+// Bandicoot's head (2019 vertices) was cut in two every 20 to 30 frames: not copied, it stayed
+// where its frame had it for three frames while his body blended.
+void CopyRewrittenVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
+                           bool first_piece)
+{
+  State& s = s_state;
+  if (first_piece)
+    s.uncopied_pieces.clear();
+  if (s.rewritten_meshes.empty())
+    return;
+  const auto listed = [&s](u64 id) {
+    const auto known = s.rewritten_meshes.find(id);
+    return known != s.rewritten_meshes.end() && known->second == 0;
+  };
+  const auto remember = [&s, &input] {
+    s.uncopied_pieces.push_back({.vertices = input.vertices, .vertex_count = input.vertex_count});
+  };
+  if (first_piece)
+  {
+    if (!listed(draw.first_batch_stable_id))
+    {
+      remember();
+      return;
+    }
+  }
+  else if (draw.rewritten_vertices.empty())
+  {
+    // Not copied so far: not listed, or a batch that could not be (then nothing is remembered).
+    if (s.uncopied_pieces.empty())
+      return;
+    if (!listed(draw.stable_id))
+    {
+      remember();
+      return;
+    }
+    for (size_t k = 0; k < s.uncopied_pieces.size(); ++k)
+    {
+      if (!CopyRewrittenPiece(frame, draw, s.uncopied_pieces[k].vertices,
+                              s.uncopied_pieces[k].vertex_count, input.vertex_stride,
+                              input.vertex_declaration, k == 0))
+      {
+        s.uncopied_pieces.clear();
+        return;
+      }
+    }
+    s.uncopied_pieces.clear();
+  }
+  CopyRewrittenPiece(frame, draw, input.vertices, input.vertex_count, input.vertex_stride,
+                     input.vertex_declaration, first_piece);
 }
 
 // A batch Dolphin cut without a state change continues the draw recorded just before it: the same
@@ -6559,6 +6698,7 @@ void Shutdown()
   s.family_changes.clear();
   s.camera_travel.clear();
   s.rewritten_meshes.clear();
+  s.uncopied_pieces.clear();
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
   s.replay_gpu_work = {};
