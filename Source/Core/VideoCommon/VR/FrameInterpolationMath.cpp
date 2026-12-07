@@ -2347,6 +2347,76 @@ bool ReorderedInPlace(std::span<const float> now, std::span<const float> before,
   return found * 2 >= samples;
 }
 
+bool TurnedOntoItself(std::span<const float> positions, const Affine& previous,
+                      const Affine& current)
+{
+  const size_t count = positions.size() / 3;
+  if (count < 3)
+    return false;
+  const auto place = [&positions, count](const Affine& m) {
+    std::vector<float> placed(count * 3);
+    for (size_t v = 0; v < count; ++v)
+    {
+      const float* p = &positions[v * 3];
+      for (size_t r = 0; r < 3; ++r)
+      {
+        placed[v * 3 + r] =
+            m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+      }
+    }
+    return placed;
+  };
+  const std::vector<float> before = place(previous), now = place(current);
+  std::array<float, 3> low, high;
+  float radius = 0.0f;
+  MeshBox(now, &low, &high, &radius);
+  // NaN fails.
+  if (!(radius > 0.0f) || !std::isfinite(radius))
+    return false;
+  const float tolerance = 2.0e-3f * radius;
+  const float tolerance2 = tolerance * tolerance;
+  // A turn: some vertex went where another one was. A small motion keeps every vertex near its own
+  // place (a kart's tyres bobbing as it idles), which is no turn.
+  float moved2 = 0.0f;
+  for (size_t i = 0; i < count * 3; i += 3)
+  {
+    moved2 = std::max(moved2, (now[i] - before[i]) * (now[i] - before[i]) +
+                                  (now[i + 1] - before[i + 1]) * (now[i + 1] - before[i + 1]) +
+                                  (now[i + 2] - before[i + 2]) * (now[i + 2] - before[i + 2]));
+  }
+  if (!(moved2 >= 0.01f * radius * radius))
+    return false;
+  // Each point of `from` near one of `to`, found among those within tolerance in x.
+  const auto covered = [count, tolerance, tolerance2](const std::vector<float>& from,
+                                                      const std::vector<float>& to) {
+    std::vector<u32> by_x(count);
+    std::iota(by_x.begin(), by_x.end(), 0u);
+    std::ranges::sort(by_x, [&to](u32 a, u32 b) { return to[a * 3] < to[b * 3]; });
+    for (size_t v = 0; v < count; ++v)
+    {
+      const float* p = &from[v * 3];
+      bool found = false;
+      auto it =
+          std::ranges::lower_bound(by_x, p[0] - tolerance, {}, [&to](u32 u) { return to[u * 3]; });
+      for (; it != by_x.end() && to[*it * 3] <= p[0] + tolerance; ++it)
+      {
+        const float* q = &to[*it * 3];
+        if ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) +
+                (p[2] - q[2]) * (p[2] - q[2]) <=
+            tolerance2)
+        {
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        return false;
+    }
+    return true;
+  };
+  return covered(now, before) && covered(before, now);
+}
+
 bool SettleJumpedVertices(std::span<const float> now, std::span<float> before)
 {
   const size_t count = now.size() / 3;

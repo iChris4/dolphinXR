@@ -2147,6 +2147,51 @@ TEST(FrameInterpolationSprites, TheStepAtTheSpriteAndTheBestLeader)
 
 // Crazy Gadget's lit floor bars: one mesh the game lists anew each frame as the lights cycle. The
 // same quads in another order, a few of them changed, are still; a mesh that moved is not.
+TEST(FrameInterpolationVertices, TurnedOntoItself)
+{
+  // Wario World's glowing panel: a square about its centre, with a flame strip around it (two
+  // rings of 8 points), turned a quarter turn about its up axis (y) every other frame.
+  std::vector<float> panel;
+  for (int ring = 0; ring < 2; ++ring)
+  {
+    for (int k = 0; k < 8; ++k)
+    {
+      const float angle = static_cast<float>(k) * 45.0f * DEG;
+      const float r = (k % 2 == 0 ? 1.5f : 1.5f * std::sqrt(2.0f));
+      panel.push_back(r * std::cos(angle));
+      panel.push_back(static_cast<float>(ring) * 2.3f);
+      panel.push_back(r * std::sin(angle));
+    }
+  }
+  const Affine before = MakeRotY(0.0f, {-3.3f, -0.8f, -14.8f});
+  EXPECT_TRUE(TurnedOntoItself(panel, before, MakeRotY(90.0f, {-3.3f, -0.8f, -14.8f})));
+  EXPECT_TRUE(TurnedOntoItself(panel, before, MakeRotY(-90.0f, {-3.3f, -0.8f, -14.8f})));
+  EXPECT_TRUE(TurnedOntoItself(panel, before, MakeRotY(180.0f, {-3.3f, -0.8f, -14.8f})));
+  // A turn that is no symmetry of the square: it turned.
+  EXPECT_FALSE(TurnedOntoItself(panel, before, MakeRotY(45.0f, {-3.3f, -0.8f, -14.8f})));
+  EXPECT_FALSE(TurnedOntoItself(panel, before, MakeRotY(10.0f, {-3.3f, -0.8f, -14.8f})));
+  // A tiny motion within the tolerance (a tyre bobbing): no turn, the rigid blend keeps it smooth.
+  EXPECT_FALSE(TurnedOntoItself(panel, before, MakeRotY(0.02f, {-3.3f, -0.8f, -14.8f})));
+  EXPECT_FALSE(TurnedOntoItself(panel, before, MakeRotY(0.0f, {-3.3f, -0.8f + 1e-3f, -14.8f})));
+  // The quarter turn with a step: it moved.
+  EXPECT_FALSE(TurnedOntoItself(panel, before, MakeRotY(90.0f, {-3.2f, -0.8f, -14.8f})));
+  // About another axis (z): the flame rings swap places with the square's sides.
+  EXPECT_FALSE(TurnedOntoItself(panel, before, Make(90.0f, 1.0f, {-3.3f, -0.8f, -14.8f})));
+
+  // A 2 x 1 rectangle: a half turn is a symmetry, a quarter turn is not.
+  const std::vector<float> rectangle = {-1.0f, 0.0f, -0.5f, 1.0f,  0.0f, -0.5f,
+                                        1.0f,  0.0f, 0.5f,  -1.0f, 0.0f, 0.5f};
+  EXPECT_TRUE(TurnedOntoItself(rectangle, before, MakeRotY(180.0f, {-3.3f, -0.8f, -14.8f})));
+  EXPECT_FALSE(TurnedOntoItself(rectangle, before, MakeRotY(90.0f, {-3.3f, -0.8f, -14.8f})));
+
+  // A point, or a non-finite matrix: no.
+  const std::vector<float> point = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  EXPECT_FALSE(TurnedOntoItself(point, before, MakeRotY(90.0f, {-3.3f, -0.8f, -14.8f})));
+  Affine broken = before;
+  broken[3] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_FALSE(TurnedOntoItself(panel, before, broken));
+}
+
 TEST(FrameInterpolationVertices, ReorderedInPlace)
 {
   // 32 bars of 4 vertices, 20 units apart.

@@ -420,6 +420,14 @@ bool SettleJumpedVertices(std::span<const float> now, std::span<float> before);
 // vertex moved. now, before: 3 floats a vertex, as many in both (before in now's space).
 bool ReorderedInPlace(std::span<const float> now, std::span<const float> before, float tolerance);
 
+// Whether a mesh under two matrices covers the same points while its vertices moved: each vertex
+// under one lies within a thousandth of the mesh's size of a vertex under the other, and some
+// vertex moved a tenth of the mesh's radius or more. A matrix that turned the mesh by one of its
+// symmetries: Wario World turns a glowing square and its flames a quarter turn every other frame,
+// the same picture each time. positions: the mesh's model-space vertices, 3 floats each.
+bool TurnedOntoItself(std::span<const float> positions, const Affine& previous,
+                      const Affine& current);
+
 // Whether a mesh the game transformed itself is made of sprites facing the camera: its vertices
 // in groups of four at one view depth. A particle's quad is built around its centre in view
 // space, so its corners' depths are equal to the bit; an eye or a mouth on a face, four vertices

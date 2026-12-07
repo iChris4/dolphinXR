@@ -140,6 +140,8 @@ enum class Note : u8
   Still,
   // The same matrix in both frames' view space while the camera moved: it rides with the camera.
   CameraLocked,
+  // The matrix turned the mesh onto itself (one of its symmetries): still.
+  TurnedOntoItself,
   Jump,
   EveryOtherFrame,
   TooFar,
@@ -184,6 +186,7 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "animation wrap",
     "still",
     "locked to the camera",
+    "turned onto itself",
     "jumped off course",
     "every other frame",
     "motion refused by the gate",
@@ -603,6 +606,8 @@ struct Frame
   u32 split_pieces = 0;
   // Draws locked to the camera (the same matrix in both frames' view space).
   u32 camera_locked = 0;
+  // Draws whose matrix turned their mesh onto itself (TurnedOntoItself).
+  u32 turned_onto_itself = 0;
 
   void Reset()
   {
@@ -689,6 +694,7 @@ struct Frame
     mapped = 0;
     split_pieces = 0;
     camera_locked = 0;
+    turned_onto_itself = 0;
   }
 };
 
@@ -981,6 +987,7 @@ struct Stats
   u64 mapped = 0;
   u64 split_pieces = 0;
   u64 camera_locked = 0;
+  u64 turned_onto_itself = 0;
   double weight_sum = 0.0;
   float weight_min = 1.0f;
   float weight_max = 0.0f;
@@ -1399,7 +1406,8 @@ void LogStats()
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
         "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} jumps={} "
         "every other frame={} "
-        "pieces={:.1f} same-matrix={:.1f} split pieces={:.1f} camera-locked={:.1f} "
+        "pieces={:.1f} same-matrix={:.1f} split pieces={:.1f} camera-locked={:.1f} turned onto "
+        "itself={:.1f} "
         "state changed={} wrap cuts={} "
         "camera cuts={} "
         "viewport cuts={} "
@@ -1424,10 +1432,11 @@ void LogStats()
         st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
         st.anchors_moved / frames, st.sprite_meshes / frames, st.meshes_followed / frames,
         st.rewritten / frames, st.jumps, st.every_other_frame, st.pieces / frames,
-        st.mapped / frames, st.split_pieces / frames, st.camera_locked / frames, st.state_changes,
-        st.wrap_cuts, st.camera_cuts, st.viewport_cuts, st.cameras, st.camera_groups,
-        st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed, st.camera_far,
-        st.camera_estimate_off, st.camera_few, st.camera_split,
+        st.mapped / frames, st.split_pieces / frames, st.camera_locked / frames,
+        st.turned_onto_itself / frames, st.state_changes, st.wrap_cuts, st.camera_cuts,
+        st.viewport_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
+        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
+        st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -4240,6 +4249,23 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         ++frame.camera_locked;
         continue;
       }
+      // Turned onto itself: the matrix turned the mesh by one of its symmetries, the same picture
+      // (Wario World's glowing panels, a square and its flames a quarter turn every other frame).
+      // Blended, it spun through the in-between frames. Still in the world.
+      if (draw.camera >= 0 && !draw.model_positions.empty() &&
+          draw.model_positions == partner.model_positions &&
+          TurnedOntoItself(draw.model_positions, partner_transform, draw.transform))
+      {
+        draw.predicted = draw.transform;
+        draw.has_prediction = true;
+        ++blended;
+        placed[i] = true;
+        still[i] = true;
+        in_world[i] = draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id;
+        draw.note = Note::TurnedOntoItself;
+        ++frame.turned_onto_itself;
+        continue;
+      }
       // A draw still in the world a frame ago does not jump half a meter: this is another piece
       // that looks the same (a barrier that came into view paired with one that left it: Sonic
       // Adventure 2's Radical Highway). One that slid steadily does not jump far off its course:
@@ -5548,6 +5574,7 @@ void CompleteMatch()
   st.mapped += frame.mapped;
   st.split_pieces += frame.split_pieces;
   st.camera_locked += frame.camera_locked;
+  st.turned_onto_itself += frame.turned_onto_itself;
   st.camera_groups += frame.camera_groups;
   st.camera_few += frame.camera_few;
   st.camera_far += frame.camera_far;
@@ -5768,16 +5795,18 @@ std::string DescribeFrame(const Frame& frame)
   text += fmt::format(
       "Rules: vertex blends {}, turned {}, followers {}, layers {} (settled {}), shape changed {}, "
       "reordered {}, jumps {}, every other frame {}, wrap cuts {}, viewport cuts {}, same matrix "
-      "{}, split pieces {}, camera-locked {}, pivots {}, texture passes {}, keyed passes {}, named "
+      "{}, split pieces {}, camera-locked {}, turned onto itself {}, pivots {}, texture passes {}, "
+      "keyed passes {}, named "
       "{} (paired within {}), characters "
       "{} (parts {}, steps {}), anchors {} (moved {}), particles {}, meshes moved with a draw {}, "
       "rewritten pieces {}, pieces {}.\n",
       frame.vertex_blended, frame.vertex_turns, frame.followers, frame.layers, frame.settled_layers,
       frame.shape_changes, frame.reordered, frame.jumps, frame.every_other_frame, frame.wrap_cuts,
-      frame.viewport_cuts, frame.mapped, frame.split_pieces, frame.camera_locked, frame.pivots,
-      frame.texture_passes, frame.keyed_passes, frame.named, frame.named_paired, frame.characters,
-      frame.character_parts, frame.character_steps, frame.anchors, frame.anchors_moved,
-      frame.sprite_meshes, frame.meshes_followed, frame.rewritten, frame.pieces);
+      frame.viewport_cuts, frame.mapped, frame.split_pieces, frame.camera_locked,
+      frame.turned_onto_itself, frame.pivots, frame.texture_passes, frame.keyed_passes, frame.named,
+      frame.named_paired, frame.characters, frame.character_parts, frame.character_steps,
+      frame.anchors, frame.anchors_moved, frame.sprite_meshes, frame.meshes_followed,
+      frame.rewritten, frame.pieces);
   std::array<u32, static_cast<size_t>(Note::Count)> notes{};
   for (const RetainedDraw& d : frame.draws)
     ++notes[static_cast<size_t>(d.note)];
