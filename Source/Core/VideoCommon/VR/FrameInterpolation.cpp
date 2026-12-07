@@ -2566,6 +2566,19 @@ bool ShowsCamera(const RetainedDraw& d)
          d.proxy_scale == 0 && (!IsViewSpaceMesh(d) || !d.cpu_vertices.empty());
 }
 
+// A near-camera proxy drawn with its matrix, which would show the camera but for its vertices near
+// it (the camera estimate takes its pair only as a copy of another draw's).
+bool ProxyShowsCamera(const RetainedDraw& d)
+{
+  return d.interpolable && !d.texture_pass && std::popcount(d.rows_mask) <= 1 && !IsSkybox(d) &&
+         d.proxy_scale > 0 && !IsViewSpaceMesh(d) && d.cpu_vertices.empty();
+}
+
+bool ShowsCameraOrProxy(const RetainedDraw& d)
+{
+  return ShowsCamera(d) || ProxyShowsCamera(d);
+}
+
 // The pieces of a small mesh the game moved by rewriting their vertices, under a matrix that is
 // not theirs (FindMeshPieceMotions): each is given the motion its vertices made since the
 // partner's on top of the matrix's, about its own centre (RetainedDraw::own_motions; the replay
@@ -2768,12 +2781,17 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
     keys.push_back(key);
     return keys.size() - 1;
   };
-  // Per identity kind (combined, geometry, stable): identity -> (count, index) of the draws with
-  // one position matrix.
-  using Census = std::array<std::unordered_map<u64, std::pair<u32, u32>>, 3>;
+  // Per identity kind (combined, geometry, stable, family): identity -> (count, index) of the draws
+  // with one position matrix. The family last: Metroid Prime 3's level chunks change their
+  // surfaces from frame to frame (Elysia: 21 of 37 chunks paired by their family alone, 3 by more,
+  // too few to find the camera).
+  using Census = std::array<std::unordered_map<u64, std::pair<u32, u32>>, 4>;
   // (Within its pass, for a pass told apart by its copy.)
   const auto id_of = [](const RetainedDraw& d, size_t kind) {
-    const u64 id = kind == 0 ? d.combined_id : kind == 1 ? d.geometry_id : d.stable_id;
+    const u64 id = kind == 0 ? d.combined_id :
+                   kind == 1 ? d.geometry_id :
+                   kind == 2 ? d.stable_id :
+                               d.family_id;
     return id != 0 && d.pass != 0 ? MixKeys(id, d.pass) : id;
   };
   const auto census = [&id_of](const Frame& f, bool (*counted)(const RetainedDraw&)) {
@@ -2933,6 +2951,52 @@ std::vector<const Affine*> FindCameraMotion(Frame& frame, Frame& previous,
   }
   pairs.resize(keys.size());
   distances.resize(keys.size());
+
+  // Near-camera proxies whose matrices, in both frames, are exactly those of a draw above: one more
+  // draw of that motion, not a new one. Metroid Prime 3 draws its level with one matrix whose
+  // origin is 500 units away: next to a wall, 20 of Elysia's 27 pieces lie ten times closer than
+  // that and are proxies. The 8 pairs left were too few for the estimate, no camera was found,
+  // and the proxies, moved by their matrix's motion scaled down, opened cracks between the floor
+  // and the walls. (Rogue Leader's engine glows share their ship's matrix: they add to its motion.)
+  if (std::ranges::any_of(frame.draws, ProxyShowsCamera))
+  {
+    const auto pair_key = [](const Affine& before, const Affine& now) {
+      u64 key = 0;
+      for (const Affine* m : {&before, &now})
+      {
+        for (const float v : *m)
+          key = MixKeys(key, std::bit_cast<u32>(v));
+      }
+      return key;
+    };
+    std::vector<std::unordered_set<u64>> shown(pairs.size());
+    for (size_t g = 0; g < pairs.size(); ++g)
+    {
+      for (const auto& [before, now] : pairs[g])
+        shown[g].insert(pair_key(before, now));
+    }
+    const Census previous_all = census(previous, ShowsCameraOrProxy);
+    const Census current_all = census(frame, ShowsCameraOrProxy);
+    for (const RetainedDraw& d : frame.draws)
+    {
+      if (!ProxyShowsCamera(d))
+        continue;
+      const RetainedDraw* p = partner_of(d, current_all, previous_all);
+      if (!p || ViewportKey(*p) != ViewportKey(d))
+        continue;
+      const auto it = std::ranges::find(keys, ViewportKey(d));
+      if (it == keys.end())
+        continue;
+      const size_t g = static_cast<size_t>(it - keys.begin());
+      const std::optional<Affine> before = SingleTransform(previous, *p);
+      const std::optional<Affine> now = SingleTransform(frame, d);
+      if (!before || !now || !shown[g].contains(pair_key(*before, *now)))
+        continue;
+      pairs[g].emplace_back(*before, *now);
+      const float* t = &d.match_transform[0];
+      distances[g].push_back(std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]));
+    }
+  }
 
   // The game's camera from the draws drawn with a view alone, checked against the level pieces:
   // at least three pairs must have moved by it exactly. The matrix a patch reads at a field can be
