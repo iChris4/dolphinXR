@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -134,6 +135,9 @@ enum class Note : u8
   VerticesJumped,
   ShapeChanged,
   VertexBlend,
+  // A mesh under a matrix still in the world whose vertices the game rewrote: blended in its model
+  // space (BlendRewrittenMesh).
+  RewrittenMesh,
   // One matrix: a looping animation back at its start, still in the world, off its partner's
   // course, back where a look-alike was two frames ago, a motion the gate refused, blended.
   Wrap,
@@ -183,6 +187,7 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "vertices jumped",
     "shape changed",
     "vertex blend",
+    "rewritten mesh (vertex blend in its model space)",
     "animation wrap",
     "still",
     "locked to the camera",
@@ -316,6 +321,12 @@ struct RetainedDraw
   // A mesh the game transforms itself (identity position matrix): a copy of its vertices, where
   // their float3 position and normal are (-1: none), and Frame::previous_vertices for its blend.
   std::vector<u8> cpu_vertices;
+  // A mesh under one matrix whose vertices the game rewrites (CopyRewrittenVertices): a copy of
+  // them for a vertex blend in its model space. vertex_count and the offsets describe it too;
+  // cpu_vertices, which marks the meshes the game transforms itself, stays empty. It is known by
+  // its first batch's stable identity: the draw's changes as its later batches join it.
+  std::vector<u8> rewritten_vertices;
+  u64 first_batch_stable_id = 0;
   u32 vertex_count = 0;
   s32 position_offset = -1;
   s32 normal_offset = -1;
@@ -563,6 +574,13 @@ struct Frame
   // pieces the game moved by rewriting their vertices (PrepareOwnMotions).
   u32 copied_model_vertices = 0;
   u32 rewritten = 0;
+  // Meshes under a matrix still in the world whose vertices changed (their first batch's stable id
+  // -> 0 when they moved or it is not known, else the matches since they were found in place):
+  // the frames after this match copy the vertices of those that moved (BlendRewrittenMesh). The
+  // vertices copied of them (a budget), and the meshes blended.
+  std::unordered_map<u64, u8> rewritten_meshes;
+  u32 copied_rewritten_vertices = 0;
+  u32 rewritten_meshes_blended = 0;
   // Vertices read for the boxes of small one-matrix meshes (a budget), and the draws turned about
   // their mesh's centre (RetainedDraw::pivot).
   u32 boxed_vertices = 0;
@@ -674,6 +692,9 @@ struct Frame
     meshes_followed = 0;
     copied_model_vertices = 0;
     rewritten = 0;
+    rewritten_meshes.clear();
+    copied_rewritten_vertices = 0;
+    rewritten_meshes_blended = 0;
     boxed_vertices = 0;
     pivots = 0;
     jumps = 0;
@@ -986,6 +1007,7 @@ struct Stats
   u64 sprite_meshes = 0;
   u64 meshes_followed = 0;
   u64 rewritten = 0;
+  u64 rewritten_meshes = 0;
   u64 jumps = 0;
   u64 every_other_frame = 0;
   u64 pieces = 0;
@@ -1076,6 +1098,9 @@ struct State
   std::unordered_map<u64, std::vector<u64>> family_changes;
   // Each viewport's camera travel (ViewportKey -> CameraTravel), to tell a cut from it.
   std::unordered_map<u64, CameraTravel> camera_travel;
+  // The last match's meshes rewritten under a still matrix (Frame::rewritten_meshes), taken when
+  // it completes: the frames recorded after it copy the vertices of those that moved.
+  std::unordered_map<u64, u8> rewritten_meshes;
   u64 last_dump_us = 0;
   u64 last_dump_sequence = 0;
   u32 dump_index = 0;
@@ -1404,7 +1429,8 @@ void LogStats()
         "changed={} reordered={} followers={:.1f} layers={:.1f} settled={:.1f} scoped={:.1f} "
         "points={:.1f} unbalanced scopes={} named={:.1f} paired within={:.1f} characters={:.1f} "
         "parts={:.1f} part pairs kept={} unplaced={} stepped={} anchors={:.1f} moved={:.1f} "
-        "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} jumps={} "
+        "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} rewritten meshes={:.1f} "
+        "jumps={} "
         "every other frame={} "
         "pieces={:.1f} same-matrix={:.1f} split pieces={:.1f} camera-locked={:.1f} turned onto "
         "itself={:.1f} "
@@ -1431,8 +1457,8 @@ void LogStats()
         st.named_paired / frames, st.characters / frames, st.character_parts / frames,
         st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
         st.anchors_moved / frames, st.sprite_meshes / frames, st.meshes_followed / frames,
-        st.rewritten / frames, st.jumps, st.every_other_frame, st.pieces / frames,
-        st.mapped / frames, st.split_pieces / frames, st.camera_locked / frames,
+        st.rewritten / frames, st.rewritten_meshes / frames, st.jumps, st.every_other_frame,
+        st.pieces / frames, st.mapped / frames, st.split_pieces / frames, st.camera_locked / frames,
         st.turned_onto_itself / frames, st.state_changes, st.wrap_cuts, st.camera_cuts,
         st.viewport_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
         st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
@@ -1786,6 +1812,13 @@ struct UploadCache
   u64 gs_address = 0;
 };
 
+// A mesh's copied vertices: those of a mesh the game transforms itself, else of a mesh it rewrites
+// under one matrix (RetainedDraw::rewritten_vertices).
+const std::vector<u8>& VerticesOf(const RetainedDraw& draw)
+{
+  return draw.cpu_vertices.empty() ? draw.rewritten_vertices : draw.cpu_vertices;
+}
+
 // Whether two draws blend into the same vertex block.
 bool SameVertexBlend(const RetainedDraw& a, const RetainedDraw& b)
 {
@@ -1850,7 +1883,7 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   {
     const PreviousVertices& previous = frame.previous_vertices[draw.previous_vertices];
     std::vector<u8>& vertices = s_state.vertex_scratch;
-    vertices = draw.cpu_vertices;
+    vertices = VerticesOf(draw);
     const u32 stride = draw.vertex_stride;
     const float w = std::max(weight, 0.0f);
     const std::optional<VertexTurnAt> turn_at =
@@ -2510,15 +2543,14 @@ ViewMesh ViewMeshOf(const RetainedDraw& d, u32 draw)
           .draw = draw};
 }
 
-// The float3 positions of a mesh the game transforms itself (RetainedDraw::cpu_vertices): x, y, z
-// a vertex.
+// The float3 positions of a mesh's copied vertices (VerticesOf): x, y, z a vertex.
 std::vector<float> PositionsOf(const RetainedDraw& draw)
 {
   std::vector<float> positions(static_cast<size_t>(draw.vertex_count) * 3);
   for (u32 v = 0; v < draw.vertex_count; ++v)
   {
     std::memcpy(&positions[static_cast<size_t>(v) * 3],
-                draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
+                VerticesOf(draw).data() + static_cast<size_t>(v) * draw.vertex_stride +
                     draw.position_offset,
                 3 * sizeof(float));
   }
@@ -3204,13 +3236,15 @@ u32 TotalIndices(const RetainedDraw& draw)
 
 // A view-space mesh against its partner: the same vertices (count, stride, layout), the previous
 // ones taken into the current camera (motion, nullptr: none). Unmoved meshes are left to the
-// camera; false when it cannot be blended.
+// camera; false when it cannot be blended. A mesh the game rewrites under a matrix still in the
+// world (BlendRewrittenMesh) is blended in its model space, the same in both frames (no motion).
 bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& partner,
                         const Affine* motion, float upm)
 {
-  if (partner.cpu_vertices.size() != draw.cpu_vertices.size() ||
-      partner.vertex_count != draw.vertex_count || partner.vertex_stride != draw.vertex_stride ||
-      TotalIndices(partner) != TotalIndices(draw) ||
+  const std::vector<u8>& now_data = VerticesOf(draw);
+  const std::vector<u8>& before_data = VerticesOf(partner);
+  if (before_data.size() != now_data.size() || partner.vertex_count != draw.vertex_count ||
+      partner.vertex_stride != draw.vertex_stride || TotalIndices(partner) != TotalIndices(draw) ||
       partner.position_offset != draw.position_offset ||
       partner.normal_offset != draw.normal_offset)
   {
@@ -3219,14 +3253,19 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   }
   const Affine& m = motion ? *motion : IDENTITY_AFFINE;
   const u32 stride = draw.vertex_stride;
+  // A rewritten mesh is compared in its model space, without the camera's motion: only the float
+  // precision of its coordinates (world coordinates far from the origin: Crash's are 190 units
+  // out) is noise.
+  const bool model_space = draw.cpu_vertices.empty();
   // Whether a vertex moved: float noise of the camera's motion grows with the distance (0.025 at
   // 1000 units). Most meshes stay where the camera puts them.
+  const float still_tolerance2 = model_space ? 1.0e-12f : 1.0e-8f;
   bool moved = false;
   for (u32 v = 0; v < draw.vertex_count && !moved; ++v)
   {
     float p[3], c[3];
-    std::memcpy(p, partner.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(p));
-    std::memcpy(c, draw.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(c));
+    std::memcpy(p, before_data.data() + v * stride + draw.position_offset, sizeof(p));
+    std::memcpy(c, now_data.data() + v * stride + draw.position_offset, sizeof(c));
     float step2 = 0.0f, distance2 = 0.0f;
     for (int r = 0; r < 3; ++r)
     {
@@ -3235,7 +3274,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       distance2 += c[r] * c[r];
     }
     // NaN: moved (refused below).
-    moved = !(step2 <= 1.0e-8f * std::max(1.0f, distance2));
+    moved = !(step2 <= still_tolerance2 * std::max(1.0f, distance2));
   }
   if (!moved)
   {
@@ -3247,14 +3286,29 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   previous.positions.resize(static_cast<size_t>(draw.vertex_count) * 3);
   if (draw.normal_offset >= 0)
     previous.normals.resize(previous.positions.size());
-  // The vertices' mean step, and the mesh's mean radius around its centre.
+  // The vertices' mean step, and the mesh's mean radius around its centre: a view-space mesh's
+  // match_transform has it (UpdateVertexCentre); a rewritten mesh's is found in its model space.
   double step_sum = 0.0, radius_sum = 0.0;
-  const float* centre = &draw.match_transform[0];
+  std::array<float, 3> centre = {draw.match_transform[3], draw.match_transform[7],
+                                 draw.match_transform[11]};
+  if (draw.cpu_vertices.empty())
+  {
+    std::array<double, 3> sum{};
+    for (u32 v = 0; v < draw.vertex_count; ++v)
+    {
+      float c[3];
+      std::memcpy(c, now_data.data() + v * stride + draw.position_offset, sizeof(c));
+      for (int r = 0; r < 3; ++r)
+        sum[r] += c[r];
+    }
+    for (int r = 0; r < 3; ++r)
+      centre[r] = static_cast<float>(sum[r] / draw.vertex_count);
+  }
   for (u32 v = 0; v < draw.vertex_count; ++v)
   {
     float p[3], c[3];
-    std::memcpy(p, partner.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(p));
-    std::memcpy(c, draw.cpu_vertices.data() + v * stride + draw.position_offset, sizeof(c));
+    std::memcpy(p, before_data.data() + v * stride + draw.position_offset, sizeof(p));
+    std::memcpy(c, now_data.data() + v * stride + draw.position_offset, sizeof(c));
     float step2 = 0.0f, radius2 = 0.0f;
     for (int r = 0; r < 3; ++r)
     {
@@ -3266,14 +3320,14 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
       }
       previous.positions[v * 3 + r] = q;
       step2 += (q - c[r]) * (q - c[r]);
-      radius2 += (c[r] - centre[r * 4 + 3]) * (c[r] - centre[r * 4 + 3]);
+      radius2 += (c[r] - centre[r]) * (c[r] - centre[r]);
     }
     step_sum += std::sqrt(step2);
     radius_sum += std::sqrt(radius2);
     if (draw.normal_offset >= 0)
     {
       float a[3];
-      std::memcpy(a, partner.cpu_vertices.data() + v * stride + draw.normal_offset, sizeof(a));
+      std::memcpy(a, before_data.data() + v * stride + draw.normal_offset, sizeof(a));
       for (int r = 0; r < 3; ++r)
         previous.normals[v * 3 + r] = n[r * 4] * a[0] + n[r * 4 + 1] * a[1] + n[r * 4 + 2] * a[2];
     }
@@ -3282,10 +3336,15 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   // The same vertices in another order, in place (Crazy Gadget's lit floor bars, which the game
   // lists anew as the lights cycle): still, drawn where the camera puts it.
   {
-    const float* t = &draw.match_transform[0];
-    const float distance = std::sqrt(t[3] * t[3] + t[7] * t[7] + t[11] * t[11]);
-    if (ReorderedInPlace(now, previous.positions,
-                         0.002f * std::max(upm, 1.0f) + 2.0e-4f * distance + 1.0e-3f))
+    const float distance =
+        std::sqrt(centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]);
+    // In model space, within float precision: a dense mesh that moved little has its vertices
+    // near others of the previous frame (Crash's head, 2000 vertices, 0.04 units a frame on a
+    // slow platform, came out listed anew in place, 0.04 units off).
+    const float tolerance = model_space ?
+                                2.0e-5f * distance + 1.0e-4f :
+                                0.002f * std::max(upm, 1.0f) + 2.0e-4f * distance + 1.0e-3f;
+    if (ReorderedInPlace(now, previous.positions, tolerance))
     {
       ++frame.reordered;
       draw.note = Note::Reordered;
@@ -3304,8 +3363,7 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
     }
     for (int r = 0; r < 3; ++r)
     {
-      const float d =
-          previous_centre[r] / static_cast<float>(draw.vertex_count) - centre[r * 4 + 3];
+      const float d = previous_centre[r] / static_cast<float>(draw.vertex_count) - centre[r];
       centre_step2 += d * d;
     }
   }
@@ -3339,6 +3397,55 @@ bool PrepareVertexBlend(Frame& frame, RetainedDraw& draw, const RetainedDraw& pa
   frame.previous_vertices.push_back(std::move(previous));
   ++frame.vertex_blended;
   return true;
+}
+
+// The meshes a match remembers as rewritten (Frame::rewritten_meshes), and the matches after which
+// one found in place is copied again, to see whether it moves now.
+constexpr size_t MAX_REWRITTEN_MESHES = 256;
+constexpr u8 REWRITTEN_STILL_RECHECK = 30;
+
+// A draw whose matrix is still in the world (it moved with the camera alone) and whose vertices
+// changed (another geometry identity than its partner's): the game moved the mesh in the world by
+// rewriting its vertices. Crash Bandicoot: The Wrath of Cortex skins Crash in world space under the
+// camera's matrix: drawn as in the frame, his body stayed where the camera between the frames put
+// his new vertices, a step behind a camera that followed him (32 pixels on the bonus platform), and
+// juddered. Its vertices, copied once it was seen rewritten (CopyRewrittenVertices: from the frame
+// after the match that saw it), are blended in its model space: the world's in both frames. The
+// verdict, moved or not, goes to the next match: a mesh rewritten in place (its texture coordinates
+// scrolled) is not copied again for REWRITTEN_STILL_RECHECK frames.
+void BlendRewrittenMesh(Frame& frame, const Frame& previous, RetainedDraw& draw,
+                        const RetainedDraw& partner, bool vertex_blends, float upm)
+{
+  if (draw.geometry_id == 0 || partner.geometry_id == 0 ||
+      draw.geometry_id == partner.geometry_id || !draw.interpolable || draw.rows_mask != 0 ||
+      draw.sprites || frame.rewritten_meshes.size() >= MAX_REWRITTEN_MESHES)
+  {
+    return;
+  }
+  // Moved until its vertices tell, or as the last match found: the matches since it was found in
+  // place (0: moved).
+  u8 still_for = 0;
+  if (const auto known = previous.rewritten_meshes.find(draw.first_batch_stable_id);
+      known != previous.rewritten_meshes.end() && known->second != 0)
+  {
+    still_for = known->second >= REWRITTEN_STILL_RECHECK ? 0 : static_cast<u8>(known->second + 1);
+  }
+  if (vertex_blends && !draw.rewritten_vertices.empty() && !partner.rewritten_vertices.empty())
+  {
+    if (PrepareVertexBlend(frame, draw, partner, nullptr, upm) && draw.blend == Blend::Vertices)
+    {
+      draw.note = Note::RewrittenMesh;
+      // Not a near-camera proxy: its vertices are blended where they are. Nor moved by the
+      // motions of its pieces (PrepareOwnMotions) on top: a piece of 12 vertices at Crash's mouth
+      // went a step back twice and left a hole in his jaw.
+      draw.proxy_scale = 0.0f;
+      frame.rewritten -= static_cast<u32>(draw.own_motions.size());
+      draw.own_motions.clear();
+      ++frame.rewritten_meshes_blended;
+    }
+    still_for = draw.note == Note::VertexStill || draw.note == Note::Reordered ? 1 : 0;
+  }
+  frame.rewritten_meshes.emplace(draw.first_batch_stable_id, still_for);
 }
 
 // Meshes the game moved itself that no pair placed (a vertex count that changed: a mouth's
@@ -4263,6 +4370,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         in_world[i] = draw.geometry_id != 0 && draw.geometry_id == partner.geometry_id;
         motions_of_matrices.Add(draw.transform, partner_transform);
         draw.note = Note::Still;
+        BlendRewrittenMesh(frame, previous, draw, partner, options.vertex_blends, upm);
         continue;
       }
       // Locked to the camera: the same matrix in both frames' view space while the camera moved (a
@@ -5029,6 +5137,10 @@ constexpr u32 MAX_COPIED_VERTICES = 65536;
 constexpr u32 MAX_MODEL_MESH_VERTICES = 32;
 constexpr u32 MAX_MODEL_DRAW_VERTICES = 512;
 constexpr u32 MAX_COPIED_MODEL_VERTICES = 4096;
+// Meshes under one matrix the game rewrites (CopyRewrittenVertices): a draw of at most that many
+// vertices, and that many a frame (Crash Bandicoot's body: about 7300 in 26 draws).
+constexpr u32 MAX_REWRITTEN_DRAW_VERTICES = 8192;
+constexpr u32 MAX_COPIED_REWRITTEN_VERTICES = 16384;
 // The boxes of small one-matrix meshes (MeasureModelBox): per batch, and a frame's budget.
 constexpr u32 MAX_BOX_MESH_VERTICES = 256;
 constexpr u32 MAX_BOXED_VERTICES = 32768;
@@ -5292,6 +5404,55 @@ void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordI
   UpdateVertexCentre(draw);
 }
 
+// A mesh under one matrix the last match saw rewritten in the world (State::rewritten_meshes,
+// BlendRewrittenMesh): its vertices are copied for a vertex blend in its model space. Its later
+// pieces are appended (first_piece false); a piece that cannot be leaves the draw without any.
+void CopyRewrittenVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
+                           bool first_piece)
+{
+  const State& s = s_state;
+  if (first_piece)
+  {
+    if (s.rewritten_meshes.empty())
+      return;
+    const auto known = s.rewritten_meshes.find(draw.first_batch_stable_id);
+    if (known == s.rewritten_meshes.end() || known->second != 0)
+      return;
+  }
+  else if (draw.rewritten_vertices.empty())
+  {
+    return;
+  }
+  const PortableVertexDeclaration* decl = input.vertex_declaration;
+  const s32 position = decl ? Float3Offset(decl->position) : -1;
+  const u32 kept = first_piece ? 0 : draw.vertex_count;
+  if (!draw.interpolable || draw.rows_mask != 0 || IsIdentity(draw.transform) || !input.vertices ||
+      input.vertex_count == 0 || kept + input.vertex_count > MAX_REWRITTEN_DRAW_VERTICES ||
+      frame.copied_rewritten_vertices + input.vertex_count > MAX_COPIED_REWRITTEN_VERTICES ||
+      position < 0 || decl->posmtx.enable ||
+      static_cast<u32>(position) + 12 > input.vertex_stride ||
+      (!first_piece && position != draw.position_offset))
+  {
+    draw.rewritten_vertices.clear();
+    draw.vertex_count = 0;
+    draw.position_offset = -1;
+    draw.normal_offset = -1;
+    return;
+  }
+  if (first_piece)
+  {
+    const s32 normal = Float3Offset(decl->normals[0]);
+    draw.rewritten_vertices.clear();
+    draw.position_offset = position;
+    draw.normal_offset =
+        normal >= 0 && static_cast<u32>(normal) + 12 <= input.vertex_stride ? normal : -1;
+  }
+  AppendUploadMemory(draw.rewritten_vertices, input.vertices,
+                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  draw.vertex_count = kept + input.vertex_count;
+  frame.copied_rewritten_vertices += input.vertex_count;
+}
+
 // A batch Dolphin cut without a state change continues the draw recorded just before it: the same
 // pipeline, vertex and geometry blocks, textures and viewport, with nothing recorded in between.
 bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
@@ -5355,6 +5516,7 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.mesh_id = input.continued->mesh;
   draw.form_id = input.continued->form;
   AppendViewSpaceVertices(frame, draw, input);
+  CopyRewrittenVertices(frame, draw, input, false);
   CopyModelPositions(frame, draw, input, false);
   MeasureModelBox(frame, draw, input, false);
   ++frame.pieces;
@@ -5431,6 +5593,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.combined_id = input.identity.combined;
   draw.geometry_id = input.identity.geometry;
   draw.stable_id = input.identity.stable;
+  draw.first_batch_stable_id = input.identity.stable;
   draw.family_id = input.identity.family;
   draw.shape_id = input.identity.shape;
   draw.mesh_id = input.identity.mesh;
@@ -5444,6 +5607,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   }
   draw.match_transform = draw.transform;
   CopyViewSpaceVertices(frame, draw, input);
+  CopyRewrittenVertices(frame, draw, input, true);
   CopyModelPositions(frame, draw, input, true);
   if (draw.interpolable)
     draw.proxy_scale = NearCameraProxy(draw, input);
@@ -5624,6 +5788,8 @@ void CompleteMatch()
   st.sprite_meshes += frame.sprite_meshes;
   st.meshes_followed += frame.meshes_followed;
   st.rewritten += frame.rewritten;
+  st.rewritten_meshes += frame.rewritten_meshes_blended;
+  s.rewritten_meshes = frame.rewritten_meshes;
   st.jumps += frame.jumps;
   st.every_other_frame += frame.every_other_frame;
   st.mapped += frame.mapped;
@@ -5784,6 +5950,10 @@ std::string DescribeDraw(const Frame& frame, const RetainedDraw& d)
   {
     text += fmt::format(" | palette of {} matrices", std::popcount(d.rows_mask));
   }
+  else if (!d.rewritten_vertices.empty())
+  {
+    text += fmt::format(" | rewritten mesh of {} vertices (copied)", d.vertex_count);
+  }
   if (d.sprites)
     text += " | particles";
   if (d.texture_pass)
@@ -5843,9 +6013,12 @@ std::string DescribeFrame(const Frame& frame)
                       frame.camera_far);
   for (size_t i = 0; i < frame.cameras.size(); ++i)
   {
-    const Affine step = frame.cameras[i].Evaluate(1.0f);
-    text += fmt::format("  camera {}: translation ({:.3f}, {:.3f}, {:.3f})\n", i, step[3], step[7],
-                        step[11]);
+    // At weight 0: the previous frame's camera in this frame's view space (at 1, identity).
+    const Affine step = frame.cameras[i].Evaluate(0.0f);
+    const float cosine = std::clamp((step[0] + step[5] + step[10] - 1.0f) * 0.5f, -1.0f, 1.0f);
+    text += fmt::format(
+        "  camera {}: the previous frame's at ({:.3f}, {:.3f}, {:.3f}), turned {:.2f} deg\n", i,
+        step[3], step[7], step[11], std::acos(cosine) * 180.0f / std::numbers::pi_v<float>);
   }
   text += fmt::format(
       "Rules: vertex blends {}, turned {}, followers {}, layers {} (settled {}), shape changed {}, "
@@ -5854,14 +6027,15 @@ std::string DescribeFrame(const Frame& frame)
       "keyed passes {}, named "
       "{} (paired within {}), characters "
       "{} (parts {}, steps {}), anchors {} (moved {}), particles {}, meshes moved with a draw {}, "
-      "rewritten pieces {}, pieces {}.\n",
+      "rewritten pieces {}, rewritten meshes {} ({} vertices copied), pieces {}.\n",
       frame.vertex_blended, frame.vertex_turns, frame.followers, frame.layers, frame.settled_layers,
       frame.shape_changes, frame.reordered, frame.jumps, frame.every_other_frame, frame.wrap_cuts,
       frame.viewport_cuts, frame.mapped, frame.split_pieces, frame.camera_locked,
       frame.turned_onto_itself, frame.pivots, frame.texture_passes, frame.keyed_passes, frame.named,
       frame.named_paired, frame.characters, frame.character_parts, frame.character_steps,
       frame.anchors, frame.anchors_moved, frame.sprite_meshes, frame.meshes_followed,
-      frame.rewritten, frame.pieces);
+      frame.rewritten, frame.rewritten_meshes_blended, frame.copied_rewritten_vertices,
+      frame.pieces);
   std::array<u32, static_cast<size_t>(Note::Count)> notes{};
   for (const RetainedDraw& d : frame.draws)
     ++notes[static_cast<size_t>(d.note)];
@@ -6311,6 +6485,7 @@ void Shutdown()
   s.unstable_families.clear();
   s.family_changes.clear();
   s.camera_travel.clear();
+  s.rewritten_meshes.clear();
   s.stats = {};
   // The next video backend's fences start again: a marker of this one would never complete.
   s.replay_gpu_work = {};
