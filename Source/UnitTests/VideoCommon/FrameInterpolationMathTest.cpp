@@ -826,18 +826,18 @@ TEST(FrameInterpolationTextures, ProjectedShadowsMoveHalfway)
                   {-138.8889f, -0.5f, 0, -8997.37f},
                   {0, -0.5f, -138.8889f, -10664.03f},
                   {0, -1, 0, 10060.82f}};
-  EXPECT_EQ(BlendTextureMatrices(previous, current, 0b10, 0.5f), 1u);
+  EXPECT_EQ(BlendTextureMatrices(previous, current, 0b10, 0, 0.5f), 1u);
   EXPECT_FLOAT_EQ(current[0][3], 0.50f);
   EXPECT_NEAR(current[3][3], -8996.03f, 0.01f);
   EXPECT_NEAR(current[5][3], 10063.495f, 0.01f);
 
   // Unchanged, or not finite: nothing blended.
   Rows same = previous;
-  EXPECT_EQ(BlendTextureMatrices(previous, same, 0b11, 0.5f), 0u);
+  EXPECT_EQ(BlendTextureMatrices(previous, same, 0b11, 0, 0.5f), 0u);
   Rows nan = previous;
   nan[4][3] = 1.0f;
   nan[5][0] = std::nanf("");
-  EXPECT_EQ(BlendTextureMatrices(previous, nan, 0b10, 0.5f), 0u);
+  EXPECT_EQ(BlendTextureMatrices(previous, nan, 0b10, 0, 0.5f), 0u);
 }
 
 // Only projections of the position or normal are blended: Metroid Prime 3's texture animations are
@@ -850,13 +850,50 @@ TEST(FrameInterpolationTextures, AnimatedTexturesAreNotProjections)
   // STQ from the normal (Metroid Prime 3's environment maps, traced 0x86) and from a binormal.
   EXPECT_TRUE(IsSpatialTextureProjection(0x086));
   EXPECT_TRUE(IsSpatialTextureProjection(0x186));
-  // STQ from texture coordinate 0 (the flipbook, traced 0x282) and 7.
+  // ST from the position: a planar mapping (Need for Speed Carbon's headlights, traced 0x004).
+  EXPECT_TRUE(IsSpatialTextureProjection(0x004));
+  EXPECT_TRUE(IsPlanarTextureMatrix(0x004));
+  EXPECT_FALSE(IsPlanarTextureMatrix(0x006));
+  // STQ from texture coordinate 0 (the flipbook, traced 0x282) and 7, ST from texture coordinate 0
+  // (traced 0x280 beside the headlights).
   EXPECT_FALSE(IsSpatialTextureProjection(0x282));
   EXPECT_FALSE(IsSpatialTextureProjection(0x602));
-  // ST from the position, an emboss generation, the colours.
-  EXPECT_FALSE(IsSpatialTextureProjection(0x004));
+  EXPECT_FALSE(IsSpatialTextureProjection(0x280));
+  // An emboss generation, the colours.
   EXPECT_FALSE(IsSpatialTextureProjection(0x016));
   EXPECT_FALSE(IsSpatialTextureProjection(0x122));
+}
+
+// Need for Speed Carbon's headlights: the road is drawn with a planar mapping of its position (an
+// ST matrix, two rows) onto the light's texture, which follows the car. Kept at the frame's, the
+// pool of light stood still on the road between frames and jumped with the car at each one.
+TEST(FrameInterpolationTextures, PlanarMappingsMoveHalfway)
+{
+  using Rows = std::vector<std::array<float, 4>>;
+  // Traced rows (the second matrix's third row is the next one's first, not read).
+  const Rows previous = {
+      {0.010f, 0.019f, 0.000f, 1.2f},  {-0.019f, 0.010f, 0.001f, 2.66f}, {0, 0, 1, 0},
+      {0.004f, 0.021f, 0.000f, 1.06f}, {-0.021f, 0.004f, 0.001f, 1.36f}, {5, 6, 7, 8}};
+  Rows current = {{0.010f, 0.019f, 0.000f, 1.3f},  {-0.019f, 0.010f, 0.001f, 2.70f}, {0, 0, 1, 0},
+                  {0.004f, 0.021f, 0.000f, 1.10f}, {-0.021f, 0.004f, 0.001f, 1.40f}, {1, 2, 3, 4}};
+  EXPECT_EQ(BlendTextureMatrices(previous, current, 0b11, 0b11, 0.5f), 2u);
+  EXPECT_NEAR(current[0][3], 1.25f, 1e-5f);
+  EXPECT_NEAR(current[1][3], 2.68f, 1e-5f);
+  EXPECT_NEAR(current[3][3], 1.08f, 1e-5f);
+  // The rows an ST matrix does not have keep the frame's.
+  EXPECT_EQ(current[5], (std::array<float, 4>{1, 2, 3, 4}));
+
+  // Only the row that is not read changed: nothing to blend.
+  Rows third = previous;
+  third[5] = {1, 2, 3, 4};
+  EXPECT_EQ(BlendTextureMatrices(previous, third, 0b10, 0b10, 0.5f), 0u);
+
+  // A scrolling texture that wrapped (0.95 -> 0.05): the frame's matrix, not a sweep back across
+  // the texture.
+  Rows wrapped = previous;
+  wrapped[3][3] = previous[3][3] - 0.9f;
+  EXPECT_EQ(BlendTextureMatrices(previous, wrapped, 0b10, 0b10, 0.5f), 0u);
+  EXPECT_FLOAT_EQ(wrapped[3][3], previous[3][3] - 0.9f);
 }
 
 // Skyward Sword's tree shadows: a projection fixed in the world, split each frame between the
@@ -922,14 +959,14 @@ TEST(FrameInterpolationTextures, PostMatricesBlendWithTheirTextureMatrices)
   {
     Rows m = current;
     Rows p = current_post;
-    BlendTextureMatrices(previous, m, blend, weight);
+    BlendTextureMatrices(previous, m, blend, 0, weight);
     for (size_t r = 0; r < 3; ++r)
       p[r] = LerpRow(previous_post[r], p[r], weight);
     // An eighth of a texel of a 512 texture at most; the texture matrix alone: 4 texels at weight
     // 0, 2 halfway.
     EXPECT_LT(error(m, p), 2.5e-4) << weight;
     Rows alone = current;
-    BlendTextureMatrices(previous, alone, blend, weight);
+    BlendTextureMatrices(previous, alone, blend, 0, weight);
     EXPECT_GT(error(alone, current_post), 1.0 / 512) << weight;
   }
 

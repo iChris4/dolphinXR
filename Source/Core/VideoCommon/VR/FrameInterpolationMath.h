@@ -93,21 +93,27 @@ bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Aff
                            std::span<u32> source);
 
 // Whether a texture generation (its TexMtxInfo, XF) projects the vertex's position or normal: a
-// regular generation with an STQ matrix whose input is the position, the normal or a binormal (a
-// drop shadow projected onto the ground, an environment map). Not one whose input is a texture
-// coordinate: that matrix animates the texture, and Retro's engine sends every scroll, turn and
-// flipbook through STQ matrices (Metroid Prime 3's arm cannon steps an eight-cell flipbook).
+// regular generation whose input is the position, the normal or a binormal, through an STQ matrix
+// (a drop shadow projected onto the ground, an environment map) or an ST one (a planar mapping:
+// Need for Speed Carbon's headlights light the road through one that follows the car). Not one
+// whose input is a texture coordinate: that matrix animates the texture, and Retro's engine sends
+// every scroll, turn and flipbook through STQ matrices (Metroid Prime 3's arm cannon steps an
+// eight-cell flipbook).
 bool IsSpatialTextureProjection(u32 tex_mtx_info);
+// Whether a texture generation's matrix is ST (two rows), not STQ (three).
+bool IsPlanarTextureMatrix(u32 tex_mtx_info);
 
 // The projections among texture matrices (three rows each: VertexShaderConstants::texmatrices)
 // between a draw's two frames, at the weight, into current: a projected shadow moves with its
 // caster (Sonic Adventure 2's drop shadows: a projection from above, its rows in world units).
 // projective: bit i set when matrix i projects the position or normal
-// (IsSpatialTextureProjection). The others stay the current frame's: a flipbook through a texture
-// atlas steps a cell at a time (blended, it would show half of two cells), and a scrolling texture
-// wraps. So does a matrix that is not finite. Returns the matrices blended.
+// (IsSpatialTextureProjection); planar: bit i set when it is ST (IsPlanarTextureMatrix), its two
+// rows only, and its translation in textures: a step of half a texture or more keeps the frame's
+// (a scrolling texture that wrapped). The others stay the current frame's: a flipbook through a
+// texture atlas steps a cell at a time (blended, it would show half of two cells), and a scrolling
+// texture wraps. So does a matrix that is not finite. Returns the matrices blended.
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
-                         float weight);
+                         u32 planar, float weight);
 // The dual-texture post matrices (VertexShaderConstants::posttransformmatrices, 64 rows) that
 // blended texture matrices go through, when they changed too: they blend with them. A game can
 // split a projection fixed in the world differently each frame: Skyward Sword's tree shadows are

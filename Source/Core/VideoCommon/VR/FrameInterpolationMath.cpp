@@ -384,17 +384,22 @@ bool FindMovedPaletteSlots(std::span<const Affine> previous, std::span<const Aff
 
 bool IsSpatialTextureProjection(u32 tex_mtx_info)
 {
-  // TexMtxInfo: bit 1 the projection (STQ), bits 4-6 the generation type (0: regular, through the
-  // matrix), bits 7-11 the input row (0 the position, 1 the normal, 3 and 4 the binormals; 2 the
-  // colours, 5 and up the texture coordinates).
-  const u32 projection = (tex_mtx_info >> 1) & 1;
+  // TexMtxInfo: bits 4-6 the generation type (0: regular, through the matrix), bits 7-11 the input
+  // row (0 the position, 1 the normal, 3 and 4 the binormals; 2 the colours, 5 and up the texture
+  // coordinates).
   const u32 type = (tex_mtx_info >> 4) & 7;
   const u32 source = (tex_mtx_info >> 7) & 0x1f;
-  return projection != 0 && type == 0 && (source <= 1 || source == 3 || source == 4);
+  return type == 0 && (source <= 1 || source == 3 || source == 4);
+}
+
+bool IsPlanarTextureMatrix(u32 tex_mtx_info)
+{
+  // TexMtxInfo bit 1: the projection, 0 for ST (two rows), 1 for STQ (three).
+  return ((tex_mtx_info >> 1) & 1) == 0;
 }
 
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
-                         float weight)
+                         u32 planar, float weight)
 {
   if (previous.size() != current.size())
     return 0;
@@ -402,20 +407,27 @@ u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, 
   u32 blended = 0;
   for (size_t m = 0; m + 3 <= current.size(); m += 3)
   {
-    if (((projective >> (m / 3)) & 1) == 0)
+    const u32 g = static_cast<u32>(m / 3);
+    if (((projective >> g) & 1) == 0)
       continue;
-    bool usable = true, changed = false;
-    for (size_t r = m; r < m + 3 && usable; ++r)
+    // An ST matrix's third row is not read (it holds whatever follows in XF memory).
+    const bool st = ((planar >> g) & 1) != 0;
+    const size_t rows = st ? 2 : 3;
+    bool usable = true, changed = false, wrapped = false;
+    for (size_t r = m; r < m + rows && usable; ++r)
     {
       for (size_t c = 0; c < 4; ++c)
       {
         usable = usable && std::isfinite(previous[r][c]) && std::isfinite(current[r][c]);
         changed = changed || previous[r][c] != current[r][c];
       }
+      // A planar mapping's translation is in textures: a step of half a texture or more is a
+      // scrolling texture that wrapped.
+      wrapped = wrapped || (st && std::abs(current[r][3] - previous[r][3]) >= 0.5f);
     }
-    if (!usable || !changed)
+    if (!usable || !changed || wrapped)
       continue;
-    for (size_t r = m; r < m + 3; ++r)
+    for (size_t r = m; r < m + rows; ++r)
       current[r] = LerpRow(previous[r], current[r], w);
     ++blended;
   }

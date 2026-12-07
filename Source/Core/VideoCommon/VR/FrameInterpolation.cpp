@@ -1914,10 +1914,15 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   // Texture matrices that changed: a drop shadow projected onto the ground moves with its caster
   // (Sonic Adventure 2's: the road kept its frame's projection while the character was drawn
   // halfway). Projections of the position or normal only (BlendTextureMatrices): the texture
-  // generations in use that IsSpatialTextureProjection, not the animations of a texture.
-  u32 projective = 0;
+  // generations in use that IsSpatialTextureProjection, not the animations of a texture. An ST
+  // matrix has two rows (the third is whatever follows it).
+  u32 projective = 0, planar = 0;
   for (u32 g = 0; g < draw.tex_gens; ++g)
-    projective |= (IsSpatialTextureProjection(own_block.xfmem_pack1[g][0]) ? 1u : 0u) << g;
+  {
+    const u32 info = own_block.xfmem_pack1[g][0];
+    projective |= (IsSpatialTextureProjection(info) ? 1u : 0u) << g;
+    planar |= (IsPlanarTextureMatrix(info) ? 1u : 0u) << g;
+  }
   const size_t texture_rows = static_cast<size_t>(draw.tex_gens) * 3;
   // The generations whose texture matrices blend, and the dual-texture post matrices they go
   // through, when those changed too (PostMatrixRowsToBlend).
@@ -1927,9 +1932,11 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   {
     for (u32 g = 0; g < draw.tex_gens; ++g)
     {
-      if (((projective >> g) & 1) != 0 && !std::equal(own_block.texmatrices.begin() + g * 3,
-                                                      own_block.texmatrices.begin() + g * 3 + 3,
-                                                      partner_block->texmatrices.begin() + g * 3))
+      const u32 matrix_rows = ((planar >> g) & 1) != 0 ? 2 : 3;
+      if (((projective >> g) & 1) != 0 &&
+          !std::equal(own_block.texmatrices.begin() + g * 3,
+                      own_block.texmatrices.begin() + g * 3 + matrix_rows,
+                      partner_block->texmatrices.begin() + g * 3))
       {
         texture_blend |= 1u << g;
       }
@@ -1993,7 +2000,7 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
       {
         s_state.stats.texture_matrices += BlendTextureMatrices(
             std::span(partner_block->texmatrices).first(texture_rows),
-            std::span(block.texmatrices).first(texture_rows), texture_blend, weight);
+            std::span(block.texmatrices).first(texture_rows), texture_blend, planar, weight);
         s_state.stats.post_rows += std::popcount(post_rows);
         const float w = std::clamp(weight, 0.0f, 1.0f);
         for (u64 mask = post_rows; mask != 0; mask &= mask - 1)
