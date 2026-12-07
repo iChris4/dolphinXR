@@ -1005,6 +1005,8 @@ struct Stats
   // (BlendTextureMatrices).
   u64 texture_blends = 0;
   u64 texture_matrices = 0;
+  // Dual-texture post matrix rows blended with them (PostMatrixRowsToBlend).
+  u64 post_rows = 0;
   // On a monitor: requests that waited for the display to show the previous replay
   // (DesktopPresentReady), and those of them drawn only after the next refresh's request.
   u32 display_waits = 0;
@@ -1419,7 +1421,7 @@ void LogStats()
         "frame={:.2f}ms, held at 1={} | playback room start={:.2f} end={:.2f}ms, shifted={} "
         "snapped={} irregular={} horizon={} | phases avg draws={:.2f} xfb={:.2f} "
         "submit={:.2f}ms, max draws={:.2f} submit={:.2f}ms | uploads per replay vs={:.0f} "
-        "gs={:.0f} vertices={:.1f} textures={:.1f} blended={:.1f}{}",
+        "gs={:.0f} vertices={:.1f} textures={:.1f} blended={:.1f} post rows={:.1f}{}",
         st.sealed, st.unsafe, unsafe_reasons, st.replays, st.replays_failed, st.requests_unserved,
         st.gpu_busy, st.replays ? st.weight_sum / st.replays : 0.0,
         st.replays ? st.weight_min : 0.0f, st.weight_max, st.draws, st.clears,
@@ -1457,6 +1459,7 @@ void LogStats()
         st.replays ? static_cast<double>(st.vertex_uploads) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.texture_blends) / st.replays : 0.0,
         st.replays ? static_cast<double>(st.texture_matrices) / st.replays : 0.0,
+        st.replays ? static_cast<double>(st.post_rows) / st.replays : 0.0,
         s.desktop ?
             fmt::format(" | monitor {:.3f} Hz ({}{}), V-Sync {}, late ticks={}, waited for the "
                         "display={} (a refresh late {})",
@@ -1918,14 +1921,40 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
   for (u32 g = 0; g < draw.tex_gens; ++g)
     projective |= (IsSpatialTextureProjection(own_block.xfmem_pack1[g][0]) ? 1u : 0u) << g;
   const size_t texture_rows = static_cast<size_t>(draw.tex_gens) * 3;
-  bool blended_textures = false;
-  for (u32 g = 0; g < draw.tex_gens && partner_block && !blended_textures; ++g)
+  // The generations whose texture matrices blend, and the dual-texture post matrices they go
+  // through, when those changed too (PostMatrixRowsToBlend).
+  u32 texture_blend = 0;
+  u64 post_rows = 0;
+  if (partner_block && projective != 0)
   {
-    blended_textures =
-        ((projective >> g) & 1) != 0 && !std::equal(own_block.texmatrices.begin() + g * 3,
-                                                    own_block.texmatrices.begin() + g * 3 + 3,
-                                                    partner_block->texmatrices.begin() + g * 3);
+    for (u32 g = 0; g < draw.tex_gens; ++g)
+    {
+      if (((projective >> g) & 1) != 0 && !std::equal(own_block.texmatrices.begin() + g * 3,
+                                                      own_block.texmatrices.begin() + g * 3 + 3,
+                                                      partner_block->texmatrices.begin() + g * 3))
+      {
+        texture_blend |= 1u << g;
+      }
+    }
+    if (texture_blend != 0 && partner_block->xfmem_dualTexInfo != own_block.xfmem_dualTexInfo)
+    {
+      texture_blend = 0;
+    }
+    else if (texture_blend != 0 && own_block.xfmem_dualTexInfo != 0)
+    {
+      std::array<u32, 8> previous_info{}, current_info{};
+      for (u32 g = 0; g < draw.tex_gens; ++g)
+      {
+        previous_info[g] = partner_block->xfmem_pack1[g][1];
+        current_info[g] = own_block.xfmem_pack1[g][1];
+      }
+      post_rows = PostMatrixRowsToBlend(
+          std::span(previous_info).first(draw.tex_gens),
+          std::span(current_info).first(draw.tex_gens), partner_block->posttransformmatrices,
+          own_block.posttransformmatrices, projective, &texture_blend);
+    }
   }
+  const bool blended_textures = texture_blend != 0;
   const s32 projection_partner = blended_projection ? draw.partner_vs_block : -1;
   const s32 texture_partner = blended_textures ? draw.partner_vs_block : -1;
   s_state.stats.texture_blends += blended_textures ? 1 : 0;
@@ -1966,7 +1995,15 @@ void DrawRetained(const Frame& frame, const RetainedDraw& draw, const EyeRowSet*
       {
         s_state.stats.texture_matrices += BlendTextureMatrices(
             std::span(partner_block->texmatrices).first(texture_rows),
-            std::span(block.texmatrices).first(texture_rows), projective, weight);
+            std::span(block.texmatrices).first(texture_rows), texture_blend, weight);
+        s_state.stats.post_rows += std::popcount(post_rows);
+        const float w = std::clamp(weight, 0.0f, 1.0f);
+        for (u64 mask = post_rows; mask != 0; mask &= mask - 1)
+        {
+          const size_t r = static_cast<size_t>(std::countr_zero(mask));
+          block.posttransformmatrices[r] =
+              LerpRow(partner_block->posttransformmatrices[r], block.posttransformmatrices[r], w);
+        }
       }
       if (block_camera)
         ApplyCameraToProjection(&block, *block_camera);

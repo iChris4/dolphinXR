@@ -108,6 +108,21 @@ bool IsSpatialTextureProjection(u32 tex_mtx_info);
 // wraps. So does a matrix that is not finite. Returns the matrices blended.
 u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, u32 projective,
                          float weight);
+// The dual-texture post matrices (VertexShaderConstants::posttransformmatrices, 64 rows) that
+// blended texture matrices go through, when they changed too: they blend with them. A game can
+// split a projection fixed in the world differently each frame: Skyward Sword's tree shadows are
+// the draw's view in the texture matrix, and the inverse view and the shadow texture's projection
+// in the post matrix. The texture matrix alone at the previous frame's, through the current post
+// matrix, turned the shadows about the view. Both blended give each frame's projection at its
+// weight, and between them a deviation of the order of the product of their changes.
+// info: each generation's XF postMtxInfo in the two frames (its first row in bits 0-5).
+// *blend: the generations whose texture matrices blend. movable: those that may move between the
+// frames (blend's candidates). A generation whose post matrix changed but is also read by a
+// generation that may not move (a texture animation), or that read another post matrix in the
+// previous frame, keeps the frame's: its bit is cleared. Returns the rows to blend (bit r: row r).
+u64 PostMatrixRowsToBlend(std::span<const u32> previous_info, std::span<const u32> current_info,
+                          std::span<const Row> previous_post, std::span<const Row> current_post,
+                          u32 movable, u32* blend);
 
 // The constant-velocity guess of the next frame's transform (matching only, never drawn).
 Affine ExtrapolateAffine(const Affine& previous, const Affine& current);

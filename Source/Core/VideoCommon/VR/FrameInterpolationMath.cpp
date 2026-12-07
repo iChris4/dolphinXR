@@ -422,6 +422,58 @@ u32 BlendTextureMatrices(std::span<const Row> previous, std::span<Row> current, 
   return blended;
 }
 
+u64 PostMatrixRowsToBlend(std::span<const u32> previous_info, std::span<const u32> current_info,
+                          std::span<const Row> previous_post, std::span<const Row> current_post,
+                          u32 movable, u32* blend)
+{
+  const size_t gens = std::min<size_t>(current_info.size(), 32);
+  const auto rows_of = [&](size_t g) {
+    // The shader reads the rows modulo 64 (VertexShaderGen).
+    const u32 first = current_info[g] & 0x3f;
+    return (1ull << first) | (1ull << ((first + 1) & 0x3f)) | (1ull << ((first + 2) & 0x3f));
+  };
+  if (previous_info.size() != current_info.size() || previous_post.size() < 64 ||
+      current_post.size() < 64)
+  {
+    *blend = 0;
+    return 0;
+  }
+  u64 rows = 0;
+  for (size_t g = 0; g < gens; ++g)
+  {
+    if (((*blend >> g) & 1) == 0)
+      continue;
+    if (previous_info[g] != current_info[g])
+    {
+      *blend &= ~(1u << g);
+      continue;
+    }
+    const u64 own = rows_of(g);
+    bool changed = false, finite = true;
+    for (u64 mask = own; mask != 0; mask &= mask - 1)
+    {
+      const size_t r = static_cast<size_t>(std::countr_zero(mask));
+      for (size_t c = 0; c < 4; ++c)
+      {
+        finite = finite && std::isfinite(previous_post[r][c]) && std::isfinite(current_post[r][c]);
+        changed = changed || previous_post[r][c] != current_post[r][c];
+      }
+    }
+    if (!changed)
+      continue;
+    bool shared_with_fixed = false;
+    for (size_t h = 0; h < gens && !shared_with_fixed; ++h)
+      shared_with_fixed = ((movable >> h) & 1) == 0 && (rows_of(h) & own) != 0;
+    if (!finite || shared_with_fixed)
+    {
+      *blend &= ~(1u << g);
+      continue;
+    }
+    rows |= own;
+  }
+  return rows;
+}
+
 Affine ExtrapolateAffine(const Affine& previous, const Affine& current)
 {
   Affine r;

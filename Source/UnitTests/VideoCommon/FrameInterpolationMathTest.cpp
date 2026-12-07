@@ -813,6 +813,101 @@ TEST(FrameInterpolationTextures, AnimatedTexturesAreNotProjections)
   EXPECT_FALSE(IsSpatialTextureProjection(0x122));
 }
 
+// Skyward Sword's tree shadows: a projection fixed in the world, split each frame between the
+// texture matrix (the draw's view) and the dual-texture post matrix (the inverse view and the
+// projection onto the shadow texture). The view turned 4 degrees in the texture matrix between the
+// frames: with the current post matrix the shadows turned about the view and flickered; blended
+// with it, they stay where the world has them.
+TEST(FrameInterpolationTextures, PostMatricesBlendWithTheirTextureMatrices)
+{
+  using Rows = std::vector<std::array<float, 4>>;
+  const auto view = [](float c, float s, std::array<float, 3> t) {
+    return Rows{{c, 0, s, t[0]}, {0, 1, 0, t[1]}, {-s, 0, c, t[2]}};
+  };
+  // The world (x, z) onto the shadow texture, 36000 units across.
+  const float a = 2.8e-5f;
+  const Rows world = {{a, 0, 0, 0.5f}, {0, 0, a, 0.5f}, {0, 0, 0, 1}};
+  // The post matrix the game pairs with a texture matrix: world * inverse(view).
+  const auto post_of = [&](const Rows& m) {
+    Rows p(64, Row{});
+    for (size_t r = 0; r < 3; ++r)
+    {
+      float w = world[r][3];
+      for (size_t c = 0; c < 3; ++c)
+      {
+        // Row r of world's 3x3 times the transposed rotation.
+        p[r][c] = world[r][0] * m[c][0] + world[r][1] * m[c][1] + world[r][2] * m[c][2];
+        w -= p[r][c] * m[c][3];
+      }
+      p[r][3] = w;
+    }
+    return p;
+  };
+  const Rows previous = view(0.74230f, 0.67006f, {-4888.999f, -901.082f, -441.318f});
+  const Rows current = view(0.68762f, 0.72607f, {-4897.875f, -901.198f, -59.299f});
+  const Rows previous_post = post_of(previous);
+  const Rows current_post = post_of(current);
+  // Where a world point lands on the shadow texture through the matrices, and its distance from
+  // where the world has it.
+  const auto error = [&](const Rows& m, const Rows& p) {
+    double worst = 0.0;
+    for (const auto& point : {std::array<float, 3>{0, 0, 0}, std::array<float, 3>{5000, 900, 0},
+                              std::array<float, 3>{4500, 900, 1000}})
+    {
+      std::array<double, 3> v{};
+      for (size_t r = 0; r < 3; ++r)
+        v[r] = m[r][0] * point[0] + m[r][1] * point[1] + m[r][2] * point[2] + m[r][3];
+      for (size_t r = 0; r < 2; ++r)
+      {
+        const double s = p[r][0] * v[0] + p[r][1] * v[1] + p[r][2] * v[2] + p[r][3];
+        const double expected = world[r][0] * point[0] + world[r][2] * point[2] + world[r][3];
+        worst = std::max(worst, std::abs(s - expected));
+      }
+    }
+    return worst;
+  };
+
+  // Generation 0 reads post rows 0-2; both changed: they blend with the texture matrix.
+  const std::array<u32, 1> info = {0};
+  u32 blend = 0b1;
+  EXPECT_EQ(PostMatrixRowsToBlend(info, info, previous_post, current_post, 0b1, &blend), 0b111u);
+  EXPECT_EQ(blend, 0b1u);
+  for (const float weight : {0.0f, 0.5f})
+  {
+    Rows m = current;
+    Rows p = current_post;
+    BlendTextureMatrices(previous, m, blend, weight);
+    for (size_t r = 0; r < 3; ++r)
+      p[r] = LerpRow(previous_post[r], p[r], weight);
+    // An eighth of a texel of a 512 texture at most; the texture matrix alone: 4 texels at weight
+    // 0, 2 halfway.
+    EXPECT_LT(error(m, p), 2.5e-4) << weight;
+    Rows alone = current;
+    BlendTextureMatrices(previous, alone, blend, weight);
+    EXPECT_GT(error(alone, current_post), 1.0 / 512) << weight;
+  }
+
+  // The post matrix unchanged: the texture matrix blends alone.
+  blend = 0b1;
+  EXPECT_EQ(PostMatrixRowsToBlend(info, info, current_post, current_post, 0b1, &blend), 0u);
+  EXPECT_EQ(blend, 0b1u);
+  // Another post matrix, or normalized first, in the previous frame: the frame's matrices.
+  const std::array<u32, 1> other = {0x100};
+  blend = 0b1;
+  EXPECT_EQ(PostMatrixRowsToBlend(other, info, previous_post, current_post, 0b1, &blend), 0u);
+  EXPECT_EQ(blend, 0u);
+  // The rows also read by generation 1, a texture animation (not movable): the frame's matrices.
+  const std::array<u32, 2> shared = {0, 1};
+  blend = 0b1;
+  EXPECT_EQ(PostMatrixRowsToBlend(shared, shared, previous_post, current_post, 0b1, &blend), 0u);
+  EXPECT_EQ(blend, 0u);
+  // ... unless it may move too.
+  blend = 0b1;
+  EXPECT_EQ(PostMatrixRowsToBlend(shared, shared, previous_post, current_post, 0b11, &blend),
+            0b111u);
+  EXPECT_EQ(blend, 0b1u);
+}
+
 TEST(FrameInterpolationCamera, CutsAreJumpsNotTravel)
 {
   const Affine travel = Make(0, 1, {0, -5.5f, 13.0f});
