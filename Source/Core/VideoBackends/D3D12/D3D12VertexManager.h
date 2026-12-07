@@ -56,11 +56,14 @@ protected:
   // constants will be re-uploaded. false will be returned in this case, otherwise true.
   bool ReserveConstantStorage();
   void UploadAllConstants();
+  // The view the dynamic vertex loader reads the vertex stream buffer through.
+  void CreateVertexSRV(const DescriptorHandle& handle);
 
   // Binds a constant buffer slot and remembers its address for GetGXConstantAddresses.
   void SetGXConstantBuffer(u32 slot, D3D12_GPU_VIRTUAL_ADDRESS address);
   std::array<u64, 4> m_gx_constant_addresses{};
   bool m_uniform_buffer_grow_failed = false;
+  bool m_vertex_buffer_grow_failed = false;
 
   StreamBuffer m_vertex_stream_buffer;
   StreamBuffer m_index_stream_buffer;

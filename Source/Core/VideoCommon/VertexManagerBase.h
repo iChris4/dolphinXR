@@ -109,6 +109,11 @@ public:
   // two game frames and the replays between them, each replay uploading the vertex constants of
   // every moved draw again (Wind Waker at 120 Hz: about 65 MiB).
   static constexpr u32 RETAINING_UNIFORM_STREAM_BUFFER_SIZE = 256 * 1024 * 1024;
+  // The vertex stream buffer then: two game frames and the replays between them, each replay
+  // uploading the vertices of every mesh blended vertex by vertex again, and a batch's reserve
+  // (MAXVBUFFERSIZE) on top (Crash Bandicoot's Wizards and Lizards: 34 MiB kept). 128 MiB is the
+  // storage buffer range every Vulkan device supports: the dynamic vertex loader reads it as one.
+  static constexpr u32 RETAINING_VERTEX_STREAM_BUFFER_SIZE = 128 * 1024 * 1024;
 
   VertexManagerBase();
   virtual ~VertexManagerBase();
@@ -218,9 +223,10 @@ public:
   // VR frame interpolation (VR::FrameInterpolation): a backend that keeps a game frame's vertex,
   // index and constant data alive after the GPU used it, so the frame can be drawn again.
   virtual bool SupportsFrameRetention() const { return false; }
-  // Frame interpolation starts recording, with nothing retained: the uniform stream buffer grows
-  // to RETAINING_UNIFORM_STREAM_BUFFER_SIZE once (the GPU still reads the old one until the work
-  // recorded so far completes). It stays at that size.
+  // Frame interpolation starts recording, with nothing retained: the uniform and vertex stream
+  // buffers grow to RETAINING_UNIFORM_STREAM_BUFFER_SIZE and RETAINING_VERTEX_STREAM_BUFFER_SIZE
+  // once (the GPU still reads the old ones until the work recorded so far completes). They stay at
+  // that size.
   virtual void PrepareFrameRetention() {}
   // The next frame's data starts with the next allocation in each stream buffer.
   virtual void MarkRetainedFrameStart() {}

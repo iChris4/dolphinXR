@@ -79,15 +79,19 @@ bool VertexManager::Initialize()
     PanicAlertFmt("Failed to allocate descriptor for vertex srv");
     return false;
   }
+  CreateVertexSRV(m_vertex_srv);
 
+  UploadAllConstants();
+  return true;
+}
+
+void VertexManager::CreateVertexSRV(const DescriptorHandle& handle)
+{
   D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {DXGI_FORMAT_R32_UINT, D3D12_SRV_DIMENSION_BUFFER,
                                               D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
   srv_desc.Buffer.NumElements = m_vertex_stream_buffer.GetSize() / sizeof(u32);
   g_dx_context->GetDevice()->CreateShaderResourceView(m_vertex_stream_buffer.GetBuffer(), &srv_desc,
-                                                      m_vertex_srv.cpu_handle);
-
-  UploadAllConstants();
-  return true;
+                                                      handle.cpu_handle);
 }
 
 void VertexManager::ResetBuffer(u32 vertex_stride)
@@ -410,12 +414,38 @@ void VertexManager::SetGXConstantBuffer(u32 slot, D3D12_GPU_VIRTUAL_ADDRESS addr
 
 void VertexManager::PrepareFrameRetention()
 {
+  // The old buffers are destroyed once the command list being recorded completes.
+  if (!m_vertex_buffer_grow_failed &&
+      m_vertex_stream_buffer.GetSize() < RETAINING_VERTEX_STREAM_BUFFER_SIZE)
+  {
+    // The dynamic vertex loader reads the buffer through a view in a new descriptor: the bound one
+    // keeps the old buffer for the work recorded so far, and a new handle marks the binding dirty
+    // (Gfx::SetVertexBuffer).
+    DescriptorHandle srv = {};
+    if (g_dx_context->GetDescriptorHeapManager().Allocate(&srv) &&
+        m_vertex_stream_buffer.AllocateBuffer(RETAINING_VERTEX_STREAM_BUFFER_SIZE))
+    {
+      CreateVertexSRV(srv);
+      g_dx_context->DeferDescriptorDestruction(g_dx_context->GetDescriptorHeapManager(),
+                                               m_vertex_srv.index);
+      m_vertex_srv = srv;
+      INFO_LOG_FMT(VIDEO, "Frame interpolation: vertex buffer grown to {} MiB.",
+                   RETAINING_VERTEX_STREAM_BUFFER_SIZE >> 20);
+    }
+    else
+    {
+      if (srv)
+        g_dx_context->GetDescriptorHeapManager().Free(srv);
+      WARN_LOG_FMT(VIDEO, "Frame interpolation: the vertex buffer could not grow to {} MiB.",
+                   RETAINING_VERTEX_STREAM_BUFFER_SIZE >> 20);
+      m_vertex_buffer_grow_failed = true;
+    }
+  }
   if (m_uniform_buffer_grow_failed ||
       m_uniform_stream_buffer.GetSize() >= RETAINING_UNIFORM_STREAM_BUFFER_SIZE)
   {
     return;
   }
-  // The old buffer is destroyed once the command list being recorded completes.
   if (!m_uniform_stream_buffer.AllocateBuffer(RETAINING_UNIFORM_STREAM_BUFFER_SIZE))
   {
     WARN_LOG_FMT(VIDEO, "Frame interpolation: the uniform buffer could not grow to {} MiB.",

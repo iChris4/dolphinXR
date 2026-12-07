@@ -199,7 +199,7 @@ void VertexManager::CommitBuffer(u32 num_vertices, u32 vertex_stride, u32 num_in
   ADDSTAT(g_stats.this_frame.bytes_index_streamed, static_cast<int>(index_data_size));
 
   VKGfx::GetInstance()->RecordSetVertexBuffer(m_vertex_stream_buffer->GetBuffer(), 0,
-                                              VERTEX_STREAM_BUFFER_SIZE);
+                                              m_vertex_stream_buffer->GetCurrentSize());
   VKGfx::GetInstance()->RecordSetIndexBuffer(m_index_stream_buffer->GetBuffer(), 0,
                                              VK_INDEX_TYPE_UINT16);
   VulkanContext::AddPerfTiming(g_vulkan_context->GetPerfCounters().vertex_commit_us, perf_start_us);
@@ -477,6 +477,28 @@ bool VertexManager::SupportsFrameRetention() const
 
 void VertexManager::PrepareFrameRetention()
 {
+  // The old buffers are destroyed once the command buffer being recorded completes.
+  if (!m_vertex_buffer_grow_failed &&
+      m_vertex_stream_buffer->GetCurrentSize() < RETAINING_VERTEX_STREAM_BUFFER_SIZE)
+  {
+    std::unique_ptr<StreamBuffer> buffer =
+        StreamBuffer::Create(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             RETAINING_VERTEX_STREAM_BUFFER_SIZE);
+    if (buffer)
+    {
+      // The next batch reserves its vertices there (ResetBuffer) and binds it (CommitBuffer).
+      buffer->SetRetentionLostCallback(OnRetentionLost);
+      m_vertex_stream_buffer = std::move(buffer);
+      INFO_LOG_FMT(VIDEO, "Frame interpolation: vertex buffer grown to {} MiB.",
+                   RETAINING_VERTEX_STREAM_BUFFER_SIZE >> 20);
+    }
+    else
+    {
+      WARN_LOG_FMT(VIDEO, "Frame interpolation: the vertex buffer could not grow to {} MiB.",
+                   RETAINING_VERTEX_STREAM_BUFFER_SIZE >> 20);
+      m_vertex_buffer_grow_failed = true;
+    }
+  }
   if (m_uniform_buffer_grow_failed ||
       m_uniform_stream_buffer->GetCurrentSize() >= RETAINING_UNIFORM_STREAM_BUFFER_SIZE)
   {
@@ -492,7 +514,6 @@ void VertexManager::PrepareFrameRetention()
     return;
   }
   buffer->SetRetentionLostCallback(OnRetentionLost);
-  // The old buffer is destroyed once the command buffer being recorded completes.
   m_uniform_stream_buffer = std::move(buffer);
   INFO_LOG_FMT(VIDEO, "Frame interpolation: uniform buffer grown to {} MiB.",
                RETAINING_UNIFORM_STREAM_BUFFER_SIZE >> 20);
@@ -537,7 +558,7 @@ void VertexManager::BindRetainedGXStreams(u32 vertex_stride)
   // As CommitBuffer: the bindings span the whole buffers, a draw picks its data by base vertex and
   // base index (the stride is the pipeline's).
   VKGfx::GetInstance()->RecordSetVertexBuffer(m_vertex_stream_buffer->GetBuffer(), 0,
-                                              VERTEX_STREAM_BUFFER_SIZE);
+                                              m_vertex_stream_buffer->GetCurrentSize());
   VKGfx::GetInstance()->RecordSetIndexBuffer(m_index_stream_buffer->GetBuffer(), 0,
                                              VK_INDEX_TYPE_UINT16);
 }

@@ -77,5 +77,6 @@ protected:
   std::array<VkBufferView, NUM_TEXEL_BUFFER_FORMATS> m_texel_buffer_views = {};
   u32 m_uniform_buffer_reserve_size = 0;
   bool m_uniform_buffer_grow_failed = false;
+  bool m_vertex_buffer_grow_failed = false;
 };
 }  // namespace Vulkan
