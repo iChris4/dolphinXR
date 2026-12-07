@@ -305,6 +305,9 @@ struct RetainedDraw
   // A mesh the game moved itself made of sprites facing the camera (IsSpriteMesh): particles. Which
   // sprite is which is not known from one frame to the next, so they keep the game's frame.
   bool sprites = false;
+  // Locked to the camera (the same matrix in both frames' view space): the next frame expects it
+  // where it is in view space, not in the world.
+  bool camera_locked = false;
   // Blend::Proxy: whether position_pair holds its matrix's own motion (else it moved with the
   // camera alone).
   bool proxy_moved = false;
@@ -4262,6 +4265,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         draw.own_motions.clear();
         PrepareOwnMotions(frame, draw, partner, partner.transform, gate);
         draw.camera = -1;
+        draw.camera_locked = true;
         ++blended;
         placed[i] = true;
         draw.note = Note::CameraLocked;
@@ -4295,8 +4299,16 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // one; from a partner that had just appeared, with this step as its prediction: a fast draw
       // that just came into view blends from the next frame (without it, it had no step again
       // then, and was refused every frame).
-      const Affine partner_course =
-          AtPivot(partner_predicted ? previous_predictions[match[i]] : partner_transform, pivot);
+      // A partner locked to the camera was on its course where it was in view space: Rogue
+      // Leader's cloud tunnel, drawn around the camera 9 to 74 units away with the camera's
+      // rotation, is locked while the camera flies straight and turns as the camera does. Taken
+      // for still in the world, it jumped off course by the camera's step (3.8 units), and was
+      // drawn as in the frame with the camera's in-between motion: 3 units off at a quarter of the
+      // way, its clouds 59 levels off both frames.
+      const Affine partner_course = AtPivot(partner.camera_locked ? partner.transform :
+                                            partner_predicted     ? previous_predictions[match[i]] :
+                                                                    partner_transform,
+                                            pivot);
       // A character's part paired within its object (InterpolationScopes): its own part in both
       // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
       // two frames ago).
