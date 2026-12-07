@@ -1050,6 +1050,8 @@ struct SequenceSetup
 std::mutex s_sequence_mutex;
 std::shared_ptr<const SequenceSetup> s_sequence_setup;
 std::atomic<u64> s_sequence_generation{0};
+// GetSealedFrames.
+std::atomic<u64> s_sealed_frames{0};
 
 struct State
 {
@@ -6394,6 +6396,7 @@ void Seal(bool ends_frame)
     s.diagnostics_ready = true;
   if (frame.in_sequence)
     s.sequence_ready = true;
+  s_sealed_frames.fetch_add(1, std::memory_order_release);
   BeginRecording();
   UpdateAvailability();
   if (s.self_test && s.sealed_valid && now - s.last_self_test_dump_us >= LOG_INTERVAL_US)
@@ -6455,6 +6458,11 @@ bool WaitsForDisplay()
 bool IsActive()
 {
   return s_state.active;
+}
+
+u64 GetSealedFrames()
+{
+  return s_sealed_frames.load(std::memory_order_acquire);
 }
 
 void ServiceReplayRequest()

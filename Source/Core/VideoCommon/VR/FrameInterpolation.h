@@ -151,6 +151,9 @@ bool HasPendingRequest();
 bool WaitsForDisplay();
 // Interpolation runs (recording frames and answering requests). The video backend's thread.
 bool IsActive();
+// The frames sealed so far, each one a diagnostics sequence would have given (the numbering of
+// an issue report's recording/frames/). Any thread.
+u64 GetSealedFrames();
 
 // Present(): the headset is fed by replays, so the game's frame is not published.
 bool ReplacesNativePublish();

@@ -25,6 +25,9 @@
 #include "Core/IssueReport/RecordingFrames.h"
 #include "Core/IssueReport/Report.h"
 #include "Core/IssueReport/ReportCapture.h"
+#include "Core/System.h"
+#include "VideoCommon/PerformanceMetrics.h"
+#include "VideoCommon/VR/FrameInterpolation.h"
 
 namespace AgentServer
 {
@@ -333,19 +336,57 @@ ToolResult PlayReportTool(const ToolArgs& args)
   const IssueReport::PlaybackStatus started = IssueReport::GetPlaybackStatus();
   if (args.Has("frame"))
   {
-    // Frame by frame from the start savestate (still paused): frame 0 is the first one presented
-    // after it, as in recording/frames/.
+    // Frame by frame from the start savestate (still paused), numbered as in recording/frames/:
+    // the frames frame interpolation seals when it runs (render_report_frames takes them; the
+    // first frame after the load only starts its recording, and a frame step can run two), else
+    // the frames presented.
     const u32 frame = static_cast<u32>(std::clamp<s64>(args.GetInt("frame", 0), 0, 100000));
-    const u32 stepped = AdvanceFrames(frame + 1);
+    const bool by_seals = GetSystem().GetPerfMetrics().IsFrameInterpolationActive();
+    const u64 sealed_at_start = VR::FrameInterpolation::GetSealedFrames();
+    u32 played = 0;
+    u32 steps = 0;
+    bool cancelled = false;
+    while (played < frame + 1 && !IssueReport::GetPlaybackStatus().finished)
+    {
+      // A game that seals nothing (frame interpolation stopped meanwhile) still ends.
+      if (steps > 4 * (frame + 1) + 120)
+        break;
+      if (AdvanceFrames(1) != 1)
+      {
+        cancelled = true;
+        break;
+      }
+      ++steps;
+      played = by_seals ?
+                   static_cast<u32>(VR::FrameInterpolation::GetSealedFrames() - sealed_at_start) :
+                   steps;
+    }
     const IssueReport::PlaybackStatus status = IssueReport::GetPlaybackStatus();
-    std::string text =
-        stepped == frame + 1 ?
-            fmt::format("Played the recording of \"{}\" to its frame {} and paused: the screen "
-                        "shows recording/frames/{:06}.jpg. capture_frame with interpolation now "
-                        "draws frame {} and the pictures between them.",
-                        report.title, frame, frame, frame + 1) :
-            fmt::format("Stopped after {} of {} frames (the call was cancelled).", stepped,
-                        frame + 1);
+    const u32 reached = played == 0 ? 0 : played - 1;
+    std::string text;
+    if (cancelled)
+    {
+      text = fmt::format("Stopped at frame {} of {} (the call was cancelled).", reached, frame);
+    }
+    else if (played == 0)
+    {
+      text = "No frame was played.";
+    }
+    else
+    {
+      text = fmt::format(
+          "Played the recording of \"{}\" to its frame {} and paused: the screen shows "
+          "recording/frames/{:06}.jpg.{} capture_frame with interpolation now draws frame {} "
+          "and the pictures between {} and it (the game has begun the next frame, and the "
+          "capture's draws start with a frame: to look at the pictures after frame n, play to "
+          "frame n - 2).",
+          report.title, reached, reached,
+          reached != frame ? fmt::format(" (Frame {} was asked for: the last frame step ran "
+                                         "two frames.)",
+                                         frame) :
+                             std::string(),
+          reached + 3, reached + 2);
+    }
     if (status.finished)
       text += " The recording ran out before: the controllers have their live input again.";
     return ToolResult::Text(
@@ -577,7 +618,8 @@ void RegisterReportTools(ToolRegistry& registry, Server&)
                .Integer("frame",
                         "Stop at this frame of the recording instead (recording/frames/ "
                         "numbering, a pin's frame): steps there frame by frame and pauses. "
-                        "capture_frame then gives the next frame's draws and interpolation.",
+                        "capture_frame with interpolation then draws the third frame after it "
+                        "(to look at the pictures after a pin's frame n, play to n - 2).",
                         0, 100000)
                .Required({"report"})
                .Build(),
