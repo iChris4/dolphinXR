@@ -59,12 +59,14 @@ VertexManager::~VertexManager()
   DestroyTexelBufferViews();
 }
 
+// VR frame interpolation keeps whole frames in the vertex, index and uniform buffers.
+static void OnRetentionLost()
+{
+  g_vertex_manager->OnRetainedFramesLost();
+}
+
 bool VertexManager::Initialize()
 {
-  // VR frame interpolation keeps whole frames in the vertex, index and uniform buffers.
-  static constexpr StreamBuffer::RetentionLostCallback on_retention_lost = [] {
-    g_vertex_manager->OnRetainedFramesLost();
-  };
   if (!VertexManagerBase::Initialize())
     return false;
 
@@ -80,9 +82,9 @@ bool VertexManager::Initialize()
     PanicAlertFmt("Failed to allocate streaming buffers");
     return false;
   }
-  m_vertex_stream_buffer->SetRetentionLostCallback(on_retention_lost);
-  m_index_stream_buffer->SetRetentionLostCallback(on_retention_lost);
-  m_uniform_stream_buffer->SetRetentionLostCallback(on_retention_lost);
+  m_vertex_stream_buffer->SetRetentionLostCallback(OnRetentionLost);
+  m_index_stream_buffer->SetRetentionLostCallback(OnRetentionLost);
+  m_uniform_stream_buffer->SetRetentionLostCallback(OnRetentionLost);
 
   // The validation layer complains if max(offsets) + max(ubo_ranges) >= ubo_size.
   // To work around this we reserve the maximum buffer size at all times, but only commit
@@ -471,6 +473,36 @@ bool VertexManager::SupportsFrameRetention() const
 {
   // The recording worker submits command buffers on its own thread: not with the replays yet.
   return !VKGfx::GetInstance()->HasRecordingWorker();
+}
+
+void VertexManager::PrepareFrameRetention()
+{
+  if (m_uniform_buffer_grow_failed ||
+      m_uniform_stream_buffer->GetCurrentSize() >= RETAINING_UNIFORM_STREAM_BUFFER_SIZE)
+  {
+    return;
+  }
+  std::unique_ptr<StreamBuffer> buffer = StreamBuffer::Create(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                                              RETAINING_UNIFORM_STREAM_BUFFER_SIZE);
+  if (!buffer)
+  {
+    WARN_LOG_FMT(VIDEO, "Frame interpolation: the uniform buffer could not grow to {} MiB.",
+                 RETAINING_UNIFORM_STREAM_BUFFER_SIZE >> 20);
+    m_uniform_buffer_grow_failed = true;
+    return;
+  }
+  buffer->SetRetentionLostCallback(OnRetentionLost);
+  // The old buffer is destroyed once the command buffer being recorded completes.
+  m_uniform_stream_buffer = std::move(buffer);
+  INFO_LOG_FMT(VIDEO, "Frame interpolation: uniform buffer grown to {} MiB.",
+               RETAINING_UNIFORM_STREAM_BUFFER_SIZE >> 20);
+
+  // Every binding moves to the new buffer: the GX blocks are uploaded again, a custom block not
+  // uploaded again keeps its range.
+  UploadAllConstants();
+  RestoreGXConstantBindings();
+  VKGfx::GetInstance()->RecordSetUtilityUniformBuffer(m_uniform_stream_buffer->GetBuffer(), 0,
+                                                      sizeof(VertexShaderConstants));
 }
 
 void VertexManager::MarkRetainedFrameStart()

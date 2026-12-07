@@ -105,6 +105,10 @@ public:
   static constexpr u32 INDEX_STREAM_BUFFER_SIZE = 8 * 1024 * 1024;
   static constexpr u32 UNIFORM_STREAM_BUFFER_SIZE = 64 * 1024 * 1024;
   static constexpr u32 TEXEL_STREAM_BUFFER_SIZE = 16 * 1024 * 1024;
+  // The uniform stream buffer once VR frame interpolation runs (PrepareFrameRetention): it keeps
+  // two game frames and the replays between them, each replay uploading the vertex constants of
+  // every moved draw again (Wind Waker at 120 Hz: about 65 MiB).
+  static constexpr u32 RETAINING_UNIFORM_STREAM_BUFFER_SIZE = 256 * 1024 * 1024;
 
   VertexManagerBase();
   virtual ~VertexManagerBase();
@@ -214,6 +218,10 @@ public:
   // VR frame interpolation (VR::FrameInterpolation): a backend that keeps a game frame's vertex,
   // index and constant data alive after the GPU used it, so the frame can be drawn again.
   virtual bool SupportsFrameRetention() const { return false; }
+  // Frame interpolation starts recording, with nothing retained: the uniform stream buffer grows
+  // to RETAINING_UNIFORM_STREAM_BUFFER_SIZE once (the GPU still reads the old one until the work
+  // recorded so far completes). It stays at that size.
+  virtual void PrepareFrameRetention() {}
   // The next frame's data starts with the next allocation in each stream buffer.
   virtual void MarkRetainedFrameStart() {}
   // The frame being recorded becomes the oldest one kept; the one before it is released.

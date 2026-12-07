@@ -27,6 +27,7 @@ public:
                          TexelBufferFormat palette_format, u32* out_palette_offset) override;
 
   bool SupportsFrameRetention() const override { return true; }
+  void PrepareFrameRetention() override;
   void MarkRetainedFrameStart() override;
   void SealRetainedFrame() override;
   void ClearRetainedFrames() override;
@@ -59,6 +60,7 @@ protected:
   // Binds a constant buffer slot and remembers its address for GetGXConstantAddresses.
   void SetGXConstantBuffer(u32 slot, D3D12_GPU_VIRTUAL_ADDRESS address);
   std::array<u64, 4> m_gx_constant_addresses{};
+  bool m_uniform_buffer_grow_failed = false;
 
   StreamBuffer m_vertex_stream_buffer;
   StreamBuffer m_index_stream_buffer;

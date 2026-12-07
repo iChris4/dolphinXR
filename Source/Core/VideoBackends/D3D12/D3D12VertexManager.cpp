@@ -408,6 +408,27 @@ void VertexManager::SetGXConstantBuffer(u32 slot, D3D12_GPU_VIRTUAL_ADDRESS addr
   m_gx_constant_addresses[slot] = address;
 }
 
+void VertexManager::PrepareFrameRetention()
+{
+  if (m_uniform_buffer_grow_failed ||
+      m_uniform_stream_buffer.GetSize() >= RETAINING_UNIFORM_STREAM_BUFFER_SIZE)
+  {
+    return;
+  }
+  // The old buffer is destroyed once the command list being recorded completes.
+  if (!m_uniform_stream_buffer.AllocateBuffer(RETAINING_UNIFORM_STREAM_BUFFER_SIZE))
+  {
+    WARN_LOG_FMT(VIDEO, "Frame interpolation: the uniform buffer could not grow to {} MiB.",
+                 RETAINING_UNIFORM_STREAM_BUFFER_SIZE >> 20);
+    m_uniform_buffer_grow_failed = true;
+    return;
+  }
+  INFO_LOG_FMT(VIDEO, "Frame interpolation: uniform buffer grown to {} MiB.",
+               RETAINING_UNIFORM_STREAM_BUFFER_SIZE >> 20);
+  // Every constant buffer slot moves to the new buffer.
+  UploadAllConstants();
+}
+
 void VertexManager::MarkRetainedFrameStart()
 {
   m_vertex_stream_buffer.MarkRetentionFrameStart();

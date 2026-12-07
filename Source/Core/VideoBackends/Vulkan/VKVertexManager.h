@@ -33,6 +33,7 @@ public:
   // VR frame interpolation (as in the D3D12 backend). A constant block's "address" is its offset in
   // the uniform stream buffer with its size in the upper 32 bits (never 0: blocks are not empty).
   bool SupportsFrameRetention() const override;
+  void PrepareFrameRetention() override;
   void MarkRetainedFrameStart() override;
   void SealRetainedFrame() override;
   void ClearRetainedFrames() override;
@@ -75,5 +76,6 @@ protected:
   std::unique_ptr<StreamBuffer> m_texel_stream_buffer;
   std::array<VkBufferView, NUM_TEXEL_BUFFER_FORMATS> m_texel_buffer_views = {};
   u32 m_uniform_buffer_reserve_size = 0;
+  bool m_uniform_buffer_grow_failed = false;
 };
 }  // namespace Vulkan

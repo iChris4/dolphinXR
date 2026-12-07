@@ -18,6 +18,7 @@ public:
   StreamBuffer();
   ~StreamBuffer();
 
+  // Also replaces a buffer already allocated: everything in it is dropped, retention included.
   bool AllocateBuffer(u32 size);
 
   ID3D12Resource* GetBuffer() const { return m_buffer; }

@@ -43,25 +43,48 @@ bool StreamBuffer::AllocateBuffer(u32 size)
                                              D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                                              D3D12_RESOURCE_FLAG_NONE};
 
+  ID3D12Resource* buffer = nullptr;
   HRESULT hr = g_dx_context->GetDevice()->CreateCommittedResource(
       &heap_properties, D3D12_HEAP_FLAG_NONE, &resource_desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-      nullptr, IID_PPV_ARGS(&m_buffer));
+      nullptr, IID_PPV_ARGS(&buffer));
   ASSERT_MSG(VIDEO, SUCCEEDED(hr), "Failed to allocate buffer of size {}: {}", size,
              DX12HRWrap(hr));
   if (FAILED(hr))
     return false;
 
   static const D3D12_RANGE read_range = {};
-  hr = m_buffer->Map(0, &read_range, reinterpret_cast<void**>(&m_host_pointer));
+  u8* host_pointer = nullptr;
+  hr = buffer->Map(0, &read_range, reinterpret_cast<void**>(&host_pointer));
   ASSERT_MSG(VIDEO, SUCCEEDED(hr), "Failed to map buffer of size {}: {}", size, DX12HRWrap(hr));
   if (FAILED(hr))
+  {
+    buffer->Release();
     return false;
+  }
 
+  // A buffer replaced while running (VR frame interpolation grows the uniform buffer): the GPU may
+  // read it until the command list being recorded completes.
+  if (m_buffer)
+  {
+    const D3D12_RANGE written_range = {0, m_size};
+    m_buffer->Unmap(0, &written_range);
+    g_dx_context->DeferResourceDestruction(m_buffer);
+    m_buffer->Release();
+  }
+
+  m_buffer = buffer;
+  m_host_pointer = host_pointer;
   m_size = size;
   m_gpu_pointer = m_buffer->GetGPUVirtualAddress();
   m_current_offset = 0;
   m_current_gpu_position = 0;
+  m_last_allocation_size = 0;
   m_tracked_fences.clear();
+  m_retained_start.reset();
+  m_frame_start.reset();
+  m_frame_start_pending = false;
+  m_releasing_start.reset();
+  m_releasing_fence = 0;
   return true;
 }
 

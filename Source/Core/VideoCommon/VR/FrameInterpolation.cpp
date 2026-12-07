@@ -1290,6 +1290,7 @@ void BeginRecording()
   s.recording_frame->Reset();
   s.recording_frame->in_sequence = CurrentSequence() != nullptr;
   s.recording = true;
+  g_vertex_manager->PrepareFrameRetention();
   g_vertex_manager->MarkRetainedFrameStart();
   // The first draw uploads every constant block again, inside the frame's retained data.
   VertexManagerBase::InvalidateConstants();
