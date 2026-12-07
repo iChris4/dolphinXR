@@ -4315,12 +4315,21 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
                                             partner_predicted     ? previous_predictions[match[i]] :
                                                                     partner_transform,
                                             pivot);
+      // A partner without a step of its own was still in the world, or it rode with the camera,
+      // where it was in view space: Need for Speed Carbon's car, which the camera follows at 100
+      // mph (2 units a frame, half a meter is 1.5), after a frame that was not paired (the one
+      // before it overflowed the retained buffers). Taken for still in the world, it jumped off
+      // course by the camera's step and was drawn as if it stood in the world: a quarter of the
+      // way, the camera three quarters of a step behind, it was drawn a step ahead.
+      const Affine view_course = AtPivot(partner.transform, pivot);
       // A character's part paired within its object (InterpolationScopes): its own part in both
       // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
       // two frames ago).
       const bool part = current_entries[i].named && character_of(draw) != nullptr;
-      const bool off_course =
-          draw.camera >= 0 && JumpedOffCourse(partner_at, partner_course, current_at, upm);
+      const bool off_course = draw.camera >= 0 &&
+                              JumpedOffCourse(partner_at, partner_course, current_at, upm) &&
+                              (partner_predicted || partner.camera_locked ||
+                               JumpedOffCourse(view_course, view_course, current_at, upm));
       frame.character_pairs += off_course && part ? 1 : 0;
       if (off_course && !part)
       {
