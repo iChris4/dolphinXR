@@ -215,12 +215,13 @@ enum class PairedBy : u8
   Family,
   Shape,
   Mesh,
+  Form,
   // A piece of a draw of the previous frame (SplitPieceOf).
   Piece,
   Other,
 };
-constexpr std::array<const char*, 9> PAIRED_BY_NAMES = {
-    "-", "combined", "geometry", "stable", "family", "shape", "mesh", "piece", "other"};
+constexpr std::array<const char*, 10> PAIRED_BY_NAMES = {
+    "-", "combined", "geometry", "stable", "family", "shape", "mesh", "form", "piece", "other"};
 
 // A GX draw as RenderDrawCall issued it. Its vertices, indices and constant blocks stay in the
 // backend's stream buffers (retention); its textures are kept by holding their cache entries.
@@ -269,6 +270,7 @@ struct RetainedDraw
   u64 family_id = 0;
   u64 shape_id = 0;
   u64 mesh_id = 0;
+  u64 form_id = 0;
   u64 rows_mask = 0;
   bool interpolable = false;
   // Orthographic, drawn as the game draws it (any such draw on a monitor; in VR, the render-target
@@ -3891,6 +3893,7 @@ PairedBy PairedByOf(const RetainedDraw& a, const RetainedDraw& b)
          same(a.family_id, b.family_id)     ? PairedBy::Family :
          same(a.shape_id, b.shape_id)       ? PairedBy::Shape :
          same(a.mesh_id, b.mesh_id)         ? PairedBy::Mesh :
+         same(a.form_id, b.form_id)         ? PairedBy::Form :
                                               PairedBy::Other;
 }
 
@@ -4040,6 +4043,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // count and topology say more than a matrix draw's.
       e.shape = IsViewSpaceMesh(d) ? d.shape_id : 0;
       e.mesh = d.mesh_id;
+      e.form = d.form_id;
       e.place_shape = d.shape_id;
       if (const u64 scope = ScopeKey(d); scope != 0 && named_scopes.contains(scope))
       {
@@ -4054,6 +4058,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.family = in_scope(e.family);
         e.shape = in_scope(d.shape_id);
         e.mesh = in_scope(e.mesh);
+        e.form = in_scope(e.form);
         e.place_shape = in_scope(e.place_shape);
       }
       // A pass into a texture told apart by its copy: its draws pair only within it (a cube map's
@@ -4067,6 +4072,7 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         e.family = in_pass(e.family);
         e.shape = in_pass(e.shape);
         e.mesh = in_pass(e.mesh);
+        e.form = in_pass(e.form);
         e.place_shape = in_pass(e.place_shape);
       }
       e.indexed = d.rows_mask != 0;
@@ -5331,6 +5337,7 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.stable_id = input.continued->stable;
   draw.rows_mask = input.continued->rows_mask;
   draw.mesh_id = input.continued->mesh;
+  draw.form_id = input.continued->form;
   AppendViewSpaceVertices(frame, draw, input);
   CopyModelPositions(frame, draw, input, false);
   MeasureModelBox(frame, draw, input, false);
@@ -5411,6 +5418,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.family_id = input.identity.family;
   draw.shape_id = input.identity.shape;
   draw.mesh_id = input.identity.mesh;
+  draw.form_id = input.identity.form;
   draw.rows_mask = input.identity.rows_mask;
   const VSBlock& vs = frame.vs_blocks[draw.vs_block];
   for (size_t r = 0; r < 3; ++r)

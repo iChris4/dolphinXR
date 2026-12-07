@@ -329,6 +329,10 @@ struct MatchEntry
   // The mesh alone, whatever the pipeline state and textures (0 = unknown): a character whose
   // material flashes (Kirby Air Ride's riders change every draw's state for a few frames).
   u64 mesh = 0;
+  // The pipeline state without the pixel shader, blending and depth state, with the textures, the
+  // size and the topology (0 = unknown): a mesh whose material changed while the game moved its
+  // vertex arrays, so that its mesh changed too (Need for Speed Carbon's car).
+  u64 form = 0;
   // The shape of any one-matrix draw, paired by only where its predecessor was expected (0 =
   // unknown): a sprite whose pose changed (Paper Mario's X-Nauts: another texture and another
   // quad width, so another mesh, at the same matrix).
@@ -347,20 +351,20 @@ struct MatchEntry
   bool named = false;
 };
 
-// For each current entry, the previous entry it continues, or -1. Six passes: the same draw
+// For each current entry, the previous entry it continues, or -1. Seven passes: the same draw
 // (combined), the same mesh (geometry), the same material (stable), then for one-matrix draws the
 // same family whatever the mesh's size, and the same shape whatever the textures (close partners
-// only, or a named draw within its object), and last the same mesh whatever its state and
-// textures, by their transforms; those three pair one-matrix draws of one scale only (a drawer's
-// front and its knob share a material). The passes run first for draws where their predecessor
-// was expected (in place, within float noise), keeping the pairs of another identity than the
-// full one, and one-matrix draws pair there by their shape too, last (a still sprite whose pose
-// changed is its own successor), then within a sixth of the
-// gate (close partners, whatever their identity), then within the gate for the draws that had no
-// close candidate. Within a group of look-alike draws: two to four, as many in both frames, are
-// assigned as a whole (the closest in total with the most even steps); else the closest transforms
-// pair first (a large group through a grid), or the submission order when there are as many in both
-// frames and it pairs them closer in total.
+// only, or a named draw within its object), then the same mesh whatever its state and textures,
+// and last the same form whatever its pixel shader, by their transforms; those four pair draws of
+// one scale only (a drawer's front and its knob share a material). The passes run first for draws
+// where their predecessor was expected (in place, within float noise), keeping the pairs of another
+// identity than the full one, and one-matrix draws pair there by their shape too, last (a still
+// sprite whose pose changed is its own successor), then within a sixth of the gate (close partners,
+// whatever their identity), then within the gate for the draws that had no close candidate. Within
+// a group of look-alike draws: two to four, as many in both frames, are assigned as a whole (the
+// closest in total with the most even steps); else the closest transforms pair first (a large group
+// through a grid), or the submission order when there are as many in both frames and it pairs them
+// closer in total.
 std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
                              std::span<const MatchEntry> current, const TranslationGate& gate);
 

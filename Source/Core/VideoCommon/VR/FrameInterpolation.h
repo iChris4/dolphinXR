@@ -65,6 +65,10 @@ struct DrawIdentity
   // The mesh alone (its vertices, their count and the topology), whatever the pipeline state and
   // textures: a character whose material flashes (Kirby Air Ride's riders).
   u64 mesh = 0;
+  // The pipeline state without the pixel shader, blending and depth state, with the textures, the
+  // size and the topology: a mesh whose material changes while its vertex arrays move (Need for
+  // Speed Carbon's car).
+  u64 form = 0;
 };
 
 // What RenderDrawCall knows about a draw, recorded after its uniforms and vertices were committed.

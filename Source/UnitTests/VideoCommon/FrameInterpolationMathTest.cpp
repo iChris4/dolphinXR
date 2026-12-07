@@ -1335,6 +1335,38 @@ TEST(FrameInterpolationMatch, AFlashingMaterialPairsByItsMesh)
   EXPECT_EQ(MatchFrames(previous, current, {}), (std::vector<s32>{-1, 1}));
 }
 
+// Need for Speed Carbon's car: the camera follows it, so its draws keep their view-space matrix.
+// Between two frames the game changes the car's TEV stages (every identity built on the pipeline
+// changes), and it moves its vertex arrays every frame (the mesh changes too): only the form, the
+// state without the pixel shader, holds. Without a partner the car was drawn as if it stood in the
+// world: a camera's step ahead in the in-between pictures.
+TEST(FrameInterpolationMatch, AMaterialChangeKeepsTheForm)
+{
+  const TranslationGate gate{9.0f, 0.25f};
+  const Affine car = Make(0, 0.35f, {0.006f, -1.693f, -4.794f});
+  const auto draw = [&car](u64 material, u64 arrays, u64 form, float dx) {
+    MatchEntry e = Entry(material * 10 + arrays, material * 10 + arrays + 1000, material, car);
+    e.transform[3] += dx;
+    e.family = material + 30;
+    e.mesh = arrays * 100 + form;
+    e.form = form;
+    return e;
+  };
+  // Three parts of the body with their own textures (three forms), in place and a little aside.
+  for (const float dx : {0.0f, 0.3f})
+  {
+    const std::vector<MatchEntry> previous = {draw(1, 1, 7, 0), draw(2, 1, 8, 0), draw(3, 1, 9, 0)};
+    const std::vector<MatchEntry> current = {draw(4, 2, 7, dx), draw(5, 2, 8, dx),
+                                             draw(6, 2, 9, dx)};
+    EXPECT_EQ(MatchFrames(previous, current, gate), (std::vector<s32>{0, 1, 2})) << dx;
+
+    // Another form (other textures or another size) is not the part.
+    std::vector<MatchEntry> other = current;
+    other[1].form = 10;
+    EXPECT_EQ(MatchFrames(previous, other, gate), (std::vector<s32>{0, -1, 2})) << dx;
+  }
+}
+
 // Chibi-Robo's drawers: the front and its knob share a material (one family), the knob's matrix a
 // quarter of the front's scale, 3 units apart. The camera pans by a little more than that: the
 // knob's previous place is the front's closest candidate. Another mesh of another scale is not

@@ -3694,6 +3694,18 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
       u64 state_id = XXH3_64bits_withSeed(&identity_config, sizeof(identity_config),
                                           static_cast<u64>(primitive_type));
       state_id = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), state_id);
+      // The state without the pixel shader, the blending and the depth state: a mesh whose
+      // material changes (Need for Speed Carbon's car changes its TEV stages between frames, and
+      // the game moves its vertex arrays every frame, so no other identity holds).
+      u64 form_state = XXH3_64bits_withSeed(&identity_config.vs_uid, sizeof(identity_config.vs_uid),
+                                            static_cast<u64>(primitive_type));
+      form_state =
+          XXH3_64bits_withSeed(&identity_config.gs_uid, sizeof(identity_config.gs_uid), form_state);
+      form_state = XXH3_64bits_withSeed(&identity_config.vertex_format,
+                                        sizeof(identity_config.vertex_format), form_state);
+      form_state = XXH3_64bits_withSeed(&identity_config.rasterization_state,
+                                        sizeof(identity_config.rasterization_state), form_state);
+      form_state = XXH3_64bits_withSeed(&xfmem.viewport, sizeof(xfmem.viewport), form_state);
       u64 texture_id = 0x51ED270B27u;
       for (u32 stage = 0; stage < 8; ++stage)
       {
@@ -3718,8 +3730,8 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
         // Its size: the vertices loaded, culled or not, else its indices. CPU culling drops the
         // strips that face away, so the index count of a mesh drawn in strips follows the view:
         // Kirby Air Ride's riders, skinned meshes, were left without a partner most frames.
-        const u64 pipeline_id =
-            combine(state_id, vertices != 0 ? static_cast<u64>(vertices) << 32 : indices);
+        const u64 size = vertices != 0 ? static_cast<u64>(vertices) << 32 : indices;
+        const u64 pipeline_id = combine(state_id, size);
         VR::FrameInterpolation::DrawIdentity id;
         id.stable = combine(combine(pipeline_id, texture_id), topology);
         id.combined = combine(id.stable, geometry);
@@ -3730,6 +3742,7 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
         id.mesh = vertices != 0 ?
                       combine(combine(combine(0x4D455348u, geometry), vertices), topology) :
                       0;
+        id.form = combine(combine(combine(form_state, texture_id), size), topology);
         return id;
       };
       // A batch Dolphin cut without a state change: the draw recorded before it goes on.

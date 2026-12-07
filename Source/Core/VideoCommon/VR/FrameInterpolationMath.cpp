@@ -1749,6 +1749,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     Family,
     Shape,
     Mesh,
+    Form,
     // In place only, last.
     PlaceShape
   };
@@ -1767,8 +1768,11 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     case Pass::Shape:
       return e.indexed ? 0 : e.shape;
     case Pass::Mesh:
-      // Last: a draw whose state changed for a few frames (a flash) is still its mesh.
+      // A draw whose state changed for a few frames (a flash) is still its mesh.
       return e.mesh;
+    case Pass::Form:
+      // Last: a draw whose material changed while its vertex arrays moved is still its form.
+      return e.form;
     case Pass::PlaceShape:
     default:
       return e.indexed ? 0 : e.place_shape;
@@ -1867,7 +1871,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     const TranslationGate& phase_gate =
         phase == Phase::InPlace ? in_place : (close_phase ? tight : gate);
     for (Pass pass : {Pass::Combined, Pass::Geometry, Pass::Stable, Pass::Family, Pass::Shape,
-                      Pass::Mesh, Pass::PlaceShape})
+                      Pass::Mesh, Pass::Form, Pass::PlaceShape})
     {
       // In place: not by the full identity (above); by a one-matrix draw's shape, only there.
       if ((phase == Phase::InPlace && pass == Pass::Combined) ||
@@ -1877,7 +1881,7 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
       }
       // Another mesh or material: one scale (EntryDistance).
       const bool same_scale = pass == Pass::Family || pass == Pass::Shape || pass == Pass::Mesh ||
-                              pass == Pass::PlaceShape;
+                              pass == Pass::Form || pass == Pass::PlaceShape;
       groups.clear();
       for (u32 i = 0; i < current.size(); ++i)
       {
