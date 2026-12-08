@@ -374,6 +374,11 @@ ShaderCode GenerateGeometryShaderCode(APIType api_type, const ShaderHostConfig& 
       out.Write("\t\tfloat4 row0 = " I_EYE_PROJ "[eye * 2 + 0];\n");
       out.Write("\t\tfloat4 row1 = " I_EYE_PROJ "[eye * 2 + 1];\n");
       out.Write("\t\tfloat4 zrow = " I_VR_EYE_Z "[eye];\n");
+      // A scene draw the game cuts with a window of its screen (Perfect Dark draws each room
+      // through its doorways, VR::GetVRSceneWindow): the planes through the game's camera
+      // and the window's edges, from the game's clip position. The world is cut where the console's
+      // scissor cut it, seen from each eye.
+      GenerateVRSceneScissorPlanes(out, "\t\t", "f.pos", true, "vr_clip");
       // Mirror the world X when the game's projection flips X (stereoparams.x = -1).
       // This must happen BEFORE the VR projection so the per-eye IPD offset (baked
       // into the projection rows' w component) is not affected — only the world
@@ -409,12 +414,12 @@ ShaderCode GenerateGeometryShaderCode(APIType api_type, const ShaderHostConfig& 
       if (host_config.backend_depth_clamp)
       {
         // GL enables GL_CLIP_DISTANCE0/1 globally and Vulkan always honors the GS
-        // ClipDistance builtin, so neutralize both planes — the VR-projected position
-        // no longer matches the console clip volume they encode (post-remap z >= 0
-        // makes -f.pos.z clip every vertex). D3D routes GS clipDist through TEXCOORD
-        // semantics (never clipped), so it keeps the original expressions.
+        // ClipDistance builtin, so they take the window planes' left and right (1.0 without a
+        // window): the VR-projected position no longer matches the console clip volume they
+        // encode (post-remap z >= 0 makes -f.pos.z clip every vertex). D3D routes GS clipDist
+        // through TEXCOORD semantics (never clipped), so it keeps the original expressions.
         if (api_type == APIType::Vulkan || api_type == APIType::OpenGL)
-          out.Write("\t\tf.clipDist0 = 1.0;\n\t\tf.clipDist1 = 1.0;\n");
+          out.Write("\t\tf.clipDist0 = vr_clip.x;\n\t\tf.clipDist1 = vr_clip.y;\n");
         else
           out.Write("\t\tf.clipDist0 = f.pos.z + f.pos.w;\n\t\tf.clipDist1 = -f.pos.z;\n");
       }

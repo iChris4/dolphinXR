@@ -895,6 +895,24 @@ TEST(VRFrameRegion, SceneDepthPlacementPutsADrawnPointBackWhereTheCameraSawIt)
       VR::CalculateVRSceneDepthPlacement(scene, scene_depth, ortho, draw, 342, 342).has_value());
 }
 
+TEST(VRFrameRegion, SceneScissorWindowIsAPortalNotTheViewportNorBars)
+{
+  // Wii64's viewport for an N64 picture: 640x480 at the EFB origin (342, 342).
+  const Viewport viewport = MakeViewport(342, 342, 640, 480);
+  // Perfect Dark's room seen through a doorway: a 6x82 box.
+  EXPECT_TRUE(VR::IsVRSceneScissorWindow(viewport, {708, 387, 713, 468}, 342, 342));
+  // A quarter of the picture (a split screen's player).
+  EXPECT_TRUE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(342, 342, 320, 240), 342, 342));
+  // The whole viewport, or more, and a pixel short on an edge: no window.
+  EXPECT_FALSE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(342, 342, 640, 480), 342, 342));
+  EXPECT_FALSE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(0, 0, 1024, 1024), 342, 342));
+  EXPECT_FALSE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(343, 342, 639, 480), 342, 342));
+  // Cinematic bars (the whole width, 85 % of the height) and the N64's own border (8 lines at the
+  // top and bottom): Remove Bars' business.
+  EXPECT_FALSE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(342, 378, 640, 408), 342, 342));
+  EXPECT_FALSE(VR::IsVRSceneScissorWindow(viewport, ScissorOf(342, 358, 640, 448), 342, 342));
+}
+
 TEST(VRFrameRegion, PaneClipFollowsTheDrawToTheSceneAndOpenEdgesStayOpen)
 {
   // A clip given in pane coordinates (identity remap) moved to a remap of half scale and an

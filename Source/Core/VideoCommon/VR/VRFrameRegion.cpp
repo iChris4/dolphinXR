@@ -10,6 +10,7 @@
 #include "Common/Logging/Log.h"
 #include "VideoCommon/BPMemory.h"
 #include "VideoCommon/VideoCommon.h"
+#include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/XFMemory.h"
 
 namespace VR
@@ -610,6 +611,48 @@ std::array<float, 4> CalculateVRPaneRect(const Viewport& viewport, int scissor_l
   rect[2] = std::max(rect[2], remap[3] - std::fabs(remap[1]));
   rect[3] = std::min(rect[3], remap[3] + std::fabs(remap[1]));
   return rect;
+}
+
+bool IsVRSceneScissorWindow(const Viewport& viewport, const VRScissor& scissor, int x_off,
+                            int y_off)
+{
+  // The viewport's pixels and the scissor's (its bottom-right corner inclusive), in EFB pixels.
+  const int vp_left =
+      static_cast<int>(std::lround(viewport.xOrig - std::fabs(viewport.wd))) - x_off;
+  const int vp_right =
+      static_cast<int>(std::lround(viewport.xOrig + std::fabs(viewport.wd))) - x_off;
+  const int vp_top = static_cast<int>(std::lround(viewport.yOrig - std::fabs(viewport.ht))) - y_off;
+  const int vp_bottom =
+      static_cast<int>(std::lround(viewport.yOrig + std::fabs(viewport.ht))) - y_off;
+  const int vp_width = vp_right - vp_left;
+  const int vp_height = vp_bottom - vp_top;
+  if (vp_width <= 0 || vp_height <= 0)
+    return false;
+  const int left = std::max(scissor.left - x_off, vp_left);
+  const int right = std::min(scissor.right - x_off + 1, vp_right);
+  const int top = std::max(scissor.top - y_off, vp_top);
+  const int bottom = std::min(scissor.bottom - y_off + 1, vp_bottom);
+  // A pixel of tolerance on each edge.
+  const bool cuts =
+      left > vp_left + 1 || right < vp_right - 1 || top > vp_top + 1 || bottom < vp_bottom - 1;
+  const bool bars = right - left >= vp_width * 9 / 10 && bottom - top >= vp_height / 2;
+  return cuts && !bars;
+}
+
+VRSceneWindow GetVRSceneWindow(const Viewport& viewport, const VRScissor& scissor, int x_off,
+                               int y_off)
+{
+  if (!IsVRSceneScissorWindow(viewport, scissor, x_off, y_off))
+    return VRSceneWindow::None;
+  const VRViewportClass vp_class = ClassifyVRViewport(viewport, scissor, x_off, y_off);
+  if (vp_class != VRViewportClass::MainScene && vp_class != VRViewportClass::Letterboxed)
+    return VRSceneWindow::None;
+  if (g_ActiveConfig.vr_open_scene_windows)
+    return VRSceneWindow::Open;
+  const bool four_planes =
+      (g_backend_info.api_type == APIType::Vulkan && g_backend_info.bSupportsDepthClamp) ||
+      g_backend_info.api_type == APIType::D3D;
+  return four_planes ? VRSceneWindow::Planes : VRSceneWindow::None;
 }
 
 std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int scissor_left,

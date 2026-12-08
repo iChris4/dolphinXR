@@ -451,6 +451,31 @@ void GenerateVRSceneDepthPlacement(ShaderCode& object, std::string_view indent, 
       indent, vp);
 }
 
+void GenerateVRSceneScissorPlanes(ShaderCode& object, std::string_view indent, std::string_view pos,
+                                  bool corrected, std::string_view clip)
+{
+  // The distances are linear in the vertex's view position, as is each eye's clip position: the
+  // triangles are cut exactly along the planes, whatever the eye sees them from.
+  object.Write("{0}if (" I_VR_PANE_CLIP ".x > -1.0e5)\n"
+               "{0}{{\n",
+               indent);
+  if (corrected)
+  {
+    object.Write("{0}  float2 vr_game_xy = ({1}.xy + {1}.w * " I_VR_PIXELCENTER
+                 ".xy) * sign(" I_VR_PIXELCENTER ".xy * float2(1.0, -1.0));\n",
+                 indent, pos);
+  }
+  else
+  {
+    object.Write("{0}  float2 vr_game_xy = {1}.xy;\n", indent, pos);
+  }
+  object.Write("{0}  {1} = float4(vr_game_xy.x - " I_VR_PANE_CLIP ".x * {2}.w, " I_VR_PANE_CLIP
+               ".y * {2}.w - vr_game_xy.x, vr_game_xy.y - " I_VR_PANE_CLIP
+               ".z * {2}.w, " I_VR_PANE_CLIP ".w * {2}.w - vr_game_xy.y);\n"
+               "{0}}}\n",
+               indent, clip, pos);
+}
+
 const char* GetInterpolationQualifier(bool msaa, bool ssaa, bool in_glsl_interface_block, bool in)
 {
   if (!msaa)

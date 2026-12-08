@@ -252,6 +252,23 @@ void SetScissorAndViewport(FramebufferManager* frame_buffer_manager, ScissorPos 
       scissor_bottom_right.x = static_cast<u32>(x_off + frame.left + frame.width - 1);
       scissor_bottom_right.y = static_cast<u32>(y_off + frame.top + frame.height - 1);
     }
+    else if (VR::GetVRSceneWindow(viewport, ToVRScissor(scissor_top_left, scissor_bottom_right),
+                                  x_off, y_off) != VR::VRSceneWindow::None)
+    {
+      // A scissor that cuts the 3D scene (a doorway's box: Perfect Dark draws each room through
+      // the portals it is seen by). Its EFB rectangle cut each eye's view at the wrong place, black
+      // bands that followed the head: the scissor opens to the viewport, and the shaders cut the
+      // scene at the window's edges from the game's camera (GeometryShaderManager), or nothing
+      // but depth does (OpenSceneWindows).
+      scissor_top_left.x = static_cast<u32>(
+          std::max(static_cast<int>(std::lround(viewport.xOrig - std::fabs(viewport.wd))), 0));
+      scissor_top_left.y = static_cast<u32>(
+          std::max(static_cast<int>(std::lround(viewport.yOrig - std::fabs(viewport.ht))), 0));
+      scissor_bottom_right.x = static_cast<u32>(
+          std::max(static_cast<int>(std::lround(viewport.xOrig + std::fabs(viewport.wd))) - 1, 0));
+      scissor_bottom_right.y = static_cast<u32>(
+          std::max(static_cast<int>(std::lround(viewport.yOrig + std::fabs(viewport.ht))) - 1, 0));
+    }
     else if (g_ActiveConfig.vr_remove_bars && g_ActiveConfig.vr_frame_size_from_xfb)
     {
       // Preserve the game's viewport so EFB readbacks (Trilogy blur and visors) keep

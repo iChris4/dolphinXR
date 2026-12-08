@@ -103,6 +103,9 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_SCENE_HUD_DEPTH,
             "game units; 2D draws over a 3D scene are placed in it at this depth, where the game's "
             "camera shows them (markers line up with what they mark); 0 on the virtual screen"),
+      Entry(Config::GFX_VR_OPEN_SCENE_WINDOWS,
+            "3D draws cut by a window of the screen (rooms seen through doorways) drawn whole, "
+            "hidden by depth alone; off: cut where the game's camera sees the window's edges"),
       Entry(Config::GFX_VR_SKIP_BACKGROUND_FILL),
       Entry(Config::GFX_VR_METROID_THERMAL_VISOR_FIX),
       Entry(Config::GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX),

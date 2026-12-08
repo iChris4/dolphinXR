@@ -245,6 +245,14 @@ void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::st
 void GenerateVRSceneDepthPlacement(ShaderCode& object, std::string_view indent,
                                    std::string_view vp);
 
+// VR, perspective route: a scene draw the game cuts with a window of its screen
+// (VR::GetVRSceneWindow; cvr_pane_clip is the window in the draw's NDC, open otherwise) gets
+// in <clip> the distances {left, right, bottom, top} to the planes through the game's camera and
+// the window's edges, from its game clip position <pos>. <corrected>: <pos> already had the VS's
+// pixel-centre correction (the GS), undone first.
+void GenerateVRSceneScissorPlanes(ShaderCode& object, std::string_view indent, std::string_view pos,
+                                  bool corrected, std::string_view clip);
+
 // We use the flag "centroid" to fix some MSAA rendering bugs. With MSAA, the
 // pixel shader will be executed for each pixel which has at least one passed sample.
 // So there may be rendered pixels where the center of the pixel isn't in the primitive.

@@ -137,6 +137,28 @@ std::array<float, 4> CalculateVRPaneRect(const Viewport& viewport, int scissor_l
                                          int scissor_top, int scissor_right, int scissor_bottom,
                                          int x_off, int y_off, const VRFrameRegion& frame);
 
+// A game scissor that cuts its 3D scene: a window of the viewport (a doorway's box: Perfect Dark
+// draws each room through the portals it is seen by), not the whole viewport nor a plausible bar
+// scissor (90 % of the viewport's width and half its height), which Remove Bars opens. In the eyes
+// its EFB rectangle cut each eye's view at the wrong place: black bands that followed the head.
+bool IsVRSceneScissorWindow(const Viewport& viewport, const VRScissor& scissor, int x_off,
+                            int y_off);
+
+// How a perspective draw of the 3D scene (MainScene or Letterboxed) that the game cuts with a
+// window of its screen (IsVRSceneScissorWindow) is drawn in the eyes. Its EFB scissor opens to the
+// viewport (BPFunctions), and:
+enum class VRSceneWindow
+{
+  None,    // Not such a draw, or OpenGL without OpenSceneWindows: the game's EFB scissor.
+  Planes,  // The shaders cut it with the planes through the game's camera and the window's edges
+           // (cvr_pane_clip = CalculateVRViewportClip): what the console shows, fixed in the
+           // world. Needs four clip planes: Vulkan with depth clamp, D3D.
+  Open,    // Nothing but depth hides it (OpenSceneWindows): the rooms seen through doorways are
+           // drawn whole, as the game sends them.
+};
+VRSceneWindow GetVRSceneWindow(const Viewport& viewport, const VRScissor& scissor, int x_off,
+                               int y_off);
+
 // What the console shows of an orthographic draw that the virtual screen places by its own NDC
 // (the identity pane remap): its viewport's NDC square cut by the game's scissor, as {left,
 // right, bottom, top} in that NDC (Y up). The virtual screen does not clip by itself: a menu's

@@ -464,6 +464,9 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\tfloat4 row0 = right_eye ? " I_EYE_PROJ "[2] : " I_EYE_PROJ "[0];\n");
   out.Write("\t\tfloat4 row1 = right_eye ? " I_EYE_PROJ "[3] : " I_EYE_PROJ "[1];\n");
   out.Write("\t\tfloat4 zrow = right_eye ? " I_VR_EYE_Z "[1] : " I_VR_EYE_Z "[0];\n");
+  // A scene draw cut by a window of the game's screen: planes through the game's camera, from
+  // its clip position here (o.pos, before the trailing pixel-centre fixups). See the GS path.
+  GenerateVRSceneScissorPlanes(out, "\t\t", "o.pos", false, "vr_pane_clip_dist");
   out.Write("\t\tfloat4 vp = {};\n", view_space_pos);
   // An orthographic draw put back in the scene (Scene handling) first. See the GS path.
   GenerateVRSceneDepthPlacement(out, "\t\t", "vp");

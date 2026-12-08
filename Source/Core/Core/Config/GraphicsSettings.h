@@ -322,6 +322,10 @@ extern const Info<float> GFX_VR_SKY_MAX_RELATIVE_OFFSET;
 // In a frame with a 3D scene, 2D draws are placed over it at this depth (game units), where the
 // game's camera shows them; 0: on the virtual screen.
 extern const Info<float> GFX_VR_SCENE_HUD_DEPTH;
+// The 3D draws a game cuts with a window of its screen are drawn whole, hidden by depth alone
+// (games that draw each room through its doorways: Perfect Dark). Off: cut by the planes
+// through the game's camera and the window's edges.
+extern const Info<bool> GFX_VR_OPEN_SCENE_WINDOWS;
 extern const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL;
 extern const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX;
 extern const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX;

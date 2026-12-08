@@ -451,6 +451,9 @@ struct VideoConfig final
   // at this depth (game units), where the game's camera shows their place on the screen: markers,
   // flares and crosshairs line up with what they mark (GFX_VR_SCENE_HUD_DEPTH; 0 = off).
   float vr_scene_hud_depth = 0.0f;
+  // The 3D draws a game cuts with a window of its screen are drawn whole
+  // (GFX_VR_OPEN_SCENE_WINDOWS, VR::GetVRSceneWindow).
+  bool vr_open_scene_windows = false;
   bool vr_metroid_thermal_visor_fix = false;  // Preserve thermal EFB copy layers for MP1 Vulkan
   bool vr_metroid_d3d_thermal_palette_fix = false;  // Layered MP1 thermal palette conversion on D3D11
   // Small EFB copies to RAM read where the left eye shows them (GFX_VR_GAZE_RAM_COPIES_*).

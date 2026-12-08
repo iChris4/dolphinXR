@@ -204,6 +204,7 @@ static void ClearAppliedVRSettings(bool emulation_started)
   ClearAppliedVRSetting("SkyboxMaxOffset", Config::GFX_VR_SKYBOX_MAX_OFFSET);
   ClearAppliedVRSetting("SkyMaxRelativeOffset", Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET);
   ClearAppliedVRSetting("SceneHUDDepth", Config::GFX_VR_SCENE_HUD_DEPTH);
+  ClearAppliedVRSetting("OpenSceneWindows", Config::GFX_VR_OPEN_SCENE_WINDOWS);
   ClearAppliedVRSetting("SkipBackgroundFill", Config::GFX_VR_SKIP_BACKGROUND_FILL);
   ClearAppliedVRSetting("MetroidThermalVisorFix", Config::GFX_VR_METROID_THERMAL_VISOR_FIX);
   ClearAppliedVRSetting("MetroidD3DThermalPaletteFix",
@@ -324,6 +325,7 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
   ApplyVRSetting(values, "SkyboxMaxOffset", Config::GFX_VR_SKYBOX_MAX_OFFSET);
   ApplyVRSetting(values, "SkyMaxRelativeOffset", Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET);
   ApplyVRSetting(values, "SceneHUDDepth", Config::GFX_VR_SCENE_HUD_DEPTH);
+  ApplyVRSetting(values, "OpenSceneWindows", Config::GFX_VR_OPEN_SCENE_WINDOWS);
   ApplyVRSetting(values, "SkipBackgroundFill", Config::GFX_VR_SKIP_BACKGROUND_FILL);
   const bool has_d3d_thermal_palette_fix =
       values.find("MetroidD3DThermalPaletteFix") != values.end();

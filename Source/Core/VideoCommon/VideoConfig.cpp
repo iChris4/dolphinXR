@@ -295,6 +295,7 @@ void VideoConfig::Refresh()
   vr_skybox_max_offset = std::max(Config::Get(Config::GFX_VR_SKYBOX_MAX_OFFSET), 0.0f);
   vr_sky_max_relative_offset = std::max(Config::Get(Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET), 0.0f);
   vr_scene_hud_depth = std::max(Config::Get(Config::GFX_VR_SCENE_HUD_DEPTH), 0.0f);
+  vr_open_scene_windows = Config::Get(Config::GFX_VR_OPEN_SCENE_WINDOWS);
   vr_skip_background_fill = Config::Get(Config::GFX_VR_SKIP_BACKGROUND_FILL);
   vr_metroid_thermal_visor_fix = Config::Get(Config::GFX_VR_METROID_THERMAL_VISOR_FIX);
   vr_metroid_d3d_thermal_palette_fix =

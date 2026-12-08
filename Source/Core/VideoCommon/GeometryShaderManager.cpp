@@ -611,6 +611,24 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           }
         }
 
+        // A 3D scene draw the game cuts with a window of its screen (Perfect Dark draws each room
+        // through the doorways it is seen by): the shaders cut it with the planes through the
+        // game's camera and the window's edges, and BPFunctions opens the EFB scissor
+        // (VR::GetVRSceneWindow decides both). The EFB rectangle cut each eye's view at the wrong
+        // place: black bands that followed the head.
+        if (vr_rows && perspective && constants.stereoparams[3] == 1.0f)
+        {
+          const int x_off = bpmem.scissorOffset.x << 1;
+          const int y_off = bpmem.scissorOffset.y << 1;
+          if (VR::GetVRSceneWindow(xfmem.viewport, VR::GetVRScissor(), x_off, y_off) ==
+              VR::VRSceneWindow::Planes)
+          {
+            constants.vr_pane_clip =
+                VR::CalculateVRViewportClip(xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y,
+                                            bpmem.scissorBR.x, bpmem.scissorBR.y, x_off, y_off);
+          }
+        }
+
         if (vr_rows)
         {
           // Only the normal immersive-perspective route represents the game camera (and the draws
