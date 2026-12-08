@@ -142,18 +142,22 @@ enum class Note : u8
   // course, back where a look-alike was two frames ago, a motion the gate refused, blended.
   Wrap,
   Still,
-  // The same matrix in both frames' view space while the camera moved: it rides with the camera.
+  // The same matrix in both frames' view space while the camera moved: it rides with the camera;
+  // paired there past the gate and blended there.
   CameraLocked,
+  CameraLockedBlend,
   // The matrix turned the mesh onto itself (one of its symmetries): still.
   TurnedOntoItself,
   Jump,
   EveryOtherFrame,
   TooFar,
   Rigid,
-  // A palette: its rows did not pass the gate, still, blended.
+  // A palette: its rows did not pass the gate, still, blended; where it was in view space while
+  // the camera moved (it rides with the camera), blended there.
   PaletteTooFar,
   PaletteStill,
   Palette,
+  PaletteCameraLocked,
   // Moved as another draw with its matrix (MatrixMotions).
   SameMatrix,
   // A piece split off the draw next to it: from that draw's partner's matrix (SplitPieceOf).
@@ -195,6 +199,7 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "animation wrap",
     "still",
     "locked to the camera",
+    "locked to the camera, blended in view space",
     "turned onto itself",
     "jumped off course",
     "every other frame",
@@ -203,6 +208,7 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "palette refused by the gate",
     "palette still",
     "palette",
+    "palette locked to the camera",
     "same matrix as a blended draw",
     "a piece of its neighbour's partner",
     "another level of detail of an object of the previous frame",
@@ -4374,11 +4380,112 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     return entries;
   };
   const std::array<CopiedCentres, 2> copied_centres = FindCopiedCentres(previous, frame);
-  const std::vector<MatchEntry> previous_entries =
+  std::vector<MatchEntry> previous_entries =
       make_entries(previous, &previous_match, &previous_predictions, copied_centres[0]);
-  const std::vector<MatchEntry> current_entries =
+  std::vector<MatchEntry> current_entries =
       make_entries(frame, nullptr, nullptr, copied_centres[1]);
-  const std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate);
+  // Locked to the camera past the gate: a one-matrix draw where a draw of its mesh was in view
+  // space, while the camera's motion took that one further than the gate. Mario Power Tennis's
+  // versus screen draws the two players in front of the camera, which flies 42 units a frame over
+  // the court behind them: their heads, on matrices of their own, found no partner, or one of the
+  // other player's. Paired before the others, the nearest within the close reach in view space,
+  // and blended there (in_view). Only previous draws the camera's motion moved past the gate are
+  // looked at: none in most frames.
+  std::vector<s32> in_view(frame.draws.size(), -1);
+  {
+    const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
+    const auto key_of = [](const MatchEntry& e) {
+      return e.indexed ? 0 : e.geometry != 0 ? e.geometry : e.combined;
+    };
+    const auto at_point = [](const Affine& m, const RetainedDraw& d,
+                             const std::optional<std::array<float, 3>>& centre) {
+      const Affine at = AtPivot(m, centre ? *centre : d.pivot);
+      return std::array<float, 3>{at[3], at[7], at[11]};
+    };
+    std::vector<std::pair<u64, u32>> moved_away;
+    for (u32 p = 0; p < previous.draws.size(); ++p)
+    {
+      const RetainedDraw& d = previous.draws[p];
+      const u64 key = key_of(previous_entries[p]);
+      if (key == 0 || !previous_motion[p] || IsViewSpaceMesh(d))
+        continue;
+      const std::optional<std::array<float, 3>>& centre = copied_centres[0][p];
+      if (!gate.Allows(at_point(d.transform, d, centre),
+                       at_point(previous_transforms[p], d, centre)))
+      {
+        moved_away.emplace_back(key, p);
+      }
+    }
+    if (!moved_away.empty())
+    {
+      std::ranges::sort(moved_away);
+      // Scenery the camera swept past (a field of grass clumps alike) is no part riding with the
+      // camera: a mesh with more than a few such draws is left to the pairing below, which also
+      // keeps this from comparing every look-alike with every other.
+      constexpr size_t MAX_LOOK_ALIKES = 8;
+      {
+        size_t kept = 0;
+        for (size_t start = 0; start < moved_away.size();)
+        {
+          size_t end = start + 1;
+          while (end < moved_away.size() && moved_away[end].first == moved_away[start].first)
+            ++end;
+          if (end - start <= MAX_LOOK_ALIKES)
+          {
+            for (size_t k = start; k < end; ++k)
+              moved_away[kept++] = moved_away[k];
+          }
+          start = end;
+        }
+        moved_away.resize(kept);
+      }
+      std::vector<bool> taken(previous.draws.size(), false);
+      for (u32 i = 0; i < frame.draws.size(); ++i)
+      {
+        const RetainedDraw& d = frame.draws[i];
+        const u64 key = key_of(current_entries[i]);
+        if (key == 0 || d.camera < 0 || IsViewSpaceMesh(d))
+          continue;
+        const std::array<float, 3> now = at_point(d.transform, d, copied_centres[1][i]);
+        s32 best = -1;
+        double best_distance = std::numeric_limits<double>::infinity();
+        for (auto it = std::ranges::lower_bound(moved_away, std::pair<u64, u32>{key, 0});
+             it != moved_away.end() && it->first == key; ++it)
+        {
+          const u32 p = it->second;
+          const RetainedDraw& before = previous.draws[p];
+          const std::optional<std::array<float, 3>>& centre = copied_centres[0][p];
+          if (taken[p] || !tight.Allows(at_point(before.transform, before, centre), now) ||
+              gate.Allows(at_point(previous_transforms[p], before, centre), now))
+          {
+            continue;
+          }
+          const double distance = AffineDistanceSquared(before.transform, d.transform);
+          if (distance < best_distance)
+          {
+            best_distance = distance;
+            best = static_cast<s32>(p);
+          }
+        }
+        if (best < 0)
+          continue;
+        in_view[i] = best;
+        taken[best] = true;
+        // Out of the pairing below.
+        for (MatchEntry* e : {&current_entries[i], &previous_entries[best]})
+        {
+          e->combined = e->geometry = e->stable = e->family = 0;
+          e->shape = e->mesh = e->form = e->place_shape = 0;
+        }
+      }
+    }
+  }
+  std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate);
+  for (size_t i = 0; i < match.size(); ++i)
+  {
+    if (in_view[i] >= 0)
+      match[i] = in_view[i];
+  }
   for (size_t i = 0; i < current_entries.size(); ++i)
   {
     frame.named += current_entries[i].named ? 1 : 0;
@@ -4513,6 +4620,44 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         ++blended;
         placed[i] = true;
       }
+      continue;
+    }
+    if (draw.rows_mask == 0 && in_view[i] >= 0)
+    {
+      // Paired in view space (above): locked to the camera, blended there without the camera's
+      // motion; its pieces the game moved by their vertices from where they were in view space.
+      PrepareOwnMotions(frame, draw, partner, partner.transform, gate);
+      draw.camera = -1;
+      draw.camera_locked = true;
+      ++blended;
+      placed[i] = true;
+      ++frame.camera_locked;
+      draw.note = Note::CameraLocked;
+      const std::optional<Affine> undo =
+          previous_motion[match[i]] ? InvertAffine(*previous_motion[match[i]]) : std::nullopt;
+      if (!undo || Unmoved(partner.transform.data(), draw.transform.data()) ||
+          !PrepareAffinePair(partner.transform, draw.transform, gate, true, &draw.position_pair,
+                             PairPivot(partner.transform, draw.transform, draw.pivot)))
+      {
+        continue;
+      }
+      // The partner's normal rows were taken into this frame's view space with its matrix: back.
+      std::array<float4, 3> partner_rows = {partner_block.posnormalmatrix[3],
+                                            partner_block.posnormalmatrix[4],
+                                            partner_block.posnormalmatrix[5]};
+      TransformNormalRows(NormalTransform(*undo), partner_rows.data());
+      Affine normal{}, partner_normal{};
+      for (size_t r = 0; r < 3; ++r)
+      {
+        for (size_t c = 0; c < 3; ++c)
+        {
+          normal[r * 4 + c] = block.posnormalmatrix[3 + r][c];
+          partner_normal[r * 4 + c] = partner_rows[r][c];
+        }
+      }
+      draw.normal_blend = PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
+      draw.blend = Blend::Rigid;
+      draw.note = Note::CameraLockedBlend;
       continue;
     }
     if (draw.rows_mask == 0)
@@ -4698,7 +4843,66 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     }
     if (!rows_ok)
     {
-      draw.note = Note::PaletteTooFar;
+      // Locked to the camera: its matrices where they were in view space while the camera moved
+      // further than the gate (Mario Power Tennis's versus screen draws the two players in front of
+      // the camera, which flies 42 units a frame over the court behind them). Refused, they were
+      // drawn as in the frame with the camera's in-between motion, the players a camera step off
+      // and out of the picture. Blended in view space, without the camera's motion.
+      const Affine* const motion = previous_motion[match[i]];
+      const std::optional<Affine> undo =
+          draw.camera >= 0 && motion ? InvertAffine(*motion) : std::nullopt;
+      if (!undo)
+      {
+        draw.note = Note::PaletteTooFar;
+        continue;
+      }
+      VSBlock rows_in_view = previous_rows;
+      const Affine undo_normal = NormalTransform(*undo);
+      u64 rows_done = 0;
+      u32 normals_done = 0;
+      bool locked = true, rows_unmoved = true;
+      for (u64 mask = draw.rows_mask; mask != 0 && locked; mask &= mask - 1)
+      {
+        const u32 row = static_cast<u32>(std::countr_zero(mask));
+        if (row + 3 > 64)
+        {
+          locked = false;
+          break;
+        }
+        if ((rows_done & (u64{7} << row)) == 0)
+        {
+          rows_done |= u64{7} << row;
+          AffineToRows(MultiplyAffine(*undo, RowsToAffine(&rows_in_view.transformmatrices[row])),
+                       &rows_in_view.transformmatrices[row]);
+        }
+        const u32 normal_row = NormalRow(row);
+        if (normal_row + 3 <= 32 && (normals_done & (7u << normal_row)) == 0)
+        {
+          normals_done |= 7u << normal_row;
+          TransformNormalRows(undo_normal, &rows_in_view.normalmatrices[normal_row]);
+        }
+        locked = CanLerpMatrixRows(std::span(rows_in_view.transformmatrices).subspan(row, 3),
+                                   std::span(block.transformmatrices).subspan(row, 3), gate);
+        rows_unmoved =
+            rows_unmoved && Unmoved(RowsToAffine(&rows_in_view.transformmatrices[row]).data(),
+                                    RowsToAffine(&block.transformmatrices[row]).data());
+      }
+      if (!locked)
+      {
+        draw.note = Note::PaletteTooFar;
+        continue;
+      }
+      draw.camera = -1;
+      draw.camera_locked = true;
+      ++frame.camera_locked;
+      ++blended;
+      placed[i] = true;
+      draw.note = Note::PaletteCameraLocked;
+      if (rows_unmoved)
+        continue;
+      draw.blend = Blend::Palette;
+      draw.previous_vs_block = remapped_base + static_cast<u32>(remapped_blocks.size());
+      remapped_blocks.push_back(rows_in_view);
       continue;
     }
     bool unmoved = draw.camera >= 0;
