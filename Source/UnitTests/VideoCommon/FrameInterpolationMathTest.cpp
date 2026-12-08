@@ -2501,6 +2501,89 @@ TEST(FrameInterpolationSprites, TheStepAtTheSpriteAndTheBestLeader)
   EXPECT_NEAR((*best)[2], -4.0f, 1e-4f);
 }
 
+// F-Zero GX's smoke puffs in a replay whose camera flies ahead of the ship, looking back at it: one
+// to a draw, merged as the pieces of one draw along the engine's flame. Together they are wider
+// than the ship (4.3 units long), which leads nothing that large; one by one, the three that moved
+// with it (6 units between the frames) follow it, and a puff the trail left in the world stays.
+TEST(FrameInterpolationSprites, PuffsInPiecesFollowOneByOne)
+{
+  SpriteLeader ship;
+  ship.low = {-1.26f, -0.6f, -6.0f};
+  ship.high = {1.26f, 0.6f, -1.7f};
+  ship.now = Make(0, 1, {0, 0, -3.85f});
+  ship.before = Make(0, 1, {0, 0, -9.85f});
+  const std::vector<float> positions =
+      Sprites({{0, 0, -7}, {0, 0.2f, -9}, {0, 0.4f, -11}, {0, 0, -14}});
+  const std::vector<u32> counts = {4, 4, 4, 4};
+  const std::vector<MeshPieceSpan> pieces = SplitMeshPieces(positions, counts);
+  ASSERT_EQ(pieces.size(), 4u);
+  EXPECT_EQ(pieces[2].first, 8u);
+  EXPECT_EQ(pieces[2].count, 4u);
+  EXPECT_NEAR(pieces[1].centre[1], 0.2f, 1e-5f);
+  EXPECT_NEAR(pieces[1].centre[2], -9.0f, 1e-5f);
+  EXPECT_NEAR(pieces[1].radius, std::sqrt(0.5f), 1e-5f);
+
+  // The previous frame's puffs, in this frame's view space.
+  const std::vector<std::array<float, 3>> before = {
+      {0, 0, -13}, {0, 0.2f, -15}, {0, 0.4f, -17}, {0, 0, -14}};
+  for (size_t p = 0; p < 3; ++p)
+  {
+    const auto step = SpriteFollowStep(pieces[p].centre, pieces[p].radius, before, {&ship, 1});
+    ASSERT_TRUE(step) << p;
+    EXPECT_NEAR((*step)[0], 0.0f, 1e-4f);
+    EXPECT_NEAR((*step)[1], 0.0f, 1e-4f);
+    EXPECT_NEAR((*step)[2], 6.0f, 1e-4f);
+  }
+  EXPECT_FALSE(SpriteFollowStep(pieces[3].centre, pieces[3].radius, before, {&ship, 1}));
+
+  // As one, too large for the ship.
+  std::array<float, 3> low, high;
+  float radius;
+  MeshBox(positions, &low, &high, &radius);
+  const std::vector<std::array<float, 3>> before_whole = {{0, 0.15f, -14.75f}};
+  EXPECT_FALSE(SpriteFollowStep({0, 0.15f, -10.25f}, radius, before_whole, {&ship, 1}));
+
+  // Counts that do not add up, or an empty piece: no pieces.
+  EXPECT_TRUE(SplitMeshPieces(positions, std::vector<u32>{4, 4, 4}).empty());
+  EXPECT_TRUE(SplitMeshPieces(positions, std::vector<u32>{4, 4, 4, 8}).empty());
+  EXPECT_TRUE(SplitMeshPieces(positions, std::vector<u32>{4, 0, 4, 4, 4}).empty());
+}
+
+// F-Zero GX's ships in a replay switch to another level of detail as they go away from the camera:
+// the new object continues the previous one predicted at its place. The gate: base 3 x 48 units
+// per meter, its close reach a sixth of it (24 units here).
+TEST(FrameInterpolationLevelOfDetail, ASwitchedShipContinuesThePreviousOne)
+{
+  const TranslationGate gate{144.0f, 0.25f};
+  // The red ship, expected at (-1.4, 3.2, -39.9), drawn at (-1.9, 3.5, -40.8) with other draws; a
+  // ship that left far away.
+  const std::vector<Affine> before = {Make(10, 1, {-1.39f, 3.22f, -39.87f}),
+                                      Make(0, 1, {60, 66, -216})};
+  const std::vector<Affine> now = {Make(12, 1, {-1.94f, 3.54f, -40.78f})};
+  EXPECT_EQ(PairSwitchedObjects(now, before, gate), std::vector<s32>{0});
+
+  // Two previous objects as near: neither.
+  const std::vector<Affine> twins = {Make(10, 1, {-1.0f, 3.2f, -39.9f}),
+                                     Make(10, 1, {-2.5f, 3.2f, -39.9f})};
+  EXPECT_EQ(PairSwitchedObjects(now, twins, gate), std::vector<s32>{-1});
+  // Out of the close reach, turned half a turn, or twice as large: not the same object.
+  EXPECT_EQ(PairSwitchedObjects(now, std::vector<Affine>{Make(10, 1, {30, 3.2f, -39.9f})}, gate),
+            std::vector<s32>{-1});
+  EXPECT_EQ(
+      PairSwitchedObjects(now, std::vector<Affine>{Make(190, 1, {-1.4f, 3.2f, -39.9f})}, gate),
+      std::vector<s32>{-1});
+  EXPECT_EQ(PairSwitchedObjects(now, std::vector<Affine>{Make(10, 2, {-1.4f, 3.2f, -39.9f})}, gate),
+            std::vector<s32>{-1});
+  // Two new objects nearest to one previous object: neither continues it.
+  const std::vector<Affine> two_now = {Make(10, 1, {-1.9f, 3.5f, -40.8f}),
+                                       Make(10, 1, {-0.9f, 3.5f, -40.8f})};
+  EXPECT_EQ(PairSwitchedObjects(two_now, std::vector<Affine>{before[0]}, gate),
+            (std::vector<s32>{-1, -1}));
+  // Nothing to pair.
+  EXPECT_TRUE(PairSwitchedObjects({}, before, gate).empty());
+  EXPECT_EQ(PairSwitchedObjects(now, {}, gate), std::vector<s32>{-1});
+}
+
 // Crazy Gadget's lit floor bars: one mesh the game lists anew each frame as the lights cycle. The
 // same quads in another order, a few of them changed, are still; a mesh that moved is not.
 TEST(FrameInterpolationVertices, TurnedOntoItself)

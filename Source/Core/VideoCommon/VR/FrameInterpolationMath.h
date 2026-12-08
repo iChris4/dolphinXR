@@ -573,6 +573,32 @@ std::optional<std::array<float, 3>> SpriteFollowStep(const std::array<float, 3>&
                                                      std::span<const std::array<float, 3>> before,
                                                      std::span<const SpriteLeader> leaders);
 
+// One piece of a mesh drawn in pieces (draws Dolphin merged: F-Zero GX's smoke puffs, one to a
+// draw): its vertices among the mesh's, their centre (mean) and its radius (MeshBox).
+struct MeshPieceSpan
+{
+  size_t first = 0;
+  size_t count = 0;
+  std::array<float, 3> centre{};
+  float radius = 0.0f;
+};
+
+// The pieces of 3-float positions, by their vertex counts in order. Empty when the counts do not
+// add up to the positions or a piece has no vertex.
+std::vector<MeshPieceSpan> SplitMeshPieces(std::span<const float> positions,
+                                           std::span<const u32> counts);
+
+// Objects the game switched to another level of detail between the frames: F-Zero GX draws a ship
+// as ten draws near the camera and as six further away, with other meshes, textures and states, so
+// no new draw has a partner. `now`: the matrices of this frame's objects (draws on one matrix) none
+// of whose draws paired; `before`: those of the previous frame's objects none of whose draws has a
+// successor, where they were expected in this frame. All in this frame's view space. For each new
+// object, the previous one it continues, or -1: the nearest within the close reach (a sixth of the
+// gate), the next one more than twice as far, its axes within 45 degrees and its scale within half
+// again of the new one's, and no other new object taking it.
+std::vector<s32> PairSwitchedObjects(std::span<const Affine> now, std::span<const Affine> before,
+                                     const TranslationGate& gate);
+
 // Which moment of the game each replayed image shows. Adapted from Wiicompiled VR's aurora
 // (aurora-main/lib/stereo_interpolation.hpp, commit ba583c7, MIT licence, Copyright (c) 2022 Luke
 // Street and contributors), as SA2B VR and SADX VR use it.

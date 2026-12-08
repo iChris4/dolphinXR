@@ -2945,8 +2945,9 @@ std::optional<std::array<float, 3>> SpriteFollowStep(const std::array<float, 3>&
     }
     return best;
   };
-  // Where a look-alike was if the sprite stood still in the world.
-  const float still2 = closest2(centre);
+  // Where a look-alike was if the sprite stood still in the world: measured once a leader touches
+  // it (a particle batch's pieces against the previous frame's, most touching nothing).
+  std::optional<float> still2;
   std::optional<std::array<float, 3>> step;
   float best2 = radius * radius;
   for (const SpriteLeader& leader : leaders)
@@ -2974,13 +2975,115 @@ std::optional<std::array<float, 3>> SpriteFollowStep(const std::array<float, 3>&
                   back[r * 4 + 2] * centre[2] + back[r * 4 + 3];
     }
     const float off2 = closest2(target);
+    if (!(off2 <= best2))
+      continue;
+    if (!still2)
+      still2 = closest2(centre);
     // NaN fails.
-    if (!(off2 <= best2) || !(off2 < still2))
+    if (!(off2 < *still2))
       continue;
     best2 = off2;
     step = {centre[0] - target[0], centre[1] - target[1], centre[2] - target[2]};
   }
   return step;
+}
+
+std::vector<MeshPieceSpan> SplitMeshPieces(std::span<const float> positions,
+                                           std::span<const u32> counts)
+{
+  std::vector<MeshPieceSpan> pieces;
+  pieces.reserve(counts.size());
+  size_t first = 0;
+  for (const u32 count : counts)
+  {
+    if (count == 0 || (first + count) * 3 > positions.size())
+      return {};
+    MeshPieceSpan piece{.first = first, .count = count};
+    const std::span<const float> own = positions.subspan(first * 3, static_cast<size_t>(count) * 3);
+    std::array<double, 3> sum{};
+    for (size_t v = 0; v < count; ++v)
+    {
+      for (size_t c = 0; c < 3; ++c)
+        sum[c] += own[v * 3 + c];
+    }
+    for (size_t c = 0; c < 3; ++c)
+      piece.centre[c] = static_cast<float>(sum[c] / count);
+    std::array<float, 3> low, high;
+    MeshBox(own, &low, &high, &piece.radius);
+    pieces.push_back(piece);
+    first += count;
+  }
+  if (first * 3 != positions.size())
+    return {};
+  return pieces;
+}
+
+std::vector<s32> PairSwitchedObjects(std::span<const Affine> now, std::span<const Affine> before,
+                                     const TranslationGate& gate)
+{
+  constexpr float COS_45_DEGREES = 0.70710678f;
+  constexpr float MAX_SCALE = 1.5f;
+  const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
+  const auto alike = [](const Affine& a, const Affine& b) {
+    for (size_t c = 0; c < 3; ++c)
+    {
+      const std::array<float, 3> x = {a[c], a[4 + c], a[8 + c]};
+      const std::array<float, 3> y = {b[c], b[4 + c], b[8 + c]};
+      const float lx = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+      const float ly = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+      // NaN fails.
+      if (!(lx > 0.0f && ly > 0.0f && lx <= MAX_SCALE * ly && ly <= MAX_SCALE * lx))
+        return false;
+      if (!((x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) >= COS_45_DEGREES * lx * ly))
+        return false;
+    }
+    return true;
+  };
+  std::vector<s32> pairs(now.size(), -1);
+  for (size_t i = 0; i < now.size(); ++i)
+  {
+    const std::array<float, 3> at = {now[i][3], now[i][7], now[i][11]};
+    float best = std::numeric_limits<float>::infinity();
+    float second = best;
+    s32 nearest = -1;
+    for (size_t k = 0; k < before.size(); ++k)
+    {
+      if (!alike(now[i], before[k]))
+        continue;
+      float d2 = 0.0f;
+      for (size_t c = 0; c < 3; ++c)
+      {
+        const float d = before[k][c * 4 + 3] - at[c];
+        d2 += d * d;
+      }
+      if (d2 < best)
+      {
+        second = best;
+        best = d2;
+        nearest = static_cast<s32>(k);
+      }
+      else if (d2 < second)
+      {
+        second = d2;
+      }
+    }
+    const float reach = GateReach(tight, at);
+    if (nearest >= 0 && best <= reach * reach && second > 4.0f * best)
+      pairs[i] = nearest;
+  }
+  // One to one: a previous object two new ones would take continues neither.
+  std::vector<u32> takers(before.size(), 0);
+  for (const s32 k : pairs)
+  {
+    if (k >= 0)
+      ++takers[k];
+  }
+  for (s32& k : pairs)
+  {
+    if (k >= 0 && takers[k] != 1)
+      k = -1;
+  }
+  return pairs;
 }
 
 double PacerRate(int setting, double display_hz, double host_hz)

@@ -158,14 +158,18 @@ enum class Note : u8
   SameMatrix,
   // A piece split off the draw next to it: from that draw's partner's matrix (SplitPieceOf).
   SplitPiece,
+  // An object the game switched to another level of detail: from the previous object's matrix
+  // (PairSwitchedObjects).
+  DetailSwitch,
   // An anchor moved by its point's step; a follower of the blended meshes it touches; a layer moved
   // by what it surrounds; a character's part moved by its step; a mesh moved with the draw it
-  // touches (SpriteFollowStep).
+  // touches (SpriteFollowStep); a mesh in pieces whose pieces moved with the draws they touch.
   AnchorMoved,
   Follower,
   Layer,
   CharacterStep,
   MeshFollowed,
+  PiecesFollowed,
   // A near-camera proxy (NearCameraProxy): its matrix's motion scaled down.
   Proxy,
   // Matched, but no vertex copy to blend (the vertex budget, or vertex blends off).
@@ -201,11 +205,13 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "palette",
     "same matrix as a blended draw",
     "a piece of its neighbour's partner",
+    "another level of detail of an object of the previous frame",
     "anchor moved by its point",
     "follower",
     "layer moved",
     "character's step",
     "moved with the draw it touches",
+    "its pieces moved with the draws they touch",
     "near-camera proxy",
     "no vertex copy",
 };
@@ -223,10 +229,13 @@ enum class PairedBy : u8
   Form,
   // A piece of a draw of the previous frame (SplitPieceOf).
   Piece,
+  // The previous object of another level of detail (PairSwitchedObjects).
+  Detail,
   Other,
 };
-constexpr std::array<const char*, 10> PAIRED_BY_NAMES = {
-    "-", "combined", "geometry", "stable", "family", "shape", "mesh", "form", "piece", "other"};
+constexpr std::array<const char*, 11> PAIRED_BY_NAMES = {
+    "-",    "combined", "geometry", "stable",          "family", "shape",
+    "mesh", "form",     "piece",    "level of detail", "other"};
 
 // A GX draw as RenderDrawCall issued it. Its vertices, indices and constant blocks stay in the
 // backend's stream buffers (retention); its textures are kept by holding their cache entries.
@@ -628,6 +637,8 @@ struct Frame
   u32 mapped = 0;
   // Draws that were pieces of their neighbour's partner (SplitPieceOf).
   u32 split_pieces = 0;
+  // Draws of objects switched to another level of detail (PairSwitchedObjects).
+  u32 detail_switches = 0;
   // Draws locked to the camera (the same matrix in both frames' view space).
   u32 camera_locked = 0;
   // Draws whose matrix turned their mesh onto itself (TurnedOntoItself).
@@ -720,6 +731,7 @@ struct Frame
     pieces = 0;
     mapped = 0;
     split_pieces = 0;
+    detail_switches = 0;
     camera_locked = 0;
     turned_onto_itself = 0;
   }
@@ -1014,6 +1026,7 @@ struct Stats
   u64 pieces = 0;
   u64 mapped = 0;
   u64 split_pieces = 0;
+  u64 detail_switches = 0;
   u64 camera_locked = 0;
   u64 turned_onto_itself = 0;
   double weight_sum = 0.0;
@@ -1445,7 +1458,8 @@ void LogStats()
         "sprites={:.1f} meshes moved with a draw={:.1f} rewritten={:.1f} rewritten meshes={:.1f} "
         "jumps={} "
         "every other frame={} "
-        "pieces={:.1f} same-matrix={:.1f} split pieces={:.1f} camera-locked={:.1f} turned onto "
+        "pieces={:.1f} same-matrix={:.1f} split pieces={:.1f} detail switches={:.1f} "
+        "camera-locked={:.1f} turned onto "
         "itself={:.1f} "
         "state changed={} wrap cuts={} "
         "camera cuts={} "
@@ -1471,11 +1485,11 @@ void LogStats()
         st.character_pairs, st.character_unplaced, st.character_steps, st.anchors / frames,
         st.anchors_moved / frames, st.sprite_meshes / frames, st.meshes_followed / frames,
         st.rewritten / frames, st.rewritten_meshes / frames, st.jumps, st.every_other_frame,
-        st.pieces / frames, st.mapped / frames, st.split_pieces / frames, st.camera_locked / frames,
-        st.turned_onto_itself / frames, st.state_changes, st.wrap_cuts, st.camera_cuts,
-        st.viewport_cuts, st.cameras, st.camera_groups, st.camera_engine, st.camera_engine_agreed,
-        st.camera_engine_differed, st.camera_far, st.camera_estimate_off, st.camera_few,
-        st.camera_split,
+        st.pieces / frames, st.mapped / frames, st.split_pieces / frames,
+        st.detail_switches / frames, st.camera_locked / frames, st.turned_onto_itself / frames,
+        st.state_changes, st.wrap_cuts, st.camera_cuts, st.viewport_cuts, st.cameras,
+        st.camera_groups, st.camera_engine, st.camera_engine_agreed, st.camera_engine_differed,
+        st.camera_far, st.camera_estimate_off, st.camera_few, st.camera_split,
         st.camera_split ? static_cast<double>(st.camera_split_pairs) / st.camera_split : 0.0,
         st.camera_split ? static_cast<double>(st.camera_split_inliers) / st.camera_split : 0.0,
         st.camera_split ? st.camera_split_distance / st.camera_split : 0.0,
@@ -4840,6 +4854,165 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
     draw.paired_by = PairedBy::Piece;
     ++frame.split_pieces;
   }
+  // Objects the game switched to another level of detail (PairSwitchedObjects). F-Zero GX's red
+  // ship in a replay, ten draws in one frame, six with other identities in the next: none paired,
+  // it was drawn where its frame put it while its flames and glows blended from where it had been,
+  // a white flame beside it. Its new draws move from the matrix of the previous frame's draws. An
+  // object is the one-matrix draws on one matrix; only one none of whose draws paired, and one of
+  // the previous frame none of whose draws has a successor (a partial switch is the same-matrix
+  // rule's).
+  {
+    struct Object
+    {
+      u64 key = 0;
+      std::vector<u32> draws;
+      bool whole = true;
+    };
+    const auto key_of = [](const Affine& m, s32 camera) {
+      u64 key = 0xCBF29CE484222325ull ^ static_cast<u64>(static_cast<u32>(camera));
+      for (const float v : m)
+        key = (key ^ std::bit_cast<u32>(v)) * 0x100000001B3ull;
+      return key;
+    };
+    const auto one_matrix = [](const RetainedDraw& d) {
+      return d.interpolable && d.rows_mask == 0 && d.camera >= 0 && !IsViewSpaceMesh(d);
+    };
+    const auto unpaired = [&](size_t i) {
+      return match[i] < 0 && !placed[i] && frame.draws[i].note == Note::NoPartner;
+    };
+    // The objects on the matrices of this frame's unpaired draws and of the previous frame's draws
+    // without a successor: most frames have none or a few, so only they are gathered.
+    const auto objects_of = [](std::vector<u64> keys) {
+      std::sort(keys.begin(), keys.end());
+      keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+      std::vector<Object> objects(keys.size());
+      for (size_t o = 0; o < keys.size(); ++o)
+        objects[o].key = keys[o];
+      return objects;
+    };
+    const auto object_at = [](std::vector<Object>& objects, u64 key) -> Object* {
+      const auto it = std::lower_bound(objects.begin(), objects.end(), key,
+                                       [](const Object& o, u64 k) { return o.key < k; });
+      return it != objects.end() && it->key == key ? &*it : nullptr;
+    };
+    std::vector<u64> new_keys;
+    for (size_t i = 0; i < frame.draws.size(); ++i)
+    {
+      if (unpaired(i) && one_matrix(frame.draws[i]))
+        new_keys.push_back(key_of(frame.draws[i].transform, frame.draws[i].camera));
+    }
+    std::vector<bool> succeeded;
+    std::vector<u64> gone_keys;
+    if (!new_keys.empty())
+    {
+      succeeded.assign(previous.draws.size(), false);
+      for (const s32 k : match)
+      {
+        if (k >= 0)
+          succeeded[k] = true;
+      }
+      for (size_t k = 0; k < previous.draws.size(); ++k)
+      {
+        if (!succeeded[k] && one_matrix(previous.draws[k]))
+          gone_keys.push_back(key_of(previous.draws[k].transform, previous.draws[k].camera));
+      }
+    }
+    if (!gone_keys.empty())
+    {
+      std::vector<Object> now_objects = objects_of(std::move(new_keys));
+      for (size_t i = 0; i < frame.draws.size(); ++i)
+      {
+        const RetainedDraw& d = frame.draws[i];
+        if (!one_matrix(d))
+          continue;
+        if (Object* object = object_at(now_objects, key_of(d.transform, d.camera)))
+        {
+          object->draws.push_back(static_cast<u32>(i));
+          object->whole = object->whole && unpaired(i);
+        }
+      }
+      std::vector<Object> before_objects = objects_of(std::move(gone_keys));
+      for (size_t k = 0; k < previous.draws.size(); ++k)
+      {
+        const RetainedDraw& d = previous.draws[k];
+        if (!one_matrix(d))
+          continue;
+        if (Object* object = object_at(before_objects, key_of(d.transform, d.camera)))
+        {
+          object->draws.push_back(static_cast<u32>(k));
+          object->whole = object->whole && !succeeded[k];
+        }
+      }
+      std::vector<size_t> now_ids, before_ids;
+      std::vector<Affine> now_at, before_at;
+      for (size_t o = 0; o < now_objects.size(); ++o)
+      {
+        if (now_objects[o].whole)
+        {
+          now_ids.push_back(o);
+          now_at.push_back(frame.draws[now_objects[o].draws[0]].transform);
+        }
+      }
+      for (size_t o = 0; o < before_objects.size() && !now_ids.empty(); ++o)
+      {
+        if (!before_objects[o].whole)
+          continue;
+        const u32 k = before_objects[o].draws[0];
+        before_ids.push_back(o);
+        before_at.push_back(previous.draws[k].has_prediction ? previous_predictions[k] :
+                                                               previous_transforms[k]);
+      }
+      const std::vector<s32> pairs = PairSwitchedObjects(now_at, before_at, gate);
+      for (size_t n = 0; n < pairs.size(); ++n)
+      {
+        if (pairs[n] < 0)
+          continue;
+        const u32 partner_index = before_objects[before_ids[pairs[n]]].draws[0];
+        const RetainedDraw& partner = previous.draws[partner_index];
+        const Affine& previous_matrix = previous_transforms[partner_index];
+        const VSBlock& partner_block = previous.vs_blocks[partner.vs_block];
+        for (const u32 i : now_objects[now_ids[n]].draws)
+        {
+          RetainedDraw& draw = frame.draws[i];
+          const std::array<float, 3> pivot = PairPivot(previous_matrix, draw.transform, draw.pivot);
+          if (Unmoved(previous_matrix.data(), draw.transform.data()))
+          {
+            draw.predicted = draw.transform;
+            draw.has_prediction = true;
+          }
+          else if (PrepareAffinePair(previous_matrix, draw.transform, gate, true,
+                                     &draw.position_pair, pivot))
+          {
+            const VSBlock& block = frame.vs_blocks[draw.vs_block];
+            Affine normal{}, partner_normal{};
+            for (size_t r = 0; r < 3; ++r)
+            {
+              for (size_t c = 0; c < 3; ++c)
+              {
+                normal[r * 4 + c] = block.posnormalmatrix[3 + r][c];
+                partner_normal[r * 4 + c] = partner_block.posnormalmatrix[3 + r][c];
+              }
+            }
+            draw.normal_blend =
+                PrepareAffinePair(partner_normal, normal, gate, false, &draw.normal_pair);
+            draw.blend = Blend::Rigid;
+            draw.predicted = ExtrapolateAffine(previous_matrix, draw.transform);
+            draw.has_prediction = true;
+          }
+          else
+          {
+            continue;
+          }
+          placed[i] = true;
+          draw.note = Note::DetailSwitch;
+          draw.partner = static_cast<s32>(partner_index);
+          draw.partner_draw_index = partner.draw_index;
+          draw.paired_by = PairedBy::Detail;
+          ++frame.detail_switches;
+        }
+      }
+    }
+  }
   // A draw moved in one piece by a step (view space): a mesh the game transforms itself through
   // previous vertices, a one-matrix draw as its matrix translated back.
   const auto move_in_one_piece = [&](RetainedDraw& d, const std::array<float, 3>& step) {
@@ -5039,19 +5212,66 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       list.push_back(leader);
       any_leader = true;
     }
-    // The previous frame's meshes by their looks (pipeline state and textures), their centres in
-    // this frame's view space.
-    std::unordered_map<u64, std::vector<std::array<float, 3>>> previous_meshes;
+    // The previous frame's meshes by their looks (pipeline state and textures): their centres in
+    // this frame's view space, their numbers, and their pieces' centres once a draw needs them.
+    struct LookAlikes
+    {
+      std::vector<std::array<float, 3>> centres;
+      std::vector<u32> draws;
+      std::vector<std::array<float, 3>> pieces;
+      bool pieces_found = false;
+    };
+    std::unordered_map<u64, LookAlikes> previous_meshes;
     for (size_t k = 0; k < previous.draws.size() && any_leader; ++k)
     {
       const RetainedDraw& d = previous.draws[k];
       if (d.interpolable && d.family_id != 0 && IsViewSpaceMesh(d) && HasPositions(d))
       {
         const Affine& m = previous_match[k];
-        previous_meshes[d.family_id].push_back({m[3], m[7], m[11]});
+        LookAlikes& family = previous_meshes[d.family_id];
+        family.centres.push_back({m[3], m[7], m[11]});
+        family.draws.push_back(static_cast<u32>(k));
       }
     }
     const float max_radius = upm > 1.0f ? upm : 0.0f;
+    // The particles of one draw that may follow one by one.
+    constexpr size_t MAX_FOLLOWED_PIECES = 256;
+    // A draw's vertex counts by piece (the whole draw when it has one).
+    const auto piece_counts = [](const RetainedDraw& d) {
+      std::vector<u32> counts;
+      counts.reserve(d.pieces.size() + 1);
+      counts.push_back(d.pieces.empty() ? d.vertex_count : d.piece_vertices);
+      for (const RetainedDraw::Piece& piece : d.pieces)
+        counts.push_back(piece.vertex_count);
+      return counts;
+    };
+    // The previous frame's pieces of a family's meshes, their centres in this frame's view space.
+    const auto pieces_of = [&](LookAlikes& family) -> const std::vector<std::array<float, 3>>& {
+      if (family.pieces_found)
+        return family.pieces;
+      family.pieces_found = true;
+      for (const u32 k : family.draws)
+      {
+        const RetainedDraw& d = previous.draws[k];
+        if (d.pieces.size() >= MAX_FOLLOWED_PIECES)
+          continue;
+        const Affine* m = previous_motion[k];
+        for (const MeshPieceSpan& piece : SplitMeshPieces(PositionsOf(d), piece_counts(d)))
+        {
+          std::array<float, 3> at = piece.centre;
+          if (m)
+          {
+            for (size_t r = 0; r < 3; ++r)
+            {
+              at[r] = (*m)[r * 4] * piece.centre[0] + (*m)[r * 4 + 1] * piece.centre[1] +
+                      (*m)[r * 4 + 2] * piece.centre[2] + (*m)[r * 4 + 3];
+            }
+          }
+          family.pieces.push_back(at);
+        }
+      }
+      return family.pieces;
+    };
     for (const u32 i : unplaced_meshes)
     {
       if (!any_leader)
@@ -5060,20 +5280,79 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       const auto look_alikes = previous_meshes.find(d.family_id);
       if (look_alikes == previous_meshes.end())
         continue;
+      const std::vector<float> positions = PositionsOf(d);
       std::array<float, 3> low, high;
       float radius;
-      MeshBox(PositionsOf(d), &low, &high, &radius);
-      if (max_radius > 0.0f && !(radius <= max_radius))
-        continue;
-      const std::array<float, 3> centre = {d.match_transform[3], d.match_transform[7],
-                                           d.match_transform[11]};
-      const std::optional<std::array<float, 3>> step =
-          SpriteFollowStep(centre, radius, look_alikes->second, leaders[d.camera]);
-      if (step && move_in_one_piece(d, *step))
+      MeshBox(positions, &low, &high, &radius);
+      if (max_radius == 0.0f || radius <= max_radius)
       {
-        ++frame.meshes_followed;
-        d.note = Note::MeshFollowed;
+        const std::array<float, 3> centre = {d.match_transform[3], d.match_transform[7],
+                                             d.match_transform[11]};
+        const std::optional<std::array<float, 3>> step =
+            SpriteFollowStep(centre, radius, look_alikes->second.centres, leaders[d.camera]);
+        if (step && move_in_one_piece(d, *step))
+        {
+          ++frame.meshes_followed;
+          d.note = Note::MeshFollowed;
+          continue;
+        }
       }
+      // Particles drawn one to a draw, which Dolphin merged as pieces of one: F-Zero GX's smoke
+      // puffs, nine along an engine's flame, wider together than the ship. Kept in the world, they
+      // came at a replay camera that flies ahead of the ship, looking back at it, through the
+      // in-between frames (1.8 units from it at 25 %, 6 in the frames): giant white columns over
+      // the ship. Each piece follows on its own, the previous frame's pieces its look-alikes; those
+      // that moved with nothing (a trail's puffs) stay. Only particles (sprites, or quads turned
+      // in view space: the trail's dust), not a mesh Dolphin cut into batches: one mesh.
+      if (!(d.sprites || IsQuadParticles(d)) || d.pieces.empty() ||
+          d.pieces.size() >= MAX_FOLLOWED_PIECES)
+      {
+        continue;
+      }
+      // The leaders a piece may touch: a piece's centre is in the batch's box, and a leader reaches
+      // as far as its diagonal (SpriteFollowStep).
+      std::vector<SpriteLeader> nearby;
+      for (const SpriteLeader& leader : leaders[d.camera])
+      {
+        float diagonal2 = 0.0f;
+        for (size_t c = 0; c < 3; ++c)
+          diagonal2 += (leader.high[c] - leader.low[c]) * (leader.high[c] - leader.low[c]);
+        const float diagonal = std::sqrt(diagonal2);
+        bool touches = true;
+        for (size_t c = 0; c < 3 && touches; ++c)
+          touches = high[c] >= leader.low[c] - diagonal && low[c] <= leader.high[c] + diagonal;
+        if (touches)
+          nearby.push_back(leader);
+      }
+      if (nearby.empty())
+        continue;
+      const std::vector<std::array<float, 3>>& piece_look_alikes = pieces_of(look_alikes->second);
+      if (piece_look_alikes.empty())
+        continue;
+      PreviousVertices before;
+      for (const MeshPieceSpan& piece : SplitMeshPieces(positions, piece_counts(d)))
+      {
+        if (max_radius > 0.0f && !(piece.radius <= max_radius))
+          continue;
+        const std::optional<std::array<float, 3>> step =
+            SpriteFollowStep(piece.centre, piece.radius, piece_look_alikes, nearby);
+        if (!step)
+          continue;
+        if (before.positions.empty())
+          before.positions = positions;
+        for (size_t v = piece.first; v < piece.first + piece.count; ++v)
+        {
+          for (size_t k = 0; k < 3; ++k)
+            before.positions[v * 3 + k] -= (*step)[k];
+        }
+      }
+      if (before.positions.empty())
+        continue;
+      d.blend = Blend::Vertices;
+      d.previous_vertices = static_cast<u32>(frame.previous_vertices.size());
+      frame.previous_vertices.push_back(std::move(before));
+      ++frame.meshes_followed;
+      d.note = Note::PiecesFollowed;
     }
   }
   // Where each mesh the game builds in view space goes in the next frame at the same step (the mean
@@ -6000,6 +6279,7 @@ void CompleteMatch()
   st.every_other_frame += frame.every_other_frame;
   st.mapped += frame.mapped;
   st.split_pieces += frame.split_pieces;
+  st.detail_switches += frame.detail_switches;
   st.camera_locked += frame.camera_locked;
   st.turned_onto_itself += frame.turned_onto_itself;
   st.camera_groups += frame.camera_groups;
@@ -6229,19 +6509,20 @@ std::string DescribeFrame(const Frame& frame)
   text += fmt::format(
       "Rules: vertex blends {}, turned {}, followers {}, layers {} (settled {}), shape changed {}, "
       "reordered {}, jumps {}, every other frame {}, wrap cuts {}, viewport cuts {}, same matrix "
-      "{}, split pieces {}, camera-locked {}, turned onto itself {}, pivots {}, texture passes {}, "
+      "{}, split pieces {}, detail switches {}, camera-locked {}, turned onto itself {}, pivots "
+      "{}, texture passes {}, "
       "keyed passes {}, named "
       "{} (paired within {}), characters "
       "{} (parts {}, steps {}), anchors {} (moved {}), particles {}, meshes moved with a draw {}, "
       "rewritten pieces {}, rewritten meshes {} ({} vertices copied), pieces {}.\n",
       frame.vertex_blended, frame.vertex_turns, frame.followers, frame.layers, frame.settled_layers,
       frame.shape_changes, frame.reordered, frame.jumps, frame.every_other_frame, frame.wrap_cuts,
-      frame.viewport_cuts, frame.mapped, frame.split_pieces, frame.camera_locked,
-      frame.turned_onto_itself, frame.pivots, frame.texture_passes, frame.keyed_passes, frame.named,
-      frame.named_paired, frame.characters, frame.character_parts, frame.character_steps,
-      frame.anchors, frame.anchors_moved, frame.sprite_meshes, frame.meshes_followed,
-      frame.rewritten, frame.rewritten_meshes_blended, frame.copied_rewritten_vertices,
-      frame.pieces);
+      frame.viewport_cuts, frame.mapped, frame.split_pieces, frame.detail_switches,
+      frame.camera_locked, frame.turned_onto_itself, frame.pivots, frame.texture_passes,
+      frame.keyed_passes, frame.named, frame.named_paired, frame.characters, frame.character_parts,
+      frame.character_steps, frame.anchors, frame.anchors_moved, frame.sprite_meshes,
+      frame.meshes_followed, frame.rewritten, frame.rewritten_meshes_blended,
+      frame.copied_rewritten_vertices, frame.pieces);
   std::array<u32, static_cast<size_t>(Note::Count)> notes{};
   for (const RetainedDraw& d : frame.draws)
     ++notes[static_cast<size_t>(d.note)];
