@@ -202,6 +202,34 @@ TEST(VRFrameRegion, StripOfAPictureCopiedInPiecesKeepsItsLines)
   EXPECT_FALSE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
 }
 
+TEST(VRFrameRegion, StripsOfOnePictureMakeOneRegion)
+{
+  VR::ResetVRFrameRegion();
+  for (int frame = 0; frame < 2; ++frame)
+  {
+    VR::NotifyVRXFBCopyRegion(0, 0, 640, 16);
+    VR::NotifyVRXFBCopyRegion(0, 16, 640, 242);
+    VR::NotifyVRXFBCopyRegion(0, 241, 640, 480);
+  }
+  const VR::VRFrameRegion region = VR::GetVRFrameRegion();
+  EXPECT_TRUE(region.valid);
+  EXPECT_EQ(region.top, 0);
+  EXPECT_EQ(region.height, 480);
+}
+
+TEST(VRFrameRegion, CopyBelowTheTopOfThePreviousPictureStartsAFrame)
+{
+  // Rogue Leader: the intro copies lines 0 to 304, the game then lines 16 to 466 each frame.
+  VR::ResetVRFrameRegion();
+  LatchDisplayRegion(640, 304);
+  for (int frame = 0; frame < 3; ++frame)
+    VR::NotifyVRXFBCopyRegion(0, 16, 640, 466);
+  const VR::VRFrameRegion region = VR::GetVRFrameRegion();
+  EXPECT_TRUE(region.valid);
+  EXPECT_EQ(region.top, 16);
+  EXPECT_EQ(region.height, 450);
+}
+
 TEST(VRFrameRegion, SceneMovedFarOffTheFrameIsDisplaced)
 {
   VR::ResetVRFrameRegion();

@@ -111,10 +111,16 @@ void NotifyVRXFBCopyRegion(int left, int top, int right, int bottom)
   if (width <= 0 || height <= 0)
     return;
 
-  if (!s_pending.valid || top <= s_pending.top)
+  // Games copy the strips of one picture top-down, each one where the last one ended (give or
+  // take a line). Any other copy starts a new frame: one at or above the pending union, and one
+  // that overlaps it (Rogue Leader's gameplay copies lines 16 to 466, after a picture that started
+  // at line 0: taken for a strip, it never ended the frame and the display region stayed the old
+  // one).
+  constexpr int STRIP_OVERLAP_LINES = 2;
+  if (!s_pending.valid || top <= s_pending.top ||
+      top < s_pending.top + s_pending.height - STRIP_OVERLAP_LINES)
   {
-    // First copy of a new frame (games emit strips top-down; a copy starting at or above
-    // the pending union restarts the accumulation). Commit the finished union.
+    // First copy of a new frame. Commit the finished union.
     s_recent_texture_copies[s_next_recent_texture_copies] = s_pending_texture_copies;
     s_next_recent_texture_copies = (s_next_recent_texture_copies + 1) % TEXTURE_COPY_FRAMES;
     s_pending_texture_copies = {};
