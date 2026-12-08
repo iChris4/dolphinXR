@@ -177,7 +177,7 @@ std::string FormatDoc(OverrideKind kind)
     return fmt::format(
         "[ElementsGroupOverride] entries match draws by their state: projection, viewport, "
         "scissor, render state (get_draw prints a ready entry for a draw).\n"
-        "$Name\nformat=element_only_v6\nhandling=<handling, or screen_pane>\n"
+        "$Name\nformat=element_only_v6\nhandling=<handling, or screen_pane, scene>\n"
         "sig_use_projection=0|1 (exact projection values) / sig_use_projection_type=0|1 "
         "(perspective vs orthographic) / sig_use_viewport / sig_use_scissor / "
         "sig_use_render_state (alpha test, z, blend) / sig_use_layer: which groups must match "
@@ -204,6 +204,9 @@ std::string FormatDoc(OverrideKind kind)
         "Elements only: handling=screen_pane keeps a perspective sub-region (picture-in-picture) "
         "on the virtual screen with depth: screen_pane_depth=game|vr|flat, "
         "screen_pane_reference_depth=<game W>, screen_pane_depth_strength=<0..1>; "
+        "handling=scene puts an orthographic draw that tests depth back in the 3D scene, where "
+        "the frame's perspective camera shows it, at the depth it writes (triangles an emulator "
+        "sends already divided by W: Wii64); one that does not test depth stays on the screen; "
         "preserve_stereo_efb=1 (fullscreen effects reading a stereo EFB copy); mono_efb_copy=1 "
         "(any handling: the EFB copies the draw samples show the left eye's picture in both eyes, "
         "for a frozen screen shown as a flat picture such as a pause menu's background; the copy "

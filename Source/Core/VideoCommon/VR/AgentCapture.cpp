@@ -68,10 +68,18 @@ std::mutex s_published_mutex;
 std::shared_ptr<const CapturedFrame> s_published;
 
 // ShaderHunter::HandlingType names, as the GameSettingsVR INI files write them.
-constexpr std::array<const char*, 11> HANDLING_NAMES = {
-    "skip",       "screen",          "fullscreen",  "fullscreen_mono", "headlocked",
-    "flag",       "units_per_meter", "passthrough", "camera_anchor",   "controller_anchor",
-    "screen_pane"};
+constexpr std::array<const char*, 12> HANDLING_NAMES = {"skip",
+                                                        "screen",
+                                                        "fullscreen",
+                                                        "fullscreen_mono",
+                                                        "headlocked",
+                                                        "flag",
+                                                        "units_per_meter",
+                                                        "passthrough",
+                                                        "camera_anchor",
+                                                        "controller_anchor",
+                                                        "screen_pane",
+                                                        "scene"};
 }  // namespace
 
 std::vector<u8> DownscaleRGB(const std::vector<u8>& rgb, u32 width, u32 height, u32 out_width,
@@ -872,6 +880,8 @@ std::string DescribeRoute(const DrawRecord& draw)
   }
   if (route == GeometryShaderManager::VR_STEREO_FULLSCREEN_PER_EYE)
     return "fullscreen, moved per eye (PerEyeScreenCopies)";
+  if (route == GeometryShaderManager::VR_STEREO_SCENE_DEPTH)
+    return "stereo 3D, in the scene at its own depth (Scene)";
   if (route <= -2.0f)
     return "head-locked";
   return "screen pane";

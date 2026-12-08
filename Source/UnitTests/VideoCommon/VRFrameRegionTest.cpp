@@ -845,6 +845,56 @@ TEST(VRFrameRegion, ScenePlacementNeedsAUsableView)
   EXPECT_FALSE(VR::CalculateVRScenePlacement(scene, draw, 0, 0, 31.0f).has_value());
 }
 
+TEST(VRFrameRegion, SceneDepthPlacementPutsADrawnPointBackWhereTheCameraSawIt)
+{
+  // The scene drawn in a 640x480 viewport at (342, 342) with a perspective of x scale 1.2, y scale
+  // 1.6, small offsets, near 100 and far 20000 (GX: depth -1 at the near plane, 0 at the far one).
+  VR::VRSceneView scene;
+  scene.projection = {1.2f, 0.05f, 1.6f, -0.02f};
+  scene.center_x = 320.0f;
+  scene.center_y = 240.0f;
+  scene.half_width = 320.0f;
+  scene.half_height = -240.0f;
+  const float near_z = 100.0f;
+  const float far_z = 20000.0f;
+  const std::array<float, 2> scene_depth = {-near_z / (far_z - near_z),
+                                            -near_z * far_z / (far_z - near_z)};
+  // A 2D draw over the right half of the scene, as Wii64 sends triangles divided by W: x and y
+  // in -1..1, z from 1 at the near plane to -1 at the far one, with a small depth offset.
+  const Viewport draw = MakeViewport(342 + 320, 342, 320, 480);
+  const std::array<float, 6> ortho = {2.0f, -0.4f, -1.5f, 0.1f, -0.5f, -0.5002f};
+  const auto placement =
+      VR::CalculateVRSceneDepthPlacement(scene, scene_depth, ortho, draw, 342, 342);
+  ASSERT_TRUE(placement.has_value());
+  for (const std::array<float, 3>& point :
+       {std::array<float, 3>{40.0f, -15.0f, 700.0f}, std::array<float, 3>{-300.0f, 120.0f, 2500.0f},
+        std::array<float, 3>{5.0f, 2.0f, 150.0f}})
+  {
+    const float w = point[2];
+    // Where the camera shows the point, and the depth it writes.
+    const float ndc_x = scene.projection[0] * point[0] / w - scene.projection[1];
+    const float ndc_y = scene.projection[2] * point[1] / w - scene.projection[3];
+    const float depth = -scene_depth[0] + scene_depth[1] / w;
+    // The draw's vertex at that pixel and depth.
+    const float u = (scene.center_x + ndc_x * scene.half_width - (draw.xOrig - 342)) / draw.wd;
+    const float v = (scene.center_y + ndc_y * scene.half_height - (draw.yOrig - 342)) / draw.ht;
+    const float x = (u - ortho[1]) / ortho[0];
+    const float y = (v - ortho[3]) / ortho[2];
+    const float z = (depth - ortho[5]) / ortho[4];
+    const float placed_w = 1.0f / (placement->depth[0] * z + placement->depth[1]);
+    EXPECT_NEAR(placed_w, w, w * 1e-3f);
+    EXPECT_NEAR(placed_w * (placement->xy[0] * x + placement->xy[2]), point[0], w * 1e-3f);
+    EXPECT_NEAR(placed_w * (placement->xy[1] * y + placement->xy[3]), point[1], w * 1e-3f);
+  }
+
+  // Not without a depth encoding or a usable view.
+  EXPECT_FALSE(
+      VR::CalculateVRSceneDepthPlacement(scene, {0.0f, 0.0f}, ortho, draw, 342, 342).has_value());
+  scene.half_width = 0.0f;
+  EXPECT_FALSE(
+      VR::CalculateVRSceneDepthPlacement(scene, scene_depth, ortho, draw, 342, 342).has_value());
+}
+
 TEST(VRFrameRegion, PaneClipFollowsTheDrawToTheSceneAndOpenEdgesStayOpen)
 {
   // A clip given in pane coordinates (identity remap) moved to a remap of half scale and an

@@ -53,7 +53,11 @@ public:
     ControllerAnchor = 9,
     // World-fixed virtual-screen routing for a perspective draw which occupies a deliberate
     // sub-region. Unlike Screen, this preserves both the pane's position and its model depth.
-    ScreenPane = 10
+    ScreenPane = 10,
+    // An orthographic draw that tests depth is put back in the 3D scene, where the frame's
+    // perspective camera shows it, at the depth it writes: its points are unprojected with the
+    // scene's projection (an emulator's triangles sent already divided by W, Wii64).
+    Scene = 11
   };
 
   // CameraAnchor handling: how much of the anchor element's orientation the camera follows.

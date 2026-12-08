@@ -159,6 +159,22 @@ PerspectiveHudTransform CalculatePerspectiveHudTransform(const Projection::Raw& 
                  IsFinite(result.ref_minus_one_z) && IsFinite(result.ref_plus_one_z);
   return result;
 }
+
+// The depth remap {scale, offset} of the VR perspective route (cvr_depth.zw): the viewport's depth
+// range when the vertex shader applies it.
+std::array<float, 2> GetVRViewportDepthRemap()
+{
+  if (!VertexShaderManager::UseVertexDepthRange())
+    return {1.0f, 0.0f};
+  if (g_backend_info.bSupportsReversedDepthRange)
+  {
+    const float scale = std::fabs(xfmem.viewport.zRange) / 16777215.0f;
+    if (xfmem.viewport.zRange < 0.0f)
+      return {scale, xfmem.viewport.farZ / 16777215.0f};
+    return {scale, 1.0f - xfmem.viewport.farZ / 16777215.0f};
+  }
+  return {xfmem.viewport.zRange / 16777215.0f, 1.0f - xfmem.viewport.farZ / 16777215.0f};
+}
 }  // namespace
 
 void GeometryShaderManager::Init()
@@ -335,26 +351,10 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
             const float proj_y_sign = (xfmem.projection.rawProjection[2] < 0.0f) ? -1.0f : 1.0f;
             constants.stereoparams[1] = proj_y_sign;
 
-            float depth_scale = 1.0f;
-            float depth_offset = 0.0f;
-            if (VertexShaderManager::UseVertexDepthRange())
-            {
-              if (g_backend_info.bSupportsReversedDepthRange)
-              {
-                depth_scale = std::fabs(xfmem.viewport.zRange) / 16777215.0f;
-                if (xfmem.viewport.zRange < 0.0f)
-                  depth_offset = xfmem.viewport.farZ / 16777215.0f;
-                else
-                  depth_offset = 1.0f - xfmem.viewport.farZ / 16777215.0f;
-              }
-              else
-              {
-                depth_scale = xfmem.viewport.zRange / 16777215.0f;
-                depth_offset = 1.0f - xfmem.viewport.farZ / 16777215.0f;
-              }
-            }
+            const std::array<float, 2> depth_remap = GetVRViewportDepthRemap();
             constants.depth_params = {xfmem.projection.rawProjection[4],
-                                      xfmem.projection.rawProjection[5], depth_scale, depth_offset};
+                                      xfmem.projection.rawProjection[5], depth_remap[0],
+                                      depth_remap[1]};
 
             // Perspective flag consumed in the OpenXR GS path.
             constants.stereoparams[3] = 1.0f;
@@ -485,11 +485,59 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
         if (VR::IsVRNativeFrames())
           constants.stereoparams[3] = 0.0f;
 
+        // Scene: an orthographic draw put back in the 3D scene at the depth it writes, on the
+        // perspective route with the game camera's rows at the scene's scale. Its view point goes
+        // to the scene camera's view in the shaders (VR::CalculateVRSceneDepthPlacement); its
+        // depth is the scene's (cvr_depth). Without a 3D view in this frame or the one before, the
+        // virtual screen.
+        if (constants.stereoparams[3] == VR_STEREO_SCENE_DEPTH)
+        {
+          std::optional<VR::VRSceneDepthPlacement> placement;
+          VR::VRSceneView scene;
+          std::array<float, 2> scene_depth{};
+          std::array<float, 4> scene_viewport{};
+          float scene_upm = upm;
+          if (vr_rows && !perspective &&
+              GetVRSceneCamera(&scene.projection, &scene_depth, &scene_viewport, &scene_upm))
+          {
+            scene.center_x = scene_viewport[0];
+            scene.center_y = scene_viewport[1];
+            scene.half_width = scene_viewport[2];
+            scene.half_height = scene_viewport[3];
+            placement = VR::CalculateVRSceneDepthPlacement(
+                scene, scene_depth, xfmem.projection.rawProjection, xfmem.viewport,
+                bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
+          }
+          if (placement)
+          {
+            // The scene's draws mirror their view point back when their projection mirrors
+            // (stereoparams.xy); the placement already did, with the magnitudes of p0 and p2.
+            constants.stereoparams = {1.0f, 1.0f, 1.0f, VR_STEREO_SCENE_DEPTH};
+            constants.vr_pane_remap = placement->xy;
+            constants.vr_screen = {placement->depth[0], placement->depth[1], 0.0f, 0.0f};
+            const std::array<float, 2> depth_remap = GetVRViewportDepthRemap();
+            constants.depth_params = {scene_depth[0], scene_depth[1], depth_remap[0],
+                                      depth_remap[1]};
+            constants.vr_pane_clip = {-VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN,
+                                      -VR::VR_PANE_CLIP_OPEN, VR::VR_PANE_CLIP_OPEN};
+            if (std::abs(scene_upm - upm) > 0.0001f)
+            {
+              vr_rows = &GetVREyeRows(scene_upm);
+              vr_draw_units_per_meter = scene_upm;
+            }
+          }
+          else
+          {
+            constants.stereoparams[3] = -1.0f;
+          }
+        }
+
         // The frame's 3D view (SceneHUDDepth): a draw from the game camera.
         if (perspective && constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f)
         {
           const auto& raw = xfmem.projection.rawProjection;
           m_vr_scene_camera.projection = {raw[0], raw[1], raw[2], raw[3]};
+          m_vr_scene_camera.depth = {raw[4], raw[5]};
           m_vr_scene_camera.viewport = {
               xfmem.viewport.xOrig - static_cast<float>(bpmem.scissorOffset.x << 1),
               xfmem.viewport.yOrig - static_cast<float>(bpmem.scissorOffset.y << 1),
@@ -1045,12 +1093,20 @@ bool GeometryShaderManager::GetVRSceneView(std::array<float, 4>* projection,
                                            std::array<float, 4>* viewport,
                                            float* units_per_meter) const
 {
-  if (!(g_ActiveConfig.vr_scene_hud_depth > 0.0f) || !m_vr_scene_camera.valid ||
-      m_vr_frame_count - m_vr_scene_camera.frame > 1)
-  {
+  std::array<float, 2> depth;
+  return g_ActiveConfig.vr_scene_hud_depth > 0.0f &&
+         GetVRSceneCamera(projection, &depth, viewport, units_per_meter);
+}
+
+bool GeometryShaderManager::GetVRSceneCamera(std::array<float, 4>* projection,
+                                             std::array<float, 2>* depth,
+                                             std::array<float, 4>* viewport,
+                                             float* units_per_meter) const
+{
+  if (!m_vr_scene_camera.valid || m_vr_frame_count - m_vr_scene_camera.frame > 1)
     return false;
-  }
   *projection = m_vr_scene_camera.projection;
+  *depth = m_vr_scene_camera.depth;
   *viewport = m_vr_scene_camera.viewport;
   *units_per_meter = std::max(m_vr_scene_camera.units_per_meter, 0.0001f);
   return true;

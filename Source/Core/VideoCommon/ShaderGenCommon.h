@@ -238,6 +238,13 @@ void GenerateVSPointExpansion(ShaderCode& object, std::string_view indent, u32 t
 void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::string_view output,
                             u32 texgens);
 
+// VR, perspective route: an orthographic draw put back in the 3D scene at the depth it writes
+// (the Scene handling, cstereo.w = 1.25) has its view point <vp> taken to the scene camera's view
+// first (VR::CalculateVRSceneDepthPlacement: cvr_screen.xy the depth terms, cvr_pane_remap the
+// x and y terms).
+void GenerateVRSceneDepthPlacement(ShaderCode& object, std::string_view indent,
+                                   std::string_view vp);
+
 // We use the flag "centroid" to fix some MSAA rendering bugs. With MSAA, the
 // pixel shader will be executed for each pixel which has at least one passed sample.
 // So there may be rendered pixels where the center of the pixel isn't in the primitive.

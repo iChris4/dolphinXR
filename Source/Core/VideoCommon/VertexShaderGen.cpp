@@ -465,6 +465,8 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\tfloat4 row1 = right_eye ? " I_EYE_PROJ "[3] : " I_EYE_PROJ "[1];\n");
   out.Write("\t\tfloat4 zrow = right_eye ? " I_VR_EYE_Z "[1] : " I_VR_EYE_Z "[0];\n");
   out.Write("\t\tfloat4 vp = {};\n", view_space_pos);
+  // An orthographic draw put back in the scene (Scene handling) first. See the GS path.
+  GenerateVRSceneDepthPlacement(out, "\t\t", "vp");
   // The game projection's X and Y signs (mirror mode, a Y-down view space). See the GS path.
   out.Write("\t\tvp.xy *= " I_STEREOPARAMS ".xy;\n");
   // Skybox (Detect Skybox): cstereo.z is the world-position weight (1 = normal, 0 = skybox).

@@ -815,6 +815,32 @@ std::optional<VRScenePlacement> CalculateVRScenePlacement(const VRSceneView& sce
   return placement;
 }
 
+std::optional<VRSceneDepthPlacement>
+CalculateVRSceneDepthPlacement(const VRSceneView& scene, const std::array<float, 2>& scene_depth,
+                               const std::array<float, 6>& draw_projection,
+                               const Viewport& viewport, int x_off, int y_off)
+{
+  const auto& o = draw_projection;
+  const float p4 = scene_depth[0];
+  const float p5 = scene_depth[1];
+  if (p5 == 0.0f || !std::isfinite(p4) || !std::isfinite(p5) ||
+      !std::all_of(o.begin(), o.end(), [](float v) { return std::isfinite(v); }))
+  {
+    return std::nullopt;
+  }
+  // The plane at depth 1: the remap to the scene's NDC plus its offsets, and 1 / |p0|, 1 / |p2|.
+  const auto plane = CalculateVRScenePlacement(scene, viewport, x_off, y_off, 1.0f);
+  if (!plane)
+    return std::nullopt;
+  const auto& r = plane->remap;
+  const auto& s = plane->screen;
+  VRSceneDepthPlacement placement;
+  placement.xy = {o[0] * r[0] * s[0], o[2] * r[1] * s[1], (o[1] * r[0] + r[2]) * s[0],
+                  (o[3] * r[1] + r[3]) * s[1]};
+  placement.depth = {o[4] / p5, (o[5] + p4) / p5};
+  return placement;
+}
+
 std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,
                                      const std::array<float, 4>& from,
                                      const std::array<float, 4>& to)

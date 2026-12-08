@@ -381,6 +381,8 @@ ShaderCode GenerateGeometryShaderCode(APIType api_type, const ShaderHostConfig& 
       // triangle winding to match the game's adjusted cull mode.  The same for Y
       // (stereoparams.y = -1): a projection that flips Y back from a Y-down view space.
       out.Write("\t\tfloat4 vp = f.viewPos;\n");
+      // An orthographic draw put back in the scene (Scene handling) first.
+      GenerateVRSceneDepthPlacement(out, "\t\t", "vp");
       out.Write("\t\tvp.xy *= " I_STEREOPARAMS ".xy;\n");
       // cstereo.z is the world-position weight: 1.0 = normal, 0.0 = skybox.  The per-eye
       // position offset (IPD + head translation) is baked into the .w component of the

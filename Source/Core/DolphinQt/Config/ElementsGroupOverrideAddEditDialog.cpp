@@ -243,6 +243,13 @@ ElementsGroupOverrideAddEditDialog::ElementsGroupOverrideAddEditDialog(
                             static_cast<int>(ElementsGroupManager::HandlingType::Screen));
   m_handling_combo->addItem(tr("Screen Pane"),
                             static_cast<int>(ElementsGroupManager::HandlingType::ScreenPane));
+  m_handling_combo->addItem(tr("Scene"),
+                            static_cast<int>(ElementsGroupManager::HandlingType::Scene));
+  m_handling_combo->setItemData(
+      m_handling_combo->count() - 1,
+      tr("A 2D draw that tests depth goes back in the 3D scene, where the game's camera shows "
+         "it, at the depth it writes (triangles an emulator sends already projected, Wii64)."),
+      Qt::ToolTipRole);
   m_handling_combo->addItem(tr("Fullscreen"),
                             static_cast<int>(ElementsGroupManager::HandlingType::Fullscreen));
   m_handling_combo->addItem(tr("Head Locked"),

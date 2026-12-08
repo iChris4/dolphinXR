@@ -2310,6 +2310,17 @@ void VertexManagerBase::Flush()
                 geometry_shader_manager.vr_pane_depth_strength = screen_pane_depth_strength;
               }
             }
+            else if (handling == ShaderHunter::HandlingType::Scene)
+            {
+              // An orthographic draw that tests depth goes back in the 3D scene at its depth. One
+              // that does not test depth has no place there (a background drawn first, whatever
+              // depth it carries) and stays on the virtual screen.
+              if (xfmem.projection.type != ProjectionType::Perspective && bpmem.zmode.test_enable)
+              {
+                geometry_shader_manager.vr_stereo_override =
+                    GeometryShaderManager::VR_STEREO_SCENE_DEPTH;
+              }
+            }
             else if (handling == ShaderHunter::HandlingType::Fullscreen)
             {
               geometry_shader_manager.vr_stereo_override = 0.0f;

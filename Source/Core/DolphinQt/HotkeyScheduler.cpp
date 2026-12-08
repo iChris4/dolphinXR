@@ -700,6 +700,8 @@ void HotkeyScheduler::Run()
           return "Screen";
         case ShaderHunter::HandlingType::ScreenPane:
           return "Screen Pane";
+        case ShaderHunter::HandlingType::Scene:
+          return "Scene";
         case ShaderHunter::HandlingType::HeadLocked:
           return "Head Locked";
         case ShaderHunter::HandlingType::Fullscreen:

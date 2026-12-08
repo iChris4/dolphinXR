@@ -131,6 +131,10 @@ public:
   // shows it, at SceneHUDDepth: the virtual-screen branch of the shaders with the game camera's
   // rows and the scene camera's plane (VR::CalculateVRScenePlacement).
   static constexpr float VR_STEREO_SCENE_SCREEN = -0.75f;
+  // An orthographic draw put back in the frame's 3D scene at the depth it writes (the Scene
+  // handling): the perspective route, whose shaders first take the draw's view point to the scene
+  // camera's view (VR::CalculateVRSceneDepthPlacement, in cvr_pane_remap and cvr_screen.xy).
+  static constexpr float VR_STEREO_SCENE_DEPTH = 1.25f;
 
   void Init();
   void Dirty();
@@ -166,6 +170,8 @@ public:
   // VR_STEREO_SCREEN_PANE_3D = force a world-fixed perspective pane.
   // VR_STEREO_SCREEN_PANE_3D_VR_DEPTH = same, with physically projected depth.
   // VR_STEREO_FULLSCREEN_PER_EYE = fullscreen, moved in each eye by vr_fullscreen_eye_offsets.
+  // VR_STEREO_SCENE_DEPTH = an orthographic draw put in the 3D scene at its depth (else the
+  // virtual screen).
   float vr_stereo_override = std::numeric_limits<float>::quiet_NaN();
   // Per eye, the NDC offset (x, y up) of a VR_STEREO_FULLSCREEN_PER_EYE draw: a block of the
   // scene the game copied and draws back in place, taken where each eye sees it.
@@ -313,6 +319,8 @@ private:
   struct VRSceneCamera
   {
     std::array<float, 4> projection{};
+    // The projection's depth terms {p4, p5}, for the Scene handling.
+    std::array<float, 2> depth{};
     std::array<float, 4> viewport{};  // centre x, y (scissor offset removed), wd, ht
     // The scale its draws had (an override can give a view its own: Rogue Leader's cockpit).
     float units_per_meter = 1.0f;
@@ -325,4 +333,7 @@ private:
   // view in this frame or the one before).
   bool GetVRSceneView(std::array<float, 4>* projection, std::array<float, 4>* viewport,
                       float* units_per_meter) const;
+  // The same camera whatever SceneHUDDepth, with its depth terms (the Scene handling).
+  bool GetVRSceneCamera(std::array<float, 4>* projection, std::array<float, 2>* depth,
+                        std::array<float, 4>* viewport, float* units_per_meter) const;
 };

@@ -462,17 +462,18 @@ size_t ComputeRuntimeElementKey(const ShaderHunter::RuntimeElementSignature& sig
 
 const char* GetHandlingName(ElementsGroupManager::HandlingType handling)
 {
-  return handling == ElementsGroupManager::HandlingType::Screen         ? "screen" :
-         handling == ElementsGroupManager::HandlingType::ScreenPane     ? "screen_pane" :
-         handling == ElementsGroupManager::HandlingType::Fullscreen     ? "fullscreen" :
-         handling == ElementsGroupManager::HandlingType::FullscreenMono ? "fullscreen_mono" :
-         handling == ElementsGroupManager::HandlingType::HeadLocked     ? "headlocked" :
-         handling == ElementsGroupManager::HandlingType::Flag           ? "flag" :
-         handling == ElementsGroupManager::HandlingType::UnitsPerMeter  ? "units_per_meter" :
-         handling == ElementsGroupManager::HandlingType::Passthrough    ? "passthrough" :
-         handling == ElementsGroupManager::HandlingType::CameraAnchor   ? "camera_anchor" :
+  return handling == ElementsGroupManager::HandlingType::Screen           ? "screen" :
+         handling == ElementsGroupManager::HandlingType::ScreenPane       ? "screen_pane" :
+         handling == ElementsGroupManager::HandlingType::Scene            ? "scene" :
+         handling == ElementsGroupManager::HandlingType::Fullscreen       ? "fullscreen" :
+         handling == ElementsGroupManager::HandlingType::FullscreenMono   ? "fullscreen_mono" :
+         handling == ElementsGroupManager::HandlingType::HeadLocked       ? "headlocked" :
+         handling == ElementsGroupManager::HandlingType::Flag             ? "flag" :
+         handling == ElementsGroupManager::HandlingType::UnitsPerMeter    ? "units_per_meter" :
+         handling == ElementsGroupManager::HandlingType::Passthrough      ? "passthrough" :
+         handling == ElementsGroupManager::HandlingType::CameraAnchor     ? "camera_anchor" :
          handling == ElementsGroupManager::HandlingType::ControllerAnchor ? "controller_anchor" :
-                                                                          "skip";
+                                                                            "skip";
 }
 
 bool SignaturesEqual(const ShaderHunter::RuntimeElementSignature& lhs,
@@ -854,18 +855,19 @@ LoadElementGroupOverridesFromINIFile(const std::string& path)
                                ElementsGroupManager::MatchKind::RuntimeSignature;
     }
     else if (key == "handling")
-      current.handling = value == "screen"          ? HandlingType::Screen :
-                         value == "screen_pane"     ? HandlingType::ScreenPane :
-                         value == "fullscreen"      ? HandlingType::Fullscreen :
-                         value == "fullscreen_mono" ? HandlingType::Fullscreen :
-                         value == "headlocked"      ? HandlingType::HeadLocked :
-                         value == "flag"            ? HandlingType::Flag :
-                         value == "passthrough"     ? HandlingType::Passthrough :
-                         value == "camera_anchor"   ? HandlingType::CameraAnchor :
+      current.handling = value == "screen"            ? HandlingType::Screen :
+                         value == "screen_pane"       ? HandlingType::ScreenPane :
+                         value == "scene"             ? HandlingType::Scene :
+                         value == "fullscreen"        ? HandlingType::Fullscreen :
+                         value == "fullscreen_mono"   ? HandlingType::Fullscreen :
+                         value == "headlocked"        ? HandlingType::HeadLocked :
+                         value == "flag"              ? HandlingType::Flag :
+                         value == "passthrough"       ? HandlingType::Passthrough :
+                         value == "camera_anchor"     ? HandlingType::CameraAnchor :
                          value == "controller_anchor" ? HandlingType::ControllerAnchor :
                          value == "units_per_meter" || value == "upm" ?
-                             HandlingType::UnitsPerMeter :
-                             HandlingType::Skip;
+                                                        HandlingType::UnitsPerMeter :
+                                                        HandlingType::Skip;
     else if (key == "preserve_stereo_efb")
       current.preserve_stereo_efb = (value == "1" || value == "true");
     else if (key == "mono_efb_copy")

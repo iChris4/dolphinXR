@@ -104,6 +104,8 @@ const char* HandlingName(HandlingType handling)
     return "controller anchor";
   case HandlingType::ScreenPane:
     return "screen pane";
+  case HandlingType::Scene:
+    return "scene";
   }
   return "?";
 }

@@ -174,6 +174,25 @@ std::optional<VRScenePlacement> CalculateVRScenePlacement(const VRSceneView& sce
                                                           const Viewport& viewport, int x_off,
                                                           int y_off, float depth);
 
+// Where an orthographic draw goes in the 3D scene at the depth it writes (the Scene handling): a
+// point (x, y, z) of its view space lands at the scene camera's view point
+//   w = 1 / (depth[0] z + depth[1]),  (w (xy[0] x + xy[2]), w (xy[1] y + xy[3]), -w).
+// w is the scene's clip W that gives the same depth: the scene's perspective writes
+// z_clip / w = -p4 + p5 / w, the draw z_clip = o4 z + o5 (w = 1), so w = p5 / (o4 z + o5 + p4).
+// Its NDC (o0 x + o1, o2 y + o3) then goes to the scene's NDC and plane as
+// CalculateVRScenePlacement takes it, at depth w. `scene_depth` is the scene projection's
+// {p4, p5}, `draw_projection` the draw's raw orthographic projection. nullopt for an unusable
+// view.
+struct VRSceneDepthPlacement
+{
+  std::array<float, 4> xy{};
+  std::array<float, 2> depth{};
+};
+std::optional<VRSceneDepthPlacement>
+CalculateVRSceneDepthPlacement(const VRSceneView& scene, const std::array<float, 2>& scene_depth,
+                               const std::array<float, 6>& draw_projection,
+                               const Viewport& viewport, int x_off, int y_off);
+
 // A clip rectangle {left, right, bottom, top} given after the remap `from` (scale x, y, offset x,
 // y), expressed after the remap `to` instead. Open edges (VR_PANE_CLIP_OPEN) stay open.
 std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,
