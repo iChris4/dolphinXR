@@ -846,8 +846,12 @@ private:
   void ResetInputActionsState();
   void HandleSessionStateChange(XrSessionState new_state);
   // World-locked quad pose for the flat panel, in reference space. Anchored lazily to the
-  // current head pose (video thread) and re-anchored after a recenter.
+  // current head pose (video thread) and re-anchored after a recenter. In a VR stereo session
+  // (the frames a game composes in RAM), the virtual screen's pose instead.
   XrPosef GetFlatScreenPose() const;
+  // Where the virtual screen is, in reference space: vr_screen_distance in front of the home
+  // position, as GeometryShaderManager places it in the game's view (video thread).
+  XrPosef GetVirtualScreenPose() const;
   // Same pose for the input thread, which must not capture the anchor (eye views belong to
   // the video thread). Returns nullopt until the video thread has anchored the panel.
   std::optional<XrPosef> GetAnchoredFlatScreenPose() const;

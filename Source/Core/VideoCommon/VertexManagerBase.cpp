@@ -641,8 +641,9 @@ VertexManagerBase::CpuCullPlan VertexManagerBase::GetCpuCullPlan()
     return g_ActiveConfig.bCPUCull ? CpuCullPlan::Stock : CpuCullPlan::None;
 
   // The stock cull tests the game's projection, which covers far less than the headset shows: it
-  // would cut head-independent holes into the view. VR only tests against the head cone.
-  if (!m_vr_cull_allowed)
+  // would cut head-independent holes into the view. VR only tests against the head cone, which a
+  // frame drawn for the flat panel (VR::IsVRNativeFrames) does not follow.
+  if (!m_vr_cull_allowed || VR::IsVRNativeFrames())
     return CpuCullPlan::None;
   const auto* const cone =
       Core::System::GetInstance().GetGeometryShaderManager().GetVRCullProjection();
@@ -1797,6 +1798,11 @@ void VertexManagerBase::Flush()
         // stereo VR, so running them here would corrupt the flat image and waste work — skip the
         // whole override/hunter pass when the panel path is active.
         const bool vr_flat_mode = g_ActiveConfig.vr_flat_screen;
+        // A frame the headset shows on the flat panel (VR::IsVRNativeFrames) is drawn as the
+        // console draws it, as in flat mode, but its overrides still run (their skips, the agent's
+        // capture): GeometryShaderManager draws every route natively, and the VR changes below stay
+        // off.
+        const bool vr_native_frame = vr_flat_mode || VR::IsVRNativeFrames();
         if (!vr_flat_mode && (hunter_enabled || hunter_has_overrides || hunter_debug_logging ||
                               elements_runtime_active || texmgr_active || agent_capturing ||
                               agent_preview_active || pink_preview_batch || anchor_bone_hide))
@@ -2380,7 +2386,7 @@ void VertexManagerBase::Flush()
               // NEXT frame render from it (never mid-frame). The draw itself renders
               // normally unless the override hides it. Gating capture (not application) on
               // the toggle means disabling glides the camera back to the default position.
-              if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
                   g_ActiveConfig.vr_enable_camera_anchor && VR::g_openxr &&
                   VR::g_openxr->IsSessionRunning())
               {
@@ -2457,7 +2463,7 @@ void VertexManagerBase::Flush()
               // for exactly one draw. Draws with per-vertex position-matrix indices
               // (posmtx) ignore posnormalmatrix entirely — the log flags those so a
               // non-moving element is diagnosable immediately.
-              if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
                   g_ActiveConfig.vr_enable_controller_anchor && VR::g_openxr &&
                   VR::g_openxr->IsSessionRunning())
               {
@@ -2602,7 +2608,7 @@ void VertexManagerBase::Flush()
         // does this every frame). Reprojected in stereo it lands in front of the scene and
         // becomes an opaque panel, so drop it; the VR eye buffers are already cleared.
         if (g_ActiveConfig.vr_skip_background_fill &&
-            g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode && !hunter_skip &&
+            g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame && !hunter_skip &&
             !elements_skip && !texmgr_skip && used_textures.Count() == 0 &&
             !bpmem.blendmode.blend_enable && !bpmem.blendmode.subtract && bpmem.zmode.test_enable &&
             bpmem.zmode.func != CompareMode::Always && !bpmem.zmode.update_enable &&
@@ -2634,7 +2640,7 @@ void VertexManagerBase::Flush()
             if (entry && entry->IsEfbCopy())
               VR::CopiedPasses::OnSampleCopy(pass_key, pass_perspective, entry->addr);
           }
-          if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+          if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
               std::isnan(geometry_shader_manager.vr_stereo_override) &&
               VR::CopiedPasses::IsCopiedPassKey(pass_key))
           {
@@ -2654,7 +2660,7 @@ void VertexManagerBase::Flush()
         // instead (same as a manual Fullscreen override). Downscaled copies are effect
         // buffers by construction; full-resolution copies qualify only when blended over the
         // scene, so opaque frozen-frame quads (pause-menu backgrounds) stay on the screen.
-        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && g_ActiveConfig.vr_auto_native_efb_effects &&
             !hunter_skip && !elements_skip && !texmgr_skip &&
             std::isnan(geometry_shader_manager.vr_stereo_override) &&
@@ -2683,7 +2689,7 @@ void VertexManagerBase::Flush()
         // before the 3D of its "VS" screen. On the virtual screen it would reset only the
         // screen's rectangle, at the screen's depth, and the sky would hide the world around it:
         // draw it in both eye layers.
-        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
             std::isnan(geometry_shader_manager.vr_stereo_override) &&
             xfmem.projection.type != ProjectionType::Perspective && !bpmem.blendmode.color_update &&
@@ -2705,7 +2711,7 @@ void VertexManagerBase::Flush()
         // the draws after it blend with. On the virtual screen it set that alpha only inside the
         // screen's rectangle, and the shading made with it changed at the rectangle's edges
         // (Scarface: The World Is Yours' shadows and lighting): draw it in both eye layers.
-        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
             std::isnan(geometry_shader_manager.vr_stereo_override) &&
             xfmem.projection.type != ProjectionType::Perspective && !bpmem.blendmode.color_update &&
@@ -2958,12 +2964,12 @@ void VertexManagerBase::Flush()
           m_force_pink_ps = shader_hunter_force_pink;
 
           const bool pane_raster_overridden =
-              manual_screen_pane &&
+              manual_screen_pane && !vr_native_frame &&
               BPFunctions::SetVRPaneScreenViewport(g_framebuffer_manager.get());
           // A full-view 2D effect in a letterboxed band whose scene VR shows over the whole frame
           // (Metroid Prime's morph ball under water): over the whole frame too.
           const bool band_raster_overridden =
-              !pane_raster_overridden && full_view_draw &&
+              !pane_raster_overridden && full_view_draw && !vr_native_frame &&
               xfmem.projection.type == ProjectionType::Orthographic &&
               BPFunctions::SetVRFullViewBandViewport(g_framebuffer_manager.get());
 #ifdef ENABLE_VR
@@ -2996,7 +3002,7 @@ void VertexManagerBase::Flush()
           // screen, read from a screen copy each eye rendered; computed with each eye's projection
           // (kept by GeometryShaderManager on the perspective route only).
           if (g_ActiveConfig.vr_per_eye_screen_tex_coords &&
-              g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
               xfmem.projection.type == ProjectionType::Perspective)
           {
             geometry_shader_manager.vr_screen_texgen =
@@ -3015,7 +3021,7 @@ void VertexManagerBase::Flush()
           bool ortho_pane_raster_overridden = false;
 #ifdef ENABLE_VR
           if (!pane_raster_overridden && !band_raster_overridden &&
-              g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
               g_ActiveConfig.vr_virtual_screen &&
               xfmem.projection.type == ProjectionType::Orthographic &&
               (std::isnan(geometry_shader_manager.vr_stereo_override) ||

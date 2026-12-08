@@ -207,8 +207,10 @@ void SetScissorAndViewport(FramebufferManager* frame_buffer_manager, ScissorPos 
   // letterbox bars (e.g. Y=33-414 out of 448). Since the bars are just undrawn EFB clear
   // color (not geometry), Shader Hunter can't find them. In VR, the restricted scissor also
   // clips the GS-reprojected VR geometry. Fix: expand to full range for perspective draws.
-  if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
-      xfmem.projection.type == ProjectionType::Perspective)
+  // Frames shown on the flat panel are drawn as the console draws them (VR::IsVRNativeFrames).
+  const bool vr_projected =
+      g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !VR::IsVRNativeFrames();
+  if (vr_projected && xfmem.projection.type == ProjectionType::Perspective)
   {
     const int x_off = scissor_offset.x << 1;
     const int y_off = scissor_offset.y << 1;
@@ -332,8 +334,7 @@ void SetScissorAndViewport(FramebufferManager* frame_buffer_manager, ScissorPos 
   // Game-side scissor rects (e.g. roulette window clipping in Mario Kart DD) remain in EFB
   // coordinates and will incorrectly clip the VR-reprojected content. Expand both X and Y
   // to the full active area so all VR virtual-screen content is visible.
-  else if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
-           g_ActiveConfig.vr_ortho_scissor_fix && !s_vr_exact_scissor &&
+  else if (vr_projected && g_ActiveConfig.vr_ortho_scissor_fix && !s_vr_exact_scissor &&
            xfmem.projection.type == ProjectionType::Orthographic)
   {
     const int x_off = scissor_offset.x << 1;

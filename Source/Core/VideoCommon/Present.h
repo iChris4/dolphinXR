@@ -270,6 +270,12 @@ private:
   static constexpr u32 OPENXR_MONO_PANEL_FRAMES_AFTER_LOAD = 10;
   u32 m_openxr_mono_frames = 0;
   u32 m_openxr_mono_frames_needed = OPENXR_MONO_PANEL_FRAMES;
+  // While the panel shows them, the frames are drawn as the console draws them
+  // (VR::SetVRNativeFrames), so the first two-layer frames after the panel were drawn that way
+  // too, the second in part when the XFB is presented after the next frame began: the panel shows
+  // this many of them before the session goes back to stereo.
+  static constexpr u32 OPENXR_PANEL_EXIT_FRAMES = 2;
+  u32 m_openxr_panel_exit_frames = 0;
   double m_last_openxr_wait_frame_ms = 0.0;
   double m_last_openxr_locate_views_ms = 0.0;
   // Rolling 5s window measuring how long the presenting (video/emu) thread spends

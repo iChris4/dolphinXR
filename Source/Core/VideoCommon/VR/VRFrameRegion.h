@@ -77,6 +77,14 @@ VRFrameRegion GetVRFrameRegion();
 // Forget everything (new game boot).
 void ResetVRFrameRegion();
 
+// Frames the headset shows on the flat panel: XFBs the game composes in RAM from pieces of its
+// copies (Rogue Leader's title screen and menus), which carry no eye images. Their draws are drawn
+// as the console draws them, without the head-tracked projection, the virtual screen, the VR
+// viewport and scissor changes or the head-cone culling: the panel shows the game's own picture.
+// The Presenter sets it while it shows such frames. Video thread.
+void SetVRNativeFrames(bool native);
+bool IsVRNativeFrames();
+
 // Classify a draw's viewport against the latched frame region. x_off/y_off are the
 // doubled scissor offsets (scissorOffset << 1), matching BPFunctions conventions; the
 // scissor tells a scene panned with the scissor offset from a viewport moved inside it.

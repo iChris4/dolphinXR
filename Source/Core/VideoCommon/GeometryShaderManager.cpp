@@ -480,6 +480,11 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           vr_stereo_override = std::numeric_limits<float>::quiet_NaN();
         }
 
+        // A frame the headset shows on the flat panel (VR::IsVRNativeFrames): every draw as the
+        // console draws it, both layers alike.
+        if (VR::IsVRNativeFrames())
+          constants.stereoparams[3] = 0.0f;
+
         // The frame's 3D view (SceneHUDDepth): a draw from the game camera.
         if (perspective && constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f)
         {

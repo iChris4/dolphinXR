@@ -16,6 +16,8 @@ namespace VR
 {
 namespace
 {
+// The frames go on the flat panel (SetVRNativeFrames).
+bool s_native_frames = false;
 // Union of the XFB copy rects seen since the current frame's first copy.
 VRFrameRegion s_pending{};
 // Previous completed frame's display region — what consumers read.
@@ -131,6 +133,16 @@ void NotifyVRXFBCopyRegion(int left, int top, int right, int bottom)
   }
 }
 
+void SetVRNativeFrames(bool native)
+{
+  s_native_frames = native;
+}
+
+bool IsVRNativeFrames()
+{
+  return s_native_frames;
+}
+
 VRFrameRegion GetVRFrameRegion()
 {
   return s_current;
@@ -138,6 +150,7 @@ VRFrameRegion GetVRFrameRegion()
 
 void ResetVRFrameRegion()
 {
+  s_native_frames = false;
   s_pending = VRFrameRegion{};
   s_current = VRFrameRegion{};
   s_scene_region_samples = {};

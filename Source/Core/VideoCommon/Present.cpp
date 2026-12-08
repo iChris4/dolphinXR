@@ -35,6 +35,7 @@
 #include "VideoCommon/VR/DisplayRefresh.h"
 #include "VideoCommon/VR/FrameInterpolation.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VR/VRMenu.h"
 #include "VideoCommon/VR/VRVideoRecorder.h"
 #endif
@@ -1282,10 +1283,11 @@ bool Presenter::SubmitOpenXRFrameFromCurrentSource(const AbstractTexture* source
     // A mono frame in a VR stereo session: one layer makes no eye images. A game composes such
     // frames in RAM (Rogue Leader's title screen and pause menu, FMVs the CPU writes to the XFB),
     // so show it on the flat panel as the flat screen does, once the game has presented mono
-    // frames in a row (m_openxr_mono_frames). The pacing thread shows the panel until the next
-    // two-layer frame publishes a projection layer again.
-    if (source_texture && source_texture->GetLayers() < 2 &&
-        m_openxr_mono_frames >= m_openxr_mono_frames_needed && sc->SupportsFlatScreen())
+    // frames in a row (m_openxr_mono_frames), and the first two-layer frames after them, which
+    // were drawn for the panel (m_openxr_panel_exit_frames). The pacing thread shows the panel
+    // until the next stereo frame publishes a projection layer again.
+    if (source_texture && m_openxr_mono_frames >= m_openxr_mono_frames_needed &&
+        sc->SupportsFlatScreen())
     {
       BlitCurrentSourceToOpenXRFlat(source_texture, source_rc);
       return sc->SubmitFlatFrame(/*stereo=*/false);
@@ -1507,20 +1509,48 @@ void Presenter::Present(PresentInfo* present_info)
   if (vr_frame_started && present_info != nullptr && m_xfb_entry && !IsOpenXRFlat() &&
       present_info->reason != PresentInfo::PresentReason::VideoInterfaceDuplicate)
   {
+    const bool panel = m_openxr_mono_frames >= m_openxr_mono_frames_needed;
     if (m_xfb_entry->texture->GetLayers() >= 2)
     {
-      if (m_openxr_mono_frames >= m_openxr_mono_frames_needed)
-        INFO_LOG_FMT(OPENXR, "OpenXR: two-layer frames again, back from the flat panel to stereo.");
-      m_openxr_mono_frames = 0;
-      m_openxr_mono_frames_needed = OPENXR_MONO_PANEL_FRAMES;
+      // Back to two-layer frames: the draws are projected for the headset again from now on.
+      if (VR::IsVRNativeFrames())
+      {
+        VR::SetVRNativeFrames(false);
+        VR::FrameInterpolation::DropFrames("the frames go back from the flat panel to stereo");
+      }
+      if (panel && ++m_openxr_panel_exit_frames <= OPENXR_PANEL_EXIT_FRAMES)
+      {
+        // Drawn for the panel: shown there.
+      }
+      else
+      {
+        if (panel)
+          INFO_LOG_FMT(OPENXR,
+                       "OpenXR: two-layer frames again, back from the flat panel to stereo.");
+        m_openxr_mono_frames = 0;
+        m_openxr_mono_frames_needed = OPENXR_MONO_PANEL_FRAMES;
+        m_openxr_panel_exit_frames = 0;
+      }
     }
-    else if (m_openxr_mono_frames < m_openxr_mono_frames_needed)
+    else if (!panel)
     {
       if (++m_openxr_mono_frames == m_openxr_mono_frames_needed && VR::g_openxr)
       {
         INFO_LOG_FMT(OPENXR, "OpenXR: the game presents mono frames (an XFB composed in RAM): "
-                             "showing them on the flat panel.");
+                             "showing them on the flat panel, drawn as the console draws them.");
         VR::g_openxr->ResetFlatScreenAnchor();
+        VR::SetVRNativeFrames(true);
+        VR::FrameInterpolation::DropFrames("the frames go to the flat panel");
+      }
+    }
+    else
+    {
+      // Mono again while leaving the panel.
+      m_openxr_panel_exit_frames = 0;
+      if (!VR::IsVRNativeFrames())
+      {
+        VR::SetVRNativeFrames(true);
+        VR::FrameInterpolation::DropFrames("the frames go to the flat panel");
       }
     }
   }
@@ -1780,6 +1810,8 @@ void Presenter::DoState(PointerWrap& p)
     // run a load needs before a VR stereo session switches to the flat panel.
     m_openxr_mono_frames = 0;
     m_openxr_mono_frames_needed = OPENXR_MONO_PANEL_FRAMES_AFTER_LOAD;
+    m_openxr_panel_exit_frames = 0;
+    VR::SetVRNativeFrames(false);
 #endif
     // This technically counts as the end of the frame
     GetVideoEvents().after_frame_event.Trigger(Core::System::GetInstance());

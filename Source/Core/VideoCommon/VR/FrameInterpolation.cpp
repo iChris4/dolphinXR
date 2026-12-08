@@ -57,6 +57,7 @@
 #include "VideoCommon/VR/InterpolationCameraSource.h"
 #include "VideoCommon/VR/InterpolationScopes.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
 #include "VideoCommon/VideoCommon.h"
@@ -1271,8 +1272,10 @@ void UpdateAvailability()
   if (!g_openxr)
     return;
   const u64 now = Common::Timer::NowUs();
+  // Frames drawn for the flat panel (VR::IsVRNativeFrames) have no eye images to replay.
   g_openxr->SetReplayAvailable(s.active && !s.self_test && s.sealed_valid && s.emulation_running &&
-                               now >= s.backoff_until_us && now >= s.fast_frames_until_us);
+                               now >= s.backoff_until_us && now >= s.fast_frames_until_us &&
+                               !IsVRNativeFrames());
 }
 
 // The sealed frame's match given up (the frames go): waits for the worker, accounts nothing.
