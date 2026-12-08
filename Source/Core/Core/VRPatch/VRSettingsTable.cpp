@@ -106,6 +106,10 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_OPEN_SCENE_WINDOWS,
             "3D draws cut by a window of the screen (rooms seen through doorways) drawn whole, "
             "hidden by depth alone; off: cut where the game's camera sees the window's edges"),
+      Entry(Config::GFX_VR_N64_FOV,
+            "degrees; an N64 game's horizontal field of view (4:3) in Wii64 or the Virtual "
+            "Console, which undoes the stretch of its coordinates; 0 off, 90 the 4:3 correction "
+            "alone"),
       Entry(Config::GFX_VR_SKIP_BACKGROUND_FILL),
       Entry(Config::GFX_VR_METROID_THERMAL_VISOR_FIX),
       Entry(Config::GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX),

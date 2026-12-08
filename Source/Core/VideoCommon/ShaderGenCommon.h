@@ -241,7 +241,8 @@ void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::st
 // VR, perspective route: an orthographic draw put back in the 3D scene at the depth it writes
 // (the Scene handling, cstereo.w = 1.25) has its view point <vp> taken to the scene camera's view
 // first (VR::CalculateVRSceneDepthPlacement: cvr_screen.xy the depth terms, cvr_pane_remap the
-// x and y terms).
+// x and y terms). Any other draw of the route has <vp>.xy remapped by cvr_pane_remap
+// (vp.xy * xy + vp.z * zw): the identity, or an N64 game's view (VR::CalculateVRN64ViewRemap).
 void GenerateVRSceneDepthPlacement(ShaderCode& object, std::string_view indent,
                                    std::string_view vp);
 

@@ -179,7 +179,9 @@ struct alignas(16) GeometryShaderConstants
   float4 pixel_center_correction{};
   // Pane->frame NDC remap for sub-screen 3D viewports routed to the virtual screen
   // (cvr_pane_remap in shaders): ndc_frame = ndc_pane * xy + zw.
-  // Identity {1,1,0,0} for every draw whose NDC already spans the full screen.
+  // Identity {1,1,0,0} for every draw whose NDC already spans the full screen. On the perspective
+  // route, the view point's remap instead (vp.xy * xy + vp.z * zw): an N64 game's coordinates
+  // taken back to its camera (VR::CalculateVRN64ViewRemap), or a Scene placement.
   float4 vr_pane_remap{1.0f, 1.0f, 0.0f, 0.0f};
   // Screen Pane clip rectangle in frame NDC (cvr_pane_clip in shaders): {left, right, bottom,
   // top}, the game's scissor (VR::CalculateVRPaneClip). Wide open for every other draw.

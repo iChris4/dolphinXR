@@ -895,6 +895,64 @@ TEST(VRFrameRegion, SceneDepthPlacementPutsADrawnPointBackWhereTheCameraSawIt)
       VR::CalculateVRSceneDepthPlacement(scene, scene_depth, ortho, draw, 342, 342).has_value());
 }
 
+TEST(VRFrameRegion, N64ViewRemapTakesWii64PositionsBackToTheGameCamera)
+{
+  // Super Mario 64: 45 degrees vertical, 4:3, so about 57.8 degrees horizontal. Wii64 sends a
+  // point of the game camera's view (x, y, z) as the N64's clip coordinates (sx x, sy y, z), with
+  // the GX projection {1, 0, 1, 0}.
+  constexpr float PI = 3.14159265358979f;
+  const float sy = 1.0f / std::tan(22.5f * PI / 180.0f);
+  const float sx = sy * 0.75f;
+  const float hfov = 2.0f * std::atan(1.0f / sx) * 180.0f / PI;
+  const std::array<float, 4> wii64 = {1.0f, 0.0f, 1.0f, 0.0f};
+  const auto remap = VR::CalculateVRN64ViewRemap(wii64, hfov);
+  ASSERT_TRUE(remap.has_value());
+  const std::array<float, 3> point = {35.0f, -20.0f, -400.0f};
+  const float sent_x = sx * point[0];
+  const float sent_y = sy * point[1];
+  EXPECT_NEAR(sent_x * (*remap)[0] + point[2] * (*remap)[2], point[0], 1e-3f);
+  EXPECT_NEAR(sent_y * (*remap)[1] + point[2] * (*remap)[3], point[1], 1e-3f);
+
+  // The Virtual Console's projection {1, 1, 1, 1}: clip x = x + z.
+  const std::array<float, 4> vc = {1.0f, 1.0f, 1.0f, 1.0f};
+  const auto vc_remap = VR::CalculateVRN64ViewRemap(vc, hfov);
+  ASSERT_TRUE(vc_remap.has_value());
+  const float vc_x = sx * point[0] - point[2];
+  const float vc_y = sy * point[1] - point[2];
+  EXPECT_NEAR(vc_x * (*vc_remap)[0] + point[2] * (*vc_remap)[2], point[0], 1e-3f);
+  EXPECT_NEAR(vc_y * (*vc_remap)[1] + point[2] * (*vc_remap)[3], point[1], 1e-3f);
+
+  // An eye row applied to the remapped point, or the remapped row to the sent one: the same.
+  const std::array<float, 4> row = {0.8f, -0.1f, 0.3f, 12.0f};
+  const auto remapped_row = VR::ApplyVRN64ViewRemapToRow(row, *remap);
+  EXPECT_NEAR(remapped_row[0] * sent_x + remapped_row[1] * sent_y + remapped_row[2] * point[2] +
+                  remapped_row[3],
+              row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3], 1e-2f);
+
+  // After a Scene placement whose view point is w (x a + c), w (y b + d), -w.
+  const std::array<float, 4> placement = {0.7f, -1.3f, 0.2f, 0.05f};
+  const auto combined = VR::ApplyVRN64ViewRemap(placement, *vc_remap);
+  const float w = 250.0f;
+  const float x = 0.4f;
+  const float y = -0.6f;
+  const float placed_x = w * (x * placement[0] + placement[2]);
+  const float placed_y = w * (y * placement[1] + placement[3]);
+  EXPECT_NEAR(w * (x * combined[0] + combined[2]), placed_x * (*vc_remap)[0] - w * (*vc_remap)[2],
+              1e-3f);
+  EXPECT_NEAR(w * (y * combined[1] + combined[3]), placed_y * (*vc_remap)[1] - w * (*vc_remap)[3],
+              1e-3f);
+
+  // 90 degrees: the 4:3 correction alone. Off, out of range or another projection: nothing.
+  const auto ninety = VR::CalculateVRN64ViewRemap(wii64, 90.0f);
+  ASSERT_TRUE(ninety.has_value());
+  EXPECT_NEAR((*ninety)[0], 1.0f, 1e-5f);
+  EXPECT_NEAR((*ninety)[1], 0.75f, 1e-5f);
+  EXPECT_FALSE(VR::CalculateVRN64ViewRemap(wii64, 0.0f).has_value());
+  EXPECT_FALSE(VR::CalculateVRN64ViewRemap(wii64, 180.0f).has_value());
+  EXPECT_FALSE(VR::CalculateVRN64ViewRemap({1.2f, 0.0f, 1.6f, 0.0f}, 60.0f).has_value());
+  EXPECT_FALSE(VR::CalculateVRN64ViewRemap({1.0f, 0.0f, 1.0f, 1.0f}, 60.0f).has_value());
+}
+
 TEST(VRFrameRegion, SceneScissorWindowIsAPortalNotTheViewportNorBars)
 {
   // Wii64's viewport for an N64 picture: 640x480 at the EFB origin (342, 342).

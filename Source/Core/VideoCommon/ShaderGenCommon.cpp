@@ -440,13 +440,19 @@ void GenerateVRScreenTexGen(ShaderCode& object, std::string_view indent, std::st
 
 void GenerateVRSceneDepthPlacement(ShaderCode& object, std::string_view indent, std::string_view vp)
 {
-  // The scene's clip W at the vertex's depth; a depth beyond the far plane goes far away.
+  // The scene's clip W at the vertex's depth; a depth beyond the far plane goes far away. Any other
+  // draw of the perspective route: its view point's remap, the identity unless an N64 game's
+  // coordinates go back to its camera (VR::CalculateVRN64ViewRemap).
   object.Write(
       "{0}if (" I_STEREOPARAMS ".w > 1.125)\n"
       "{0}{{\n"
       "{0}  float scene_w = 1.0 / max({1}.z * " I_VR_SCREEN ".x + " I_VR_SCREEN ".y, 1.0e-7);\n"
       "{0}  {1} = float4(scene_w * ({1}.x * " I_VR_PANE_REMAP ".x + " I_VR_PANE_REMAP
       ".z), scene_w * ({1}.y * " I_VR_PANE_REMAP ".y + " I_VR_PANE_REMAP ".w), -scene_w, 1.0);\n"
+      "{0}}}\n"
+      "{0}else\n"
+      "{0}{{\n"
+      "{0}  {1}.xy = {1}.xy * " I_VR_PANE_REMAP ".xy + {1}.zz * " I_VR_PANE_REMAP ".zw;\n"
       "{0}}}\n",
       indent, vp);
 }

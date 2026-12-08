@@ -454,6 +454,8 @@ struct VideoConfig final
   // The 3D draws a game cuts with a window of its screen are drawn whole
   // (GFX_VR_OPEN_SCENE_WINDOWS, VR::GetVRSceneWindow).
   bool vr_open_scene_windows = false;
+  // An N64 game's horizontal field of view in Wii64 or the Virtual Console (GFX_VR_N64_FOV; 0 off).
+  float vr_n64_fov = 0.0f;
   bool vr_metroid_thermal_visor_fix = false;  // Preserve thermal EFB copy layers for MP1 Vulkan
   bool vr_metroid_d3d_thermal_palette_fix = false;  // Layered MP1 thermal palette conversion on D3D11
   // Small EFB copies to RAM read where the left eye shows them (GFX_VR_GAZE_RAM_COPIES_*).

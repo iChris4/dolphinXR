@@ -2980,6 +2980,15 @@ class SettingsFragmentPresenter(
             R.string.quest_enable_controller_anchor,
             R.string.quest_enable_controller_anchor_description
         )
+        builder.float(
+            "N64FOV",
+            0.0f,
+            R.string.quest_n64_fov,
+            R.string.quest_n64_fov_description,
+            0.0f,
+            120.0f,
+            1.0f
+        )
     }
 
     private fun addQuestGameVrVirtualScreenSettings(sl: ArrayList<SettingsItem>) {

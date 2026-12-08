@@ -25,6 +25,7 @@ object QuestGameVrConfigSettings {
         "EnableCameraAnchor",
         "CameraAnchorSmoothing",
         "EnableControllerAnchor",
+        "N64FOV",
         "VirtualScreen",
         "ScreenDistance",
         "ScreenSize",

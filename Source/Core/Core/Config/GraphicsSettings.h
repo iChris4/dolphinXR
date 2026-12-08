@@ -326,6 +326,10 @@ extern const Info<float> GFX_VR_SCENE_HUD_DEPTH;
 // (games that draw each room through its doorways: Perfect Dark). Off: cut by the planes
 // through the game's camera and the window's edges.
 extern const Info<bool> GFX_VR_OPEN_SCENE_WINDOWS;
+// N64 games in Wii64 and the N64 Virtual Console: the game's horizontal field of view in degrees
+// (4:3), which undoes the projection scale the N64's coordinates carry
+// (VR::CalculateVRN64ViewRemap; Hydra's N64 HFOV). 0: off; 90: the 4:3 correction alone.
+extern const Info<float> GFX_VR_N64_FOV;
 extern const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL;
 extern const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX;
 extern const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX;
@@ -396,6 +400,10 @@ static constexpr int GFX_VR_FOVEATION_LEVEL_MAX = 3;
 static constexpr float GFX_VR_SCREEN_DISTANCE_MIN = 0.5f;
 static constexpr float GFX_VR_SCREEN_DISTANCE_MAX = 10.0f;
 static constexpr float GFX_VR_SCREEN_DISTANCE_STEP = 0.1f;
+// GFX_VR_N64_FOV, in degrees; 0 is off.
+static constexpr float GFX_VR_N64_FOV_MIN = 0.0f;
+static constexpr float GFX_VR_N64_FOV_MAX = 120.0f;
+static constexpr float GFX_VR_N64_FOV_STEP = 1.0f;
 static constexpr float GFX_VR_SCREEN_SIZE_MIN = 0.5f;
 static constexpr float GFX_VR_SCREEN_SIZE_MAX = 5.0f;
 static constexpr float GFX_VR_SCREEN_SIZE_STEP = 0.1f;

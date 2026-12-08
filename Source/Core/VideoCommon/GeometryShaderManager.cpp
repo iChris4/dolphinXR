@@ -514,6 +514,13 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
             // (stereoparams.xy); the placement already did, with the magnitudes of p0 and p2.
             constants.stereoparams = {1.0f, 1.0f, 1.0f, VR_STEREO_SCENE_DEPTH};
             constants.vr_pane_remap = placement->xy;
+            // An N64 scene (N64FOV): the scene's own draws take their view back to the game
+            // camera's (below), and so does the placement.
+            if (const auto n64 =
+                    VR::CalculateVRN64ViewRemap(scene.projection, g_ActiveConfig.vr_n64_fov))
+            {
+              constants.vr_pane_remap = VR::ApplyVRN64ViewRemap(placement->xy, *n64);
+            }
             constants.vr_screen = {placement->depth[0], placement->depth[1], 0.0f, 0.0f};
             const std::array<float, 2> depth_remap = GetVRViewportDepthRemap();
             constants.depth_params = {scene_depth[0], scene_depth[1], depth_remap[0],
@@ -616,6 +623,18 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
         // game's camera and the window's edges, and BPFunctions opens the EFB scissor
         // (VR::GetVRSceneWindow decides both). The EFB rectangle cut each eye's view at the wrong
         // place: black bands that followed the head.
+        if (perspective && constants.stereoparams[3] == 1.0f)
+        {
+          // The perspective route's view point remap (vp.xy * r.xy + vp.z * r.zw in the shaders):
+          // an N64 game's coordinates taken back to its camera (N64FOV), else the identity.
+          const auto& raw = xfmem.projection.rawProjection;
+          const std::array<float, 4> projection = {raw[0], raw[1], raw[2], raw[3]};
+          if (VR::IsVRN64Projection(projection))
+            VR::NoteVRN64Projection();
+          constants.vr_pane_remap =
+              VR::CalculateVRN64ViewRemap(projection, g_ActiveConfig.vr_n64_fov)
+                  .value_or(std::array<float, 4>{1.0f, 1.0f, 0.0f, 0.0f});
+        }
         if (vr_rows && perspective && constants.stereoparams[3] == 1.0f)
         {
           const int x_off = bpmem.scissorOffset.x << 1;

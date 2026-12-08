@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 
 #include "Common/Logging/Log.h"
@@ -19,6 +20,8 @@ namespace
 {
 // The frames go on the flat panel (SetVRNativeFrames).
 bool s_native_frames = false;
+// Read by the VR menu.
+std::atomic<bool> s_n64_projection_seen = false;
 // Union of the XFB copy rects seen since the current frame's first copy.
 VRFrameRegion s_pending{};
 // Previous completed frame's display region — what consumers read.
@@ -166,6 +169,7 @@ VRFrameRegion GetVRFrameRegion()
 void ResetVRFrameRegion()
 {
   s_native_frames = false;
+  s_n64_projection_seen = false;
   s_pending = VRFrameRegion{};
   s_current = VRFrameRegion{};
   s_scene_regions = {};
@@ -882,6 +886,54 @@ CalculateVRSceneDepthPlacement(const VRSceneView& scene, const std::array<float,
                   (o[3] * r[1] + r[3]) * s[1]};
   placement.depth = {o[4] / p5, (o[5] + p4) / p5};
   return placement;
+}
+
+bool IsVRN64Projection(const std::array<float, 4>& projection)
+{
+  if (projection[0] != 1.0f || projection[2] != 1.0f)
+    return false;
+  return (projection[1] == 0.0f && projection[3] == 0.0f) ||
+         (projection[1] == 1.0f && projection[3] == 1.0f);
+}
+
+void NoteVRN64Projection()
+{
+  if (!s_n64_projection_seen.load(std::memory_order_relaxed))
+    s_n64_projection_seen.store(true, std::memory_order_relaxed);
+}
+
+bool HasSeenVRN64Projection()
+{
+  return s_n64_projection_seen.load(std::memory_order_relaxed);
+}
+
+std::optional<std::array<float, 4>> CalculateVRN64ViewRemap(const std::array<float, 4>& projection,
+                                                            float hfov_degrees)
+{
+  if (!(hfov_degrees >= 1.0f && hfov_degrees <= 179.0f) || !IsVRN64Projection(projection))
+    return std::nullopt;
+  constexpr float DEGREES_TO_RADIANS = 3.14159265358979f / 180.0f;
+  const float x_scale = std::tan(hfov_degrees * 0.5f * DEGREES_TO_RADIANS);
+  // The N64's 4:3 picture.
+  const float y_scale = x_scale * 0.75f;
+  return std::array<float, 4>{x_scale * projection[0], y_scale * projection[2],
+                              x_scale * projection[1], y_scale * projection[3]};
+}
+
+std::array<float, 4> ApplyVRN64ViewRemap(const std::array<float, 4>& placement_xy,
+                                         const std::array<float, 4>& remap)
+{
+  // x' = r.x * w (x a + c) + r.z * (-w) = w (x a r.x + c r.x - r.z), and the same for y.
+  return {placement_xy[0] * remap[0], placement_xy[1] * remap[1],
+          placement_xy[2] * remap[0] - remap[2], placement_xy[3] * remap[1] - remap[3]};
+}
+
+std::array<float, 4> ApplyVRN64ViewRemapToRow(const std::array<float, 4>& row,
+                                              const std::array<float, 4>& remap)
+{
+  // row . (r.x x + r.z z, r.y y + r.w z, z, w)
+  return {row[0] * remap[0], row[1] * remap[1], row[2] + row[0] * remap[2] + row[1] * remap[3],
+          row[3]};
 }
 
 std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,

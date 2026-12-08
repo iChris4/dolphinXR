@@ -661,6 +661,14 @@ VertexManagerBase::CpuCullPlan VertexManagerBase::GetCpuCullPlan()
       row[0] *= x_sign;
       row[1] *= y_sign;
     }
+    // An N64 game's view goes back to its camera first (N64FOV): the cone tests what the eyes see.
+    const auto& raw = xfmem.projection.rawProjection;
+    if (const auto n64 = VR::CalculateVRN64ViewRemap({raw[0], raw[1], raw[2], raw[3]},
+                                                     g_ActiveConfig.vr_n64_fov))
+    {
+      for (auto& row : m_vr_cull_projection)
+        row = VR::ApplyVRN64ViewRemapToRow(row, *n64);
+    }
   }
 
   // Without overrides or a game profile, the only routes for a perspective draw of the main view

@@ -882,6 +882,8 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="quest_enable_camera_anchor_description">Lets a "Camera Anchor" Elements Group Override move the VR camera to a game element\'s position, e.g. a character\'s head for first-person view. When no anchor override matches, the camera stays at the default position.</string>
     <string name="quest_camera_anchor_smoothing">Camera Anchor Smoothing</string>
     <string name="quest_camera_anchor_smoothing_description">How much the anchored camera resists the element\'s movement each frame. 0 follows the element rigidly and transmits every animation bob; higher values smooth the motion for comfort.</string>
+    <string name="quest_n64_fov">N64 Field of View</string>
+    <string name="quest_n64_fov_description">N64 games in Wii64 or the Virtual Console: the game\'s horizontal field of view in degrees, which takes its stretched-up world back to the right shape. 0 = off, 90 = only the 4:3 correction. About 58 in Super Mario 64, 75 in Perfect Dark, GoldenEye or Zelda.</string>
     <string name="quest_enable_controller_anchor">Controller Anchor</string>
     <string name="quest_enable_controller_anchor_description">Lets "Controller Anchor" Elements Group Overrides reposition game elements onto a VR controller, e.g. a sword on the right hand. When no override matches, elements render where the game put them.</string>
     <string name="quest_left_handed_wiimote">Left-handed Wii Remote</string>

@@ -217,6 +217,13 @@ void VRConfigWidget::CreateWidgets()
             [](float value) { return QString::asprintf("%.2f", value); });
   camera_layout->addWidget(
       make_bool(tr("Controller Anchor"), Config::GFX_VR_ENABLE_CONTROLLER_ANCHOR), 4, 0, 1, 3);
+  // N64 games in Wii64 or the Virtual Console: their horizontal field of view (0: off).
+  add_float(camera_layout, 5, tr("N64 Field of View:"), Config::GFX_VR_N64_FOV_MIN,
+            Config::GFX_VR_N64_FOV_MAX, Config::GFX_VR_N64_FOV, Config::GFX_VR_N64_FOV_STEP,
+            [](float value) {
+              return value < 1.0f ? VRConfigWidget::tr("Off") :
+                                    QString::asprintf("%.0f deg", value);
+            });
 
   auto* virtual_screen_group = new QGroupBox(tr("Virtual Screen"));
   auto* virtual_screen_layout = new QGridLayout(virtual_screen_group);

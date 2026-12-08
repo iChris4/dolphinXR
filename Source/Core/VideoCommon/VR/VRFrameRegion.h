@@ -215,6 +215,28 @@ CalculateVRSceneDepthPlacement(const VRSceneView& scene, const std::array<float,
                                const std::array<float, 6>& draw_projection,
                                const Viewport& viewport, int x_off, int y_off);
 
+// N64 games in Wii64 and the N64 Virtual Console send the N64's clip coordinates as positions,
+// with a GX projection of ones (p0 = p2 = 1, and p1 = p3 = 0 in Wii64, 1 in the Virtual Console):
+// the game's own projection scale is in the view the eyes see, which looked 4/3 too tall and
+// magnified against its depth. With the game's horizontal field of view (N64FOV, 4:3; Hydra's N64
+// HFOV) the view is taken back to the game camera's: x = t (p0 x + p1 z), y = 3/4 t (p2 y + p3 z),
+// t = tan(hfov / 2). The shaders' perspective route applies it as vp.xy * r.xy + vp.z * r.zw with
+// the returned r; nullopt for another projection or without a field of view (0: off).
+bool IsVRN64Projection(const std::array<float, 4>& projection);
+// Whether a 3D draw used that projection since the game started (the VR menu shows N64FOV then).
+void NoteVRN64Projection();
+bool HasSeenVRN64Projection();
+std::optional<std::array<float, 4>> CalculateVRN64ViewRemap(const std::array<float, 4>& projection,
+                                                            float hfov_degrees);
+// The same remap after a Scene placement (whose view point is w (x xy.x + xy.z), w (y xy.y + xy.w),
+// -w): one placement that does both.
+std::array<float, 4> ApplyVRN64ViewRemap(const std::array<float, 4>& placement_xy,
+                                         const std::array<float, 4>& remap);
+// An eye projection row (applied to the view point) for the view point the remap gives: the head
+// cone's rows test what the shaders draw.
+std::array<float, 4> ApplyVRN64ViewRemapToRow(const std::array<float, 4>& row,
+                                              const std::array<float, 4>& remap);
+
 // A clip rectangle {left, right, bottom, top} given after the remap `from` (scale x, y, offset x,
 // y), expressed after the remap `to` instead. Open edges (VR_PANE_CLIP_OPEN) stay open.
 std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,

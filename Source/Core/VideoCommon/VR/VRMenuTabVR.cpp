@@ -19,6 +19,7 @@
 #include "Core/ConfigManager.h"
 
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VR/VRMenuActions.h"
 #include "VideoCommon/VR/VRMenuTabs.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
@@ -422,6 +423,21 @@ private:
                               .format = "%.1f",
                               .logarithmic = true},
                              Apply::Live, touched);
+    // An N64 game in Wii64 or the Virtual Console (VR::CalculateVRN64ViewRemap).
+    if (HasSeenVRN64Projection() || Config::Get(Config::GFX_VR_N64_FOV) > 0.0f)
+    {
+      MenuWidgets::SliderFloat("N64 Field of View",
+                               "The N64 game's horizontal field of view: its world looked "
+                               "stretched up and too big. 0 = off, 90 = only the 4:3 correction; "
+                               "move it until shapes look right (about 58 in Super Mario 64, 75 "
+                               "in Perfect Dark, GoldenEye or Zelda).",
+                               Config::GFX_VR_N64_FOV,
+                               {.min = Config::GFX_VR_N64_FOV_MIN,
+                                .max = Config::GFX_VR_N64_FOV_MAX,
+                                .step = Config::GFX_VR_N64_FOV_STEP,
+                                .format = "%.0f deg"},
+                               Apply::Live, touched);
+    }
 
     MenuWidgets::Checkbox("Lean Back", "Tilts the view to play comfortably while reclining.",
                           Config::GFX_VR_ENABLE_LEAN_BACK_ANGLE, touched);
