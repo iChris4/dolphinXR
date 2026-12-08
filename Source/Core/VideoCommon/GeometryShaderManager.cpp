@@ -723,6 +723,26 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           }
         }
 
+        // A draw projected for the headset: the eye images fill its viewport, which the VR
+        // presentation of the XFB copy takes (VR::ObserveVRCanvasViewport). Not a native one
+        // (route 0, or moved per eye).
+        if (vr_rows && std::abs(constants.stereoparams[3]) > 0.5f &&
+            g_ActiveConfig.vr_remove_bars && g_ActiveConfig.vr_frame_size_from_xfb)
+        {
+          const int scissor_width =
+              static_cast<int>(bpmem.scissorBR.x) - static_cast<int>(bpmem.scissorTL.x) + 1;
+          const int scissor_height =
+              static_cast<int>(bpmem.scissorBR.y) - static_cast<int>(bpmem.scissorTL.y) + 1;
+          if (scissor_width >=
+                  static_cast<int>(std::lround(2.0f * std::fabs(xfmem.viewport.wd))) * 9 / 10 &&
+              scissor_height >= static_cast<int>(std::lround(std::fabs(xfmem.viewport.ht))))
+          {
+            VR::ObserveVRCanvasViewport(xfmem.viewport, VR::GetVRScissor(),
+                                        bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1,
+                                        perspective);
+          }
+        }
+
         // For ortho/screen draws, pass depth params via depth_params
         // (depth_params is otherwise unused for non-perspective draws).
         // .x = unused, .y = element depth (within draw call),

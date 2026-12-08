@@ -33,8 +33,16 @@ struct SceneRegionSample
 // buffers). Counting actual draws makes the world viewport win without relying on shader
 // hashes or game-specific dimensions.
 constexpr size_t MAX_SCENE_REGION_SAMPLES = 8;
-std::array<SceneRegionSample, MAX_SCENE_REGION_SAMPLES> s_scene_region_samples{};
-size_t s_scene_region_sample_count = 0;
+struct SceneRegionSamples
+{
+  std::array<SceneRegionSample, MAX_SCENE_REGION_SAMPLES> samples{};
+  size_t count = 0;
+};
+// The perspective draws' viewports (ObserveVRPerspectiveViewport), and those of the 3D and 2D
+// draws projected for the headset (ObserveVRCanvasViewport), since the last XFB copy.
+SceneRegionSamples s_scene_regions{};
+SceneRegionSamples s_canvas_3d_regions{};
+SceneRegionSamples s_canvas_2d_regions{};
 
 VRFrameRegion s_last_presentation_source{};
 VRFrameRegion s_last_presentation_xfb{};
@@ -153,8 +161,9 @@ void ResetVRFrameRegion()
   s_native_frames = false;
   s_pending = VRFrameRegion{};
   s_current = VRFrameRegion{};
-  s_scene_region_samples = {};
-  s_scene_region_sample_count = 0;
+  s_scene_regions = {};
+  s_canvas_3d_regions = {};
+  s_canvas_2d_regions = {};
   s_last_presentation_source = VRFrameRegion{};
   s_last_presentation_xfb = VRFrameRegion{};
   s_pending_texture_copies = {};
@@ -341,7 +350,11 @@ VRViewportClass ClassifyVRViewport(const Viewport& v, const VRScissor& scissor, 
   return vclass;
 }
 
-void ObserveVRPerspectiveViewport(const Viewport& v, const VRScissor& scissor, int x_off, int y_off)
+namespace
+{
+// Counts a full-width scene or letterboxed viewport among the frame's samples.
+void AddRegionSample(SceneRegionSamples* samples, const Viewport& v, const VRScissor& scissor,
+                     int x_off, int y_off)
 {
   const VRViewportClass vclass = ClassifyVRViewport(v, scissor, x_off, y_off);
   if (vclass != VRViewportClass::MainScene && vclass != VRViewportClass::Letterboxed)
@@ -366,36 +379,37 @@ void ObserveVRPerspectiveViewport(const Viewport& v, const VRScissor& scissor, i
   if (region.width < static_cast<int>(EFB_WIDTH) * 9 / 10 || region.height <= 0)
     return;
 
-  for (size_t i = 0; i < s_scene_region_sample_count; ++i)
+  for (size_t i = 0; i < samples->count; ++i)
   {
-    if (SameRegion(s_scene_region_samples[i].region, region))
+    if (SameRegion(samples->samples[i].region, region))
     {
-      ++s_scene_region_samples[i].draw_count;
+      ++samples->samples[i].draw_count;
       return;
     }
   }
 
-  if (s_scene_region_sample_count < s_scene_region_samples.size())
-    s_scene_region_samples[s_scene_region_sample_count++] = SceneRegionSample{region, 1};
+  if (samples->count < samples->samples.size())
+    samples->samples[samples->count++] = SceneRegionSample{region, 1};
 }
 
-bool ConsumeVRPresentationSourceRegion(const VRFrameRegion& xfb_source,
-                                       VRFrameRegion* presentation_source)
+bool SameHorizontalExtent(const VRFrameRegion& region, const VRFrameRegion& xfb_source)
 {
-  if (!presentation_source)
-    return false;
+  const int max_horizontal_error = std::max(2, xfb_source.width / 10);
+  return std::abs(region.left - xfb_source.left) <= max_horizontal_error &&
+         std::abs(region.width - xfb_source.width) <= max_horizontal_error;
+}
 
+// The scene whose lines the copy should take instead of its own: a close raster-contract
+// mismatch (Trilogy 448->480, Golf 480->448), the top edges aligned. Invalid when none.
+VRFrameRegion FindSceneContractRegion(const VRFrameRegion& xfb_source)
+{
+  const int min_contract_delta = std::max(8, xfb_source.height / 20);
+  const int max_contract_delta = std::max(min_contract_delta, xfb_source.height / 10);
   const SceneRegionSample* best = nullptr;
-  for (size_t i = 0; i < s_scene_region_sample_count; ++i)
+  for (size_t i = 0; i < s_scene_regions.count; ++i)
   {
-    const SceneRegionSample& sample = s_scene_region_samples[i];
-    const int max_horizontal_error = std::max(2, xfb_source.width / 10);
+    const SceneRegionSample& sample = s_scene_regions.samples[i];
     const int height_delta = std::abs(sample.region.height - xfb_source.height);
-    const int min_contract_delta = std::max(8, xfb_source.height / 20);
-    const int max_contract_delta = std::max(min_contract_delta, xfb_source.height / 10);
-    const bool same_horizontal_extent =
-        std::abs(sample.region.left - xfb_source.left) <= max_horizontal_error &&
-        std::abs(sample.region.width - xfb_source.width) <= max_horizontal_error;
     const bool top_edge_aligned = std::abs(sample.region.top - xfb_source.top) <= 2;
     const bool plausible_contract_height =
         height_delta <= 2 ||
@@ -404,8 +418,11 @@ bool ConsumeVRPresentationSourceRegion(const VRFrameRegion& xfb_source,
     // This correction is for a close raster-contract mismatch (448 vs 480), not an
     // arbitrary letterboxed or animated full-width viewport. In particular, MKDD's
     // character-select viewport is 608x348 at y=100 and must not move the composed screen.
-    if (!same_horizontal_extent || !top_edge_aligned || !plausible_contract_height)
+    if (!SameHorizontalExtent(sample.region, xfb_source) || !top_edge_aligned ||
+        !plausible_contract_height)
+    {
       continue;
+    }
 
     if (!best || sample.draw_count > best->draw_count ||
         (sample.draw_count == best->draw_count && sample.region.height > best->region.height))
@@ -413,26 +430,99 @@ bool ConsumeVRPresentationSourceRegion(const VRFrameRegion& xfb_source,
       best = &sample;
     }
   }
+  if (!best)
+    return {};
+  const int height_delta = std::abs(best->region.height - xfb_source.height);
+  if (height_delta < min_contract_delta || height_delta > max_contract_delta)
+    return {};
+  return best->region;
+}
 
-  const VRFrameRegion best_region = best ? best->region : VRFrameRegion{};
-  s_scene_region_samples = {};
-  s_scene_region_sample_count = 0;
+// The viewport the eye images fill, when the copy takes only part of it: Rogue Leader renders 480
+// lines and copies the 450 in the middle, and only 304 of the 480 of its intro's virtual screen.
+// Shown as they are, the eye images would be cropped and stretched over the view, and the world
+// would swim as the head moves. The viewport of most 3D draws projected for the headset, or in a
+// frame without them, the 2D one that holds the others. Only for the frame's single copy: a picture
+// copied in strips has a copy for each part.
+VRFrameRegion FindCanvasRegion(const VRFrameRegion& xfb_source)
+{
+  if (!s_current.valid || !SameRegion(s_current, xfb_source))
+    return {};
+  const SceneRegionSample* canvas = nullptr;
+  for (size_t i = 0; i < s_canvas_3d_regions.count; ++i)
+  {
+    const SceneRegionSample& sample = s_canvas_3d_regions.samples[i];
+    if (!canvas || sample.draw_count > canvas->draw_count ||
+        (sample.draw_count == canvas->draw_count && sample.region.height > canvas->region.height))
+    {
+      canvas = &sample;
+    }
+  }
+  if (!canvas)
+  {
+    for (size_t i = 0; i < s_canvas_2d_regions.count; ++i)
+    {
+      const SceneRegionSample& sample = s_canvas_2d_regions.samples[i];
+      if (!canvas || sample.region.height > canvas->region.height)
+        canvas = &sample;
+    }
+    for (size_t i = 0; canvas && i < s_canvas_2d_regions.count; ++i)
+    {
+      const VRFrameRegion& other = s_canvas_2d_regions.samples[i].region;
+      if (other.top < canvas->region.top ||
+          other.top + other.height > canvas->region.top + canvas->region.height)
+      {
+        canvas = nullptr;
+      }
+    }
+  }
+  if (!canvas)
+    return {};
+  const VRFrameRegion& region = canvas->region;
+  const bool contains_copy = region.top <= xfb_source.top &&
+                             region.top + region.height >= xfb_source.top + xfb_source.height;
+  if (!SameHorizontalExtent(region, xfb_source) || !contains_copy ||
+      region.height <= xfb_source.height + 2)
+  {
+    return {};
+  }
+  return region;
+}
+}  // namespace
 
-  if (!best_region.valid)
+void ObserveVRPerspectiveViewport(const Viewport& v, const VRScissor& scissor, int x_off, int y_off)
+{
+  AddRegionSample(&s_scene_regions, v, scissor, x_off, y_off);
+}
+
+void ObserveVRCanvasViewport(const Viewport& v, const VRScissor& scissor, int x_off, int y_off,
+                             bool perspective)
+{
+  AddRegionSample(perspective ? &s_canvas_3d_regions : &s_canvas_2d_regions, v, scissor, x_off,
+                  y_off);
+}
+
+bool ConsumeVRPresentationSourceRegion(const VRFrameRegion& xfb_source,
+                                       VRFrameRegion* presentation_source)
+{
+  if (!presentation_source)
     return false;
 
-  const int height_delta = std::abs(best_region.height - xfb_source.height);
-  const int min_contract_delta = std::max(8, xfb_source.height / 20);
-  const int max_contract_delta = std::max(min_contract_delta, xfb_source.height / 10);
-  if (height_delta < min_contract_delta || height_delta > max_contract_delta)
+  VRFrameRegion region = FindSceneContractRegion(xfb_source);
+  if (!region.valid)
+    region = FindCanvasRegion(xfb_source);
+  s_scene_regions = {};
+  s_canvas_3d_regions = {};
+  s_canvas_2d_regions = {};
+  if (!region.valid)
     return false;
 
   // Preserve the game's requested horizontal copy exactly. The observed viewport is
   // used only to repair the vertical scene/display contract (Trilogy 448->480, Golf
-  // 480->448), avoiding unrelated aspect or split-screen changes.
+  // 480->448, Rogue Leader 450 of 480), avoiding unrelated aspect or split-screen changes.
   *presentation_source = xfb_source;
-  presentation_source->top = best_region.top;
-  presentation_source->height = best_region.height;
+  presentation_source->top = region.top;
+  presentation_source->height = region.height;
   presentation_source->valid = true;
 
   if (SameRegion(*presentation_source, xfb_source))

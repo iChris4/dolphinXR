@@ -100,6 +100,13 @@ VRViewportClass ClassifyVRViewport(const Viewport& viewport, const VRScissor& sc
 void ObserveVRPerspectiveViewport(const Viewport& viewport, const VRScissor& scissor, int x_off,
                                   int y_off);
 
+// Record a draw projected for the headset (a 3D draw in stereo, a 2D one on the virtual screen; not
+// one drawn as the console draws it): the eye images fill its viewport. When the frame's single XFB
+// copy takes only part of that viewport (Rogue Leader copies 450 of its 480 lines, and 304 in its
+// intro), the VR presentation copy takes all of it (ConsumeVRPresentationSourceRegion).
+void ObserveVRCanvasViewport(const Viewport& viewport, const VRScissor& scissor, int x_off,
+                             int y_off, bool perspective);
+
 // Select and consume the scene extent accumulated since the previous XFB copy. Returns
 // true only when the VR presentation copy should sample a different vertical EFB region
 // from the game's XFB copy. The caller must still use xfb_source for the emulated RAM copy.

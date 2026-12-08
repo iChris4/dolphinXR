@@ -122,6 +122,86 @@ TEST(VRFrameRegion, NearMatchingAnimatedViewportCannotMoveComposedScreen)
   EXPECT_FALSE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
 }
 
+TEST(VRFrameRegion, CopyOfTheMiddleOfTheSceneTakesTheWholeCanvas)
+{
+  // Rogue Leader: 480 lines drawn, the 450 in the middle copied. The eye images fill the 480.
+  VR::ResetVRFrameRegion();
+  VR::NotifyVRXFBCopyRegion(0, 16, 640, 466);
+  VR::NotifyVRXFBCopyRegion(0, 16, 640, 466);
+
+  for (int i = 0; i < 10; ++i)
+  {
+    VR::ObserveVRPerspectiveViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0);
+    VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0,
+                                true);
+  }
+  VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0, false);
+
+  const VR::VRFrameRegion xfb_source{0, 16, 640, 450, true};
+  VR::VRFrameRegion presentation_source{};
+  EXPECT_TRUE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
+  EXPECT_EQ(presentation_source.left, 0);
+  EXPECT_EQ(presentation_source.top, 0);
+  EXPECT_EQ(presentation_source.width, 640);
+  EXPECT_EQ(presentation_source.height, 480);
+}
+
+TEST(VRFrameRegion, VirtualScreenCanvasHoldsTheOtherTwoDimensionalViewports)
+{
+  // Rogue Leader's intro: its 3D drawn as the console draws it into 264 lines, copied to a texture,
+  // shown by a quad on the virtual screen through a 480-line viewport, and 304 lines copied.
+  VR::ResetVRFrameRegion();
+  LatchDisplayRegion(640, 304);
+
+  for (int i = 0; i < 2; ++i)
+    VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 264), ScissorOf(0, 0, 640, 264), 0, 0,
+                                false);
+  VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0, false);
+
+  const VR::VRFrameRegion xfb_source{0, 0, 640, 304, true};
+  VR::VRFrameRegion presentation_source{};
+  EXPECT_TRUE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
+  EXPECT_EQ(presentation_source.top, 0);
+  EXPECT_EQ(presentation_source.height, 480);
+}
+
+TEST(VRFrameRegion, TallerHudViewportCannotMoveAMatchingScene)
+{
+  // The 3D scene fills the copy: a HUD drawn through a taller viewport does not change it.
+  VR::ResetVRFrameRegion();
+  LatchDisplayRegion(640, 448);
+
+  for (int i = 0; i < 10; ++i)
+    VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 448), ScissorOf(0, 0, 640, 448), 0, 0,
+                                true);
+  for (int i = 0; i < 3; ++i)
+    VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0,
+                                false);
+
+  const VR::VRFrameRegion xfb_source{0, 0, 640, 448, true};
+  VR::VRFrameRegion presentation_source{};
+  EXPECT_FALSE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
+}
+
+TEST(VRFrameRegion, StripOfAPictureCopiedInPiecesKeepsItsLines)
+{
+  // Two copies a frame, one for each half: each takes its own lines.
+  VR::ResetVRFrameRegion();
+  for (int frame = 0; frame < 2; ++frame)
+  {
+    VR::NotifyVRXFBCopyRegion(0, 0, 640, 226);
+    VR::NotifyVRXFBCopyRegion(0, 226, 640, 452);
+  }
+
+  for (int i = 0; i < 10; ++i)
+    VR::ObserveVRCanvasViewport(MakeViewport(0, 0, 640, 480), ScissorOf(0, 0, 640, 480), 0, 0,
+                                true);
+
+  const VR::VRFrameRegion xfb_source{0, 0, 640, 226, true};
+  VR::VRFrameRegion presentation_source{};
+  EXPECT_FALSE(VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source));
+}
+
 TEST(VRFrameRegion, SceneMovedFarOffTheFrameIsDisplaced)
 {
   VR::ResetVRFrameRegion();
