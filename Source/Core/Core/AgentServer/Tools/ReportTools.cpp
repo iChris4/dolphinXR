@@ -18,8 +18,6 @@
 #include "Core/AgentServer/ToolHelpers.h"
 #include "Core/AgentServer/ToolRegistry.h"
 #include "Core/AgentServer/Tools/Tools.h"
-#include "Core/Config/GraphicsSettings.h"
-#include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/IssueReport/InputRecorder.h"
 #include "Core/IssueReport/RecordingFrames.h"
@@ -148,29 +146,7 @@ ToolResult LoadReportTool(const ToolArgs& args)
   PauseEmulation();
 
   // The settings that change what is seen, then and now.
-  std::string differences;
-  const auto fact = [&report](std::string_view name) -> std::string {
-    for (const auto& [key, value] : report.facts)
-    {
-      if (key == name)
-        return value;
-    }
-    return {};
-  };
-  const auto compare = [&](std::string_view name, const std::string& now) {
-    const std::string then = fact(name);
-    if (!then.empty() && then != now)
-      differences += fmt::format("- {}: the report had {}, now {}\n", name, then, now);
-  };
-  compare("Internal resolution", fmt::format("{}x native", Config::Get(Config::GFX_EFB_SCALE)));
-  compare("Immediate XFB", Config::Get(Config::GFX_HACK_IMMEDIATE_XFB) ? "on" : "off");
-  const std::string cpu = fact("Emulated CPU");
-  const bool dual_core_then = cpu.starts_with("dual core");
-  if (!cpu.empty() && dual_core_then != Config::Get(Config::MAIN_CPU_THREAD))
-  {
-    differences += fmt::format("- Emulated CPU: the report had {}, now {}\n", cpu,
-                               Config::Get(Config::MAIN_CPU_THREAD) ? "dual core" : "single core");
-  }
+  const std::string differences = IssueReport::DescribeSettingDifferences(report);
   std::string text =
       fmt::format("Loaded the savestate of \"{}\" ({}). Emulation is paused at the place of the "
                   "report; its picture is one frame later.\n",

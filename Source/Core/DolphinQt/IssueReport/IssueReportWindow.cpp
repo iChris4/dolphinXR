@@ -6,19 +6,24 @@
 #include "DolphinQt/IssueReport/IssueReportWindow.h"
 
 #include <algorithm>
+#include <array>
 #include <utility>
+
+#include <fmt/format.h>
 
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
 #include <QTabWidget>
@@ -28,11 +33,18 @@
 #include <QVBoxLayout>
 
 #include "Common/FileUtil.h"
+#include "Common/Version.h"
+#include "Core/Boot/Boot.h"
+#include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/IssueReport/ReportCapture.h"
+#include "Core/State.h"
 #include "Core/System.h"
+#include "DolphinQt/GameList/GameListModel.h"
 #include "DolphinQt/IssueReport/ReportImageView.h"
 #include "DolphinQt/QtUtils/QueueOnObject.h"
+#include "DolphinQt/Settings.h"
+#include "UICommon/GameFile.h"
 #include "VideoCommon/VR/AgentCapture.h"
 
 namespace
@@ -86,9 +98,25 @@ enum ReportColumn
   REPORT_BUILD,
   REPORT_COLUMNS,
 };
+
+// The filter's entries: every report, or one status.
+constexpr int FILTER_ALL = -1;
+
+// A report's fact (report.json "facts"), or empty.
+std::string GetFact(const IssueReport::Report& report, std::string_view name)
+{
+  for (const auto& [key, value] : report.facts)
+  {
+    if (key == name)
+      return value;
+  }
+  return {};
+}
 }  // namespace
 
-IssueReportWindow::IssueReportWindow(QWidget* parent) : QWidget(parent)
+IssueReportWindow::IssueReportWindow(const GameListModel& game_list, BootFunction boot,
+                                     QWidget* parent)
+    : QWidget(parent), m_game_list(game_list), m_boot(std::move(boot))
 {
   setWindowTitle(tr("Issue Report"));
   setWindowFlags(Qt::Window);
@@ -110,6 +138,8 @@ IssueReportWindow::~IssueReportWindow()
   StopRenderingFrames();
   if (m_thread.joinable())
     m_thread.join();
+  if (m_playback_thread.joinable())
+    m_playback_thread.join();
   if (m_capture)
     IssueReport::DiscardCapture(*m_capture);
   IssueReport::CancelRecording();
@@ -278,6 +308,21 @@ void IssueReportWindow::CreateWidgets()
   // ---- The saved reports ----
   auto* const list_tab = new QWidget;
   auto* const list_layout = new QVBoxLayout(list_tab);
+  auto* const filter_row = new QHBoxLayout;
+  m_report_filter = new QComboBox;
+  m_report_filter->setToolTip(
+      tr("To confirm: the reports with a fix ready, for you to try with this build (Load State "
+         "or Play Recording, then Fixed or Still There)."));
+  auto* const refresh = new QPushButton(tr("Refresh"));
+  refresh->setToolTip(tr("Reads the reports again (the agent changes their status as it fixes "
+                         "them)."));
+  filter_row->addWidget(new QLabel(tr("Show:")));
+  filter_row->addWidget(m_report_filter);
+  filter_row->addStretch();
+  filter_row->addWidget(refresh);
+  list_layout->addLayout(filter_row);
+
+  auto* const list_splitter = new QSplitter(Qt::Vertical);
   m_report_table = new QTableWidget(0, REPORT_COLUMNS);
   m_report_table->setHorizontalHeaderLabels(
       {tr("Made"), tr("Status"), tr("Game"), tr("Where"), tr("Title"), tr("Build")});
@@ -287,40 +332,130 @@ void IssueReportWindow::CreateWidgets()
   m_report_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
   m_report_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
   m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_TITLE, QHeaderView::Stretch);
-  list_layout->addWidget(m_report_table, 1);
-  auto* const list_buttons = new QHBoxLayout;
-  auto* const refresh = new QPushButton(tr("Refresh"));
-  auto* const open_report = new QPushButton(tr("Open report.md"));
-  auto* const open_report_folder = new QPushButton(tr("Open Folder"));
+  // A column without text (no "Where" in the filtered rows) fits its header, which the theme's
+  // header padding would otherwise cut ("Wher").
+  m_report_table->horizontalHeader()->setMinimumSectionSize(
+      m_report_table->horizontalHeader()->fontMetrics().horizontalAdvance(tr("Where")) + 24);
+  list_splitter->addWidget(m_report_table);
+  m_report_details = new QPlainTextEdit;
+  m_report_details->setReadOnly(true);
+  m_report_details->setPlaceholderText(tr("Select a report: what is wrong, its history (the "
+                                          "fix's commit and note), and how to retest it."));
+  list_splitter->addWidget(m_report_details);
+  list_splitter->setStretchFactor(0, 3);
+  list_splitter->setStretchFactor(1, 2);
+  list_layout->addWidget(list_splitter, 1);
+
+  m_list_status = new QLabel;
+  m_list_status->setWordWrap(true);
+  m_list_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  list_layout->addWidget(m_list_status);
+
+  auto* const retest_buttons = new QHBoxLayout;
+  m_load_state = new QPushButton(tr("Load State"));
+  m_load_state->setToolTip(
+      tr("Loads the report's savestate, at the place of the issue, and plays on: start its game "
+         "first, or it is started from the game list."));
+  m_play_recording = new QPushButton(tr("Play Recording"));
+  m_play_recording->setToolTip(
+      tr("Plays the inputs recorded before the report from their savestate, as you played them: "
+         "watch whether the issue happens again. The controllers are yours again when it ends."));
+  m_fixed = new QPushButton(tr("Fixed"));
+  m_fixed->setToolTip(tr("You tried the fix: the issue is gone (the status becomes confirmed)."));
+  m_still_there = new QPushButton(tr("Still There..."));
+  m_still_there->setToolTip(
+      tr("You tried the fix: the issue is still there. Say what you saw; a new capture (the "
+         "Issue Report hotkey) shows it best."));
+  retest_buttons->addWidget(m_load_state);
+  retest_buttons->addWidget(m_play_recording);
+  retest_buttons->addSpacing(16);
+  retest_buttons->addWidget(m_fixed);
+  retest_buttons->addWidget(m_still_there);
+  retest_buttons->addStretch();
+  m_open_report = new QPushButton(tr("Open report.md"));
+  m_open_report_folder = new QPushButton(tr("Open Folder"));
   auto* const open_all = new QPushButton(tr("Open Reports Folder"));
-  list_buttons->addWidget(refresh);
-  list_buttons->addStretch();
-  list_buttons->addWidget(open_report);
-  list_buttons->addWidget(open_report_folder);
-  list_buttons->addWidget(open_all);
-  list_layout->addLayout(list_buttons);
+  retest_buttons->addWidget(m_open_report);
+  retest_buttons->addWidget(m_open_report_folder);
+  retest_buttons->addWidget(open_all);
+  list_layout->addLayout(retest_buttons);
   m_tabs->addTab(list_tab, tr("Saved Reports"));
 
-  const auto selected_report = [this]() -> const IssueReport::Report* {
-    const int row = m_report_table->currentRow();
-    return row >= 0 && row < static_cast<int>(m_reports.size()) ? &m_reports[row] : nullptr;
-  };
+  m_playback_timer = new QTimer(this);
+  m_playback_timer->setInterval(250);
+
   connect(refresh, &QPushButton::clicked, this, &IssueReportWindow::RefreshReports);
-  connect(open_report, &QPushButton::clicked, this, [selected_report] {
-    if (const IssueReport::Report* report = selected_report())
+  connect(m_report_filter, &QComboBox::currentIndexChanged, this, [this] { FillReportTable(); });
+  connect(m_report_table, &QTableWidget::itemSelectionChanged, this, [this] {
+    const IssueReport::Report* report = GetSelectedReport();
+    m_selected_folder = report ? report->folder : std::string();
+    ShowReportDetails();
+    UpdateReportButtons();
+  });
+  connect(m_open_report, &QPushButton::clicked, this, [this] {
+    if (const IssueReport::Report* report = GetSelectedReport())
       QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(report->folder + "/report.md")));
   });
-  connect(m_report_table, &QTableWidget::cellDoubleClicked, this, [selected_report] {
-    if (const IssueReport::Report* report = selected_report())
+  connect(m_report_table, &QTableWidget::cellDoubleClicked, this, [this] {
+    if (const IssueReport::Report* report = GetSelectedReport())
       QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(report->folder + "/report.md")));
   });
-  connect(open_report_folder, &QPushButton::clicked, this, [this, selected_report] {
-    if (const IssueReport::Report* report = selected_report())
+  connect(m_open_report_folder, &QPushButton::clicked, this, [this] {
+    if (const IssueReport::Report* report = GetSelectedReport())
       OpenFolder(report->folder);
   });
   connect(open_all, &QPushButton::clicked, this, [this] {
     File::CreateDirs(IssueReport::GetReportsDirectory());
     OpenFolder(IssueReport::GetReportsDirectory());
+  });
+  connect(m_load_state, &QPushButton::clicked, this, &IssueReportWindow::LoadReportState);
+  connect(m_play_recording, &QPushButton::clicked, this, &IssueReportWindow::PlayReportRecording);
+  connect(m_fixed, &QPushButton::clicked, this,
+          [this] { SetSelectedStatus(IssueReport::Status::Confirmed, {}); });
+  connect(m_still_there, &QPushButton::clicked, this, [this] {
+    const IssueReport::Report* report = GetSelectedReport();
+    if (!report)
+      return;
+    bool ok = false;
+    const QString note = QInputDialog::getMultiLineText(
+        this, tr("Still There"),
+        tr("\"%1\": what did you see? (Optional; the agent reads it. To show it, capture a new "
+           "report with New Capture or the Issue Report hotkey.)")
+            .arg(ToQString(report->title)),
+        {}, &ok);
+    if (ok)
+      SetSelectedStatus(IssueReport::Status::StillThere, note.trimmed().toStdString());
+  });
+  connect(m_playback_timer, &QTimer::timeout, this, &IssueReportWindow::UpdatePlaybackStatus);
+  connect(m_tabs, &QTabWidget::currentChanged, this, [this, list_tab](int index) {
+    if (m_tabs->widget(index) == list_tab)
+      RefreshReports();
+  });
+  // A recording to play once its game has booted; the retest buttons follow the game.
+  connect(&Settings::Instance(), &Settings::EmulationStateChanged, this, [this](Core::State state) {
+    if (state == Core::State::Running && m_pending_playback)
+    {
+      const PendingPlayback pending = *std::exchange(m_pending_playback, std::nullopt);
+      if (SConfig::GetInstance().GetGameID() == pending.game_id)
+      {
+        // Once the boot has settled.
+        QTimer::singleShot(1000, this, [this, pending] {
+          if (Core::IsRunning(Core::System::GetInstance()) &&
+              SConfig::GetInstance().GetGameID() == pending.game_id)
+          {
+            PlayRecordingFrom(pending.folder, pending.title);
+          }
+        });
+      }
+      else
+      {
+        m_list_status->setText(tr("%1 runs, not the report's game: the recording of %2 was not "
+                                  "played.")
+                                   .arg(ToQString(SConfig::GetInstance().GetGameID()))
+                                   .arg(pending.title));
+      }
+    }
+    UpdateReportButtons();
   });
 
   auto* const layout = new QVBoxLayout(this);
@@ -1107,6 +1242,7 @@ void IssueReportWindow::UpdateButtons()
   m_discard->setEnabled(has_capture && !m_saved);
   m_open_folder->setEnabled(has_capture && m_saved.has_value());
   m_save->setText(m_saved ? tr("Save Changes") : tr("Save"));
+  UpdateReportButtons();
 }
 
 void IssueReportWindow::Save(bool resume)
@@ -1157,23 +1293,396 @@ void IssueReportWindow::OpenFolder(const std::string& folder)
 void IssueReportWindow::RefreshReports()
 {
   m_reports = IssueReport::ListReports();
-  m_report_table->setRowCount(static_cast<int>(m_reports.size()));
+
+  // The filter's entries with their counts; the one chosen stays.
+  const QVariant filter = m_report_filter->currentData();
+  std::array<size_t, 4> counts{};
+  for (const IssueReport::Report& report : m_reports)
+    ++counts[static_cast<size_t>(report.status)];
+  const auto count = [&counts](IssueReport::Status status) {
+    return static_cast<qulonglong>(counts[static_cast<size_t>(status)]);
+  };
+  {
+    const QSignalBlocker blocker(m_report_filter);
+    m_report_filter->clear();
+    m_report_filter->addItem(tr("All reports (%1)").arg(m_reports.size()), FILTER_ALL);
+    m_report_filter->addItem(
+        tr("To confirm: a fix is ready (%1)").arg(count(IssueReport::Status::FixReady)),
+        static_cast<int>(IssueReport::Status::FixReady));
+    m_report_filter->addItem(tr("Open (%1)").arg(count(IssueReport::Status::Open)),
+                             static_cast<int>(IssueReport::Status::Open));
+    m_report_filter->addItem(tr("Still there (%1)").arg(count(IssueReport::Status::StillThere)),
+                             static_cast<int>(IssueReport::Status::StillThere));
+    m_report_filter->addItem(tr("Confirmed (%1)").arg(count(IssueReport::Status::Confirmed)),
+                             static_cast<int>(IssueReport::Status::Confirmed));
+    const int index = filter.isValid() ? m_report_filter->findData(filter) : 0;
+    m_report_filter->setCurrentIndex(std::max(index, 0));
+  }
+  const qulonglong to_confirm = count(IssueReport::Status::FixReady);
+  m_tabs->setTabText(1, to_confirm != 0 ? tr("Saved Reports (%1 to confirm)").arg(to_confirm) :
+                                          tr("Saved Reports"));
+  FillReportTable();
+}
+
+void IssueReportWindow::FillReportTable()
+{
+  const QVariant filter_data = m_report_filter->currentData();
+  const int filter = filter_data.isValid() ? filter_data.toInt() : FILTER_ALL;
+  m_shown_reports.clear();
   for (size_t i = 0; i < m_reports.size(); ++i)
   {
-    const IssueReport::Report& report = m_reports[i];
-    const int row = static_cast<int>(i);
-    m_report_table->setItem(row, REPORT_MADE,
-                            new QTableWidgetItem(ToQString(report.created.substr(0, 16))));
-    m_report_table->setItem(
-        row, REPORT_STATUS,
-        new QTableWidgetItem(QString::fromUtf8(IssueReport::GetStatusName(report.status))));
-    m_report_table->setItem(
-        row, REPORT_GAME,
-        new QTableWidgetItem(ToQString(report.game_id + " " + report.game_title)));
-    m_report_table->setItem(row, REPORT_WHERE, new QTableWidgetItem(ToQString(report.where)));
-    m_report_table->setItem(row, REPORT_TITLE, new QTableWidgetItem(ToQString(report.title)));
-    m_report_table->setItem(row, REPORT_BUILD, new QTableWidgetItem(ToQString(report.build)));
+    if (filter == FILTER_ALL || static_cast<int>(m_reports[i].status) == filter)
+      m_shown_reports.push_back(i);
   }
+
+  int selected_row = -1;
+  {
+    const QSignalBlocker blocker(m_report_table);
+    m_report_table->clearSelection();
+    m_report_table->setRowCount(static_cast<int>(m_shown_reports.size()));
+    for (size_t i = 0; i < m_shown_reports.size(); ++i)
+    {
+      const IssueReport::Report& report = m_reports[m_shown_reports[i]];
+      const int row = static_cast<int>(i);
+      m_report_table->setItem(row, REPORT_MADE,
+                              new QTableWidgetItem(ToQString(report.created.substr(0, 16))));
+      auto* const status =
+          new QTableWidgetItem(QString::fromUtf8(IssueReport::GetStatusName(report.status)));
+      if (!report.history.empty())
+      {
+        const IssueReport::StatusChange& last = report.history.back();
+        status->setToolTip(
+            ToQString(fmt::format("{}: {}{}", last.date, IssueReport::GetStatusName(last.status),
+                                  last.note.empty() ? std::string() : " - " + last.note)));
+      }
+      if (report.status == IssueReport::Status::FixReady)
+      {
+        QFont font = status->font();
+        font.setBold(true);
+        status->setFont(font);
+      }
+      m_report_table->setItem(row, REPORT_STATUS, status);
+      m_report_table->setItem(
+          row, REPORT_GAME,
+          new QTableWidgetItem(ToQString(report.game_id + " " + report.game_title)));
+      m_report_table->setItem(row, REPORT_WHERE, new QTableWidgetItem(ToQString(report.where)));
+      m_report_table->setItem(row, REPORT_TITLE, new QTableWidgetItem(ToQString(report.title)));
+      m_report_table->setItem(row, REPORT_BUILD, new QTableWidgetItem(ToQString(report.build)));
+      if (!m_selected_folder.empty() && report.folder == m_selected_folder)
+        selected_row = row;
+    }
+    if (selected_row >= 0)
+      m_report_table->selectRow(selected_row);
+  }
+  if (selected_row < 0)
+    m_selected_folder.clear();
+  ShowReportDetails();
+  UpdateReportButtons();
+}
+
+const IssueReport::Report* IssueReportWindow::GetSelectedReport() const
+{
+  const QModelIndexList rows = m_report_table->selectionModel()->selectedRows();
+  if (rows.isEmpty())
+    return nullptr;
+  const int row = rows.front().row();
+  if (row < 0 || row >= static_cast<int>(m_shown_reports.size()))
+    return nullptr;
+  return &m_reports[m_shown_reports[row]];
+}
+
+void IssueReportWindow::ShowReportDetails()
+{
+  const IssueReport::Report* report = GetSelectedReport();
+  if (!report)
+  {
+    m_report_details->clear();
+    return;
+  }
+  std::string text =
+      fmt::format("{} - {} {}\n", report->title, report->game_id, report->game_title);
+  if (!report->where.empty())
+    text += fmt::format("Where: {}\n", report->where);
+  text += fmt::format("Made {} with {}\n", report->created, report->build);
+  if (!report->what_wrong.empty())
+    text += fmt::format("\nWhat is wrong:\n{}\n", report->what_wrong);
+  if (!report->expected.empty())
+    text += fmt::format("\nWhat I expected:\n{}\n", report->expected);
+  text += fmt::format("\nStatus: {}\n", IssueReport::GetStatusName(report->status));
+  for (const IssueReport::StatusChange& change : report->history)
+  {
+    text += fmt::format("- {}: {}{} ({})\n", change.date, IssueReport::GetStatusName(change.status),
+                        change.note.empty() ? std::string() : " - " + change.note, change.build);
+  }
+
+  text += fmt::format("\nRetest with this build ({}):\n", Common::GetScmDescStr());
+  if (File::Exists(report->folder + "/state.sav"))
+    text += "- Load State: the game at the place of the issue (the report's savestate).\n";
+  if (report->has_recording)
+  {
+    // "4.9 s (296 fields) from recording/start.sav: 591 GameCube pad polls...": its length.
+    std::string recording = GetFact(*report, "Recording");
+    recording = recording.substr(0, recording.find(" from "));
+    text += fmt::format("- Play Recording: your inputs before the report, played again{}.\n",
+                        recording.empty() ? std::string() : " (" + recording + ")");
+  }
+  QString reason;
+  if (!IsReportGameRunning(*report, &reason) && FindGamePath(*report).empty())
+  {
+    text +=
+        fmt::format("- {} is not in the game list: start it yourself first.\n", report->game_id);
+  }
+  const std::string differences = IssueReport::DescribeSettingDifferences(*report);
+  if (!differences.empty())
+  {
+    text += "Settings that differ from the report's (set them back to see it as reported):\n" +
+            differences;
+  }
+  for (const char* name : {"Video backend", "Mode", "Frame interpolation"})
+  {
+    const std::string value = GetFact(*report, name);
+    if (!value.empty())
+      text += fmt::format("The report's {}: {}\n", name, value);
+  }
+  m_report_details->setPlainText(ToQString(text));
+}
+
+void IssueReportWindow::UpdateReportButtons()
+{
+  if (!m_load_state)
+    return;
+  const IssueReport::Report* report = GetSelectedReport();
+  const IssueReport::PlaybackStatus playback = IssueReport::GetPlaybackStatus();
+  const bool playing = playback.playing && !playback.finished;
+  const bool busy = m_capturing || m_rendering_frames || IssueReport::IsRecording() ||
+                    m_starting_playback || playing || m_pending_playback.has_value();
+  m_load_state->setEnabled(report && !busy && File::Exists(report->folder + "/state.sav"));
+  if (playing)
+  {
+    m_play_recording->setText(tr("Stop Playback"));
+    m_play_recording->setEnabled(true);
+  }
+  else if (m_pending_playback)
+  {
+    m_play_recording->setText(tr("Cancel Playback"));
+    m_play_recording->setEnabled(true);
+  }
+  else
+  {
+    m_play_recording->setText(tr("Play Recording"));
+    m_play_recording->setEnabled(report && report->has_recording && !busy &&
+                                 File::Exists(report->folder + "/recording/start.sav"));
+  }
+  m_fixed->setEnabled(report && report->status != IssueReport::Status::Confirmed);
+  m_still_there->setEnabled(report != nullptr);
+  m_open_report->setEnabled(report != nullptr);
+  m_open_report_folder->setEnabled(report != nullptr);
+}
+
+std::string IssueReportWindow::FindGamePath(const IssueReport::Report& report) const
+{
+  std::string found;
+  bool same_revision = false;
+  for (int i = 0; i < m_game_list.rowCount(QModelIndex()); ++i)
+  {
+    const std::shared_ptr<const UICommon::GameFile> game = m_game_list.GetGameFile(i);
+    if (!game || game->GetGameID() != report.game_id)
+      continue;
+    // The report's revision, its first disc, first.
+    const bool revision = game->GetRevision() == report.revision;
+    if (revision && game->GetDiscNumber() == 0)
+      return game->GetFilePath();
+    if (found.empty() || (revision && !same_revision))
+    {
+      found = game->GetFilePath();
+      same_revision = revision;
+    }
+  }
+  return found;
+}
+
+bool IssueReportWindow::IsReportGameRunning(const IssueReport::Report& report,
+                                            QString* reason) const
+{
+  if (!Core::IsRunning(Core::System::GetInstance()))
+  {
+    if (reason)
+      *reason = tr("no game runs");
+    return false;
+  }
+  const std::string running = SConfig::GetInstance().GetGameID();
+  if (running != report.game_id)
+  {
+    if (reason)
+      *reason = tr("%1 runs").arg(ToQString(running));
+    return false;
+  }
+  return true;
+}
+
+void IssueReportWindow::LoadReportState()
+{
+  const IssueReport::Report* report = GetSelectedReport();
+  if (!report)
+    return;
+  const std::string state = report->folder + "/state.sav";
+  if (!File::Exists(state))
+  {
+    m_list_status->setText(tr("The report has no savestate."));
+    return;
+  }
+  const QString title = ToQString(report->title);
+  const std::string differences = IssueReport::DescribeSettingDifferences(*report);
+  const QString settings =
+      differences.empty() ? QString() :
+                            QStringLiteral("\n") + tr("Settings that differ from the report's:\n%1")
+                                                       .arg(ToQString(differences).trimmed());
+  auto& system = Core::System::GetInstance();
+  if (IsReportGameRunning(*report, nullptr))
+  {
+    State::LoadAs(system, state);
+    if (Core::GetState(system) == Core::State::Paused)
+      Core::SetState(system, Core::State::Running);
+    m_list_status->setText(tr("Loaded the savestate of \"%1\": the game plays on from the place "
+                              "of the issue.")
+                               .arg(title) +
+                           settings);
+    return;
+  }
+  const std::string path = FindGamePath(*report);
+  if (path.empty())
+  {
+    m_list_status->setText(tr("%1 (%2) is not in the game list: start it, then press Load State "
+                              "again.")
+                               .arg(ToQString(report->game_title))
+                               .arg(ToQString(report->game_id)));
+    return;
+  }
+  m_list_status->setText(
+      tr("Starting %1 at the place of \"%2\"...").arg(ToQString(report->game_title)).arg(title) +
+      settings);
+  m_boot(path, std::make_unique<BootSessionData>(state, DeleteSavestateAfterBoot::No));
+}
+
+void IssueReportWindow::PlayReportRecording()
+{
+  const IssueReport::PlaybackStatus playback = IssueReport::GetPlaybackStatus();
+  if (playback.playing && !playback.finished)
+  {
+    IssueReport::StopPlayback();
+    m_playback_timer->stop();
+    m_list_status->setText(tr("Stopped the recording: the controllers are yours again."));
+    UpdateReportButtons();
+    return;
+  }
+  if (m_pending_playback)
+  {
+    m_pending_playback.reset();
+    m_list_status->setText(tr("The recording will not be played."));
+    UpdateReportButtons();
+    return;
+  }
+  const IssueReport::Report* report = GetSelectedReport();
+  if (!report || !report->has_recording)
+    return;
+  const QString title = ToQString(report->title);
+  const QString playback_title = tr("\"%1\" (%2)").arg(title).arg(ToQString(report->game_title));
+  if (IsReportGameRunning(*report, nullptr))
+  {
+    PlayRecordingFrom(report->folder, playback_title);
+    return;
+  }
+  const std::string path = FindGamePath(*report);
+  if (path.empty())
+  {
+    m_list_status->setText(tr("%1 (%2) is not in the game list: start it, then press Play "
+                              "Recording again.")
+                               .arg(ToQString(report->game_title))
+                               .arg(ToQString(report->game_id)));
+    return;
+  }
+  m_pending_playback = PendingPlayback{report->folder, report->game_id, playback_title};
+  m_list_status->setText(tr("Starting %1: the recording of \"%2\" plays once it runs.")
+                             .arg(ToQString(report->game_title))
+                             .arg(title));
+  UpdateReportButtons();
+  m_boot(path, nullptr);
+}
+
+void IssueReportWindow::PlayRecordingFrom(const std::string& folder, const QString& title)
+{
+  if (m_starting_playback)
+    return;
+  if (m_playback_thread.joinable())
+    m_playback_thread.join();
+  m_starting_playback = true;
+  m_playback_title = title;
+  m_list_status->setText(tr("Loading the start of the recording of %1...").arg(title));
+  UpdateReportButtons();
+  m_playback_thread = std::thread([this, folder] {
+    std::string error;
+    const bool started = IssueReport::StartPlayback(folder, false, &error);
+    QueueOnObject(this, [this, started, error = std::move(error)] {
+      m_starting_playback = false;
+      if (!started)
+      {
+        m_list_status->setText(tr("The recording could not be played: %1").arg(ToQString(error)));
+        UpdateReportButtons();
+        return;
+      }
+      auto& system = Core::System::GetInstance();
+      if (Core::GetState(system) == Core::State::Paused)
+        Core::SetState(system, Core::State::Running);
+      m_playback_timer->start();
+      UpdatePlaybackStatus();
+    });
+  });
+}
+
+void IssueReportWindow::UpdatePlaybackStatus()
+{
+  const IssueReport::PlaybackStatus status = IssueReport::GetPlaybackStatus();
+  if (!status.playing || status.finished)
+  {
+    m_playback_timer->stop();
+    QString text = tr("The recording of %1 played to its end: the controllers are yours "
+                      "again. Did the issue happen? Fixed or Still There.")
+                       .arg(m_playback_title);
+    if (status.max_drift_ms > 0.5)
+    {
+      text += QStringLiteral(" ") +
+              tr("The game read its controllers at other times than in the recording (up to "
+                 "%1 ms): it may not have followed it exactly (dual core?).")
+                  .arg(status.max_drift_ms, 0, 'f', 1);
+    }
+    m_list_status->setText(text);
+    UpdateReportButtons();
+    return;
+  }
+  m_list_status->setText(tr("Playing the recording of %1: %2 of %3 s. Watch for the issue.")
+                             .arg(m_playback_title)
+                             .arg(status.seconds, 0, 'f', 1)
+                             .arg(status.recorded_seconds, 0, 'f', 1));
+  UpdateReportButtons();
+}
+
+void IssueReportWindow::SetSelectedStatus(IssueReport::Status status, const std::string& note)
+{
+  const IssueReport::Report* selected = GetSelectedReport();
+  if (!selected)
+    return;
+  IssueReport::Report report = *selected;
+  std::string error;
+  if (!IssueReport::SetStatus(report, status, note, &error))
+  {
+    QMessageBox::critical(this, tr("Issue Report"),
+                          tr("The status could not be saved: %1").arg(ToQString(error)));
+    return;
+  }
+  m_list_status->setText(tr("\"%1\" is now %2.")
+                             .arg(ToQString(report.title))
+                             .arg(QString::fromUtf8(IssueReport::GetStatusName(status))));
+  RefreshReports();
 }
 
 #endif

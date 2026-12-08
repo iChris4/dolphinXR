@@ -1480,24 +1480,32 @@ void MainWindow::ShowWiimoteMotionTester()
 void MainWindow::RecordIssue()
 {
 #ifdef ENABLE_VR
-  if (!m_issue_report)
-  {
-    m_issue_report = new IssueReportWindow(this);
-    InstallHotkeyFilter(m_issue_report);
-  }
+  CreateIssueReportWindow();
   // The window stays hidden while recording, and shows itself with the capture.
   m_issue_report->ToggleRecording();
+#endif
+}
+
+void MainWindow::CreateIssueReportWindow()
+{
+#ifdef ENABLE_VR
+  if (m_issue_report)
+    return;
+  // The Saved Reports tab starts a report's game from the game list for a retest.
+  m_issue_report = new IssueReportWindow(
+      m_game_list->GetGameListModel(),
+      [this](const std::string& path, std::unique_ptr<BootSessionData> boot_session_data) {
+        StartGame(path, ScanForSecondDisc::Yes, std::move(boot_session_data));
+      },
+      this);
+  InstallHotkeyFilter(m_issue_report);
 #endif
 }
 
 void MainWindow::ShowIssueReport(bool capture)
 {
 #ifdef ENABLE_VR
-  if (!m_issue_report)
-  {
-    m_issue_report = new IssueReportWindow(this);
-    InstallHotkeyFilter(m_issue_report);
-  }
+  CreateIssueReportWindow();
 
   m_issue_report->show();
   m_issue_report->raise();

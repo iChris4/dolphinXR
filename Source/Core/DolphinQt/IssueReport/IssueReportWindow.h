@@ -6,6 +6,7 @@
 #ifdef ENABLE_VR
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,8 @@
 #include "Core/IssueReport/RecordingFrames.h"
 #include "Core/IssueReport/Report.h"
 
+class BootSessionData;
+class GameListModel;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -36,14 +39,19 @@ struct Capture;
 
 // Tools > Issue Report: reports an issue of the running game in one folder (picture, pins,
 // savestate, the frame's draws, what frame interpolation did, settings, log) that the agent reads
-// with its report tools. The hotkey "Issue Report" opens it on the frame shown. See
-// docs/VR/Issue-Report.md.
+// with its report tools. The hotkey "Issue Report" opens it on the frame shown. The Saved Reports
+// tab follows them up: a fix ready is retested from the report's savestate or recording, then
+// marked fixed or still there. See docs/VR/Issue-Report.md.
 class IssueReportWindow final : public QWidget
 {
   Q_OBJECT
 
 public:
-  explicit IssueReportWindow(QWidget* parent);
+  // Starts a game from the game list (MainWindow::StartGame), with a savestate to load.
+  using BootFunction =
+      std::function<void(const std::string& path, std::unique_ptr<BootSessionData> session)>;
+
+  IssueReportWindow(const GameListModel& game_list, BootFunction boot, QWidget* parent);
   ~IssueReportWindow() override;
 
   // Pauses the game and captures the frame shown (on a thread of its own).
@@ -104,7 +112,23 @@ private:
   void Save(bool resume);
   void Discard();
   void OpenFolder(const std::string& folder);
+  // Reads the reports again; the report selected stays selected.
   void RefreshReports();
+  void FillReportTable();
+  const IssueReport::Report* GetSelectedReport() const;
+  void ShowReportDetails();
+  void UpdateReportButtons();
+  // The report's game in the game list (its revision first), or empty.
+  std::string FindGamePath(const IssueReport::Report& report) const;
+  // Whether the report's game runs (and why not, in *reason).
+  bool IsReportGameRunning(const IssueReport::Report& report, QString* reason) const;
+  // Retest: the report's savestate (booting its game when another or none runs), or its recording
+  // played from its start savestate.
+  void LoadReportState();
+  void PlayReportRecording();
+  void PlayRecordingFrom(const std::string& folder, const QString& title);
+  void UpdatePlaybackStatus();
+  void SetSelectedStatus(IssueReport::Status status, const std::string& note);
 
   QTabWidget* m_tabs = nullptr;
 
@@ -134,8 +158,37 @@ private:
   QPushButton* m_discard = nullptr;
   QPushButton* m_open_folder = nullptr;
 
+  const GameListModel& m_game_list;
+  BootFunction m_boot;
+
+  QComboBox* m_report_filter = nullptr;
   QTableWidget* m_report_table = nullptr;
+  QPlainTextEdit* m_report_details = nullptr;
+  QLabel* m_list_status = nullptr;
+  QPushButton* m_load_state = nullptr;
+  QPushButton* m_play_recording = nullptr;
+  QPushButton* m_fixed = nullptr;
+  QPushButton* m_still_there = nullptr;
+  QPushButton* m_open_report = nullptr;
+  QPushButton* m_open_report_folder = nullptr;
+  QTimer* m_playback_timer = nullptr;
   std::vector<IssueReport::Report> m_reports;
+  // The selected report's folder: selected again after a refresh.
+  std::string m_selected_folder;
+  // The rows of the table: indices in m_reports that pass the filter.
+  std::vector<size_t> m_shown_reports;
+  // A recording to play once its game has booted (Play Recording without the game running).
+  struct PendingPlayback
+  {
+    std::string folder;
+    std::string game_id;
+    QString title;
+  };
+  std::optional<PendingPlayback> m_pending_playback;
+  // The recording being played (its title), for the status line.
+  QString m_playback_title;
+  std::thread m_playback_thread;
+  bool m_starting_playback = false;
 
   std::shared_ptr<IssueReport::Capture> m_capture;
   std::vector<IssueReport::Pin> m_pins;

@@ -929,4 +929,33 @@ void CleanPendingFolders()
       File::DeleteDirRecursively(folder);
   }
 }
+
+std::string DescribeSettingDifferences(const Report& report)
+{
+  const auto fact = [&report](std::string_view name) -> std::string {
+    for (const auto& [key, value] : report.facts)
+    {
+      if (key == name)
+        return value;
+    }
+    return {};
+  };
+  std::string differences;
+  const auto compare = [&](std::string_view name, const std::string& now) {
+    const std::string then = fact(name);
+    if (!then.empty() && then != now)
+      differences += fmt::format("- {}: the report had {}, now {}\n", name, then, now);
+  };
+  compare("Internal resolution", fmt::format("{}x native", Config::Get(Config::GFX_EFB_SCALE)));
+  compare("Immediate XFB", Config::Get(Config::GFX_HACK_IMMEDIATE_XFB) ? "on" : "off");
+  // "dual core, JIT x86-64": the core alone.
+  const std::string cpu = fact("Emulated CPU");
+  const bool dual_core = Config::Get(Config::MAIN_CPU_THREAD);
+  if (!cpu.empty() && cpu.starts_with("dual core") != dual_core)
+  {
+    differences += fmt::format("- Emulated CPU: the report had {}, now {}\n", cpu,
+                               dual_core ? "dual core" : "single core");
+  }
+  return differences;
+}
 }  // namespace IssueReport

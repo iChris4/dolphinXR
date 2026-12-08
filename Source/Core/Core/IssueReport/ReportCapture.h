@@ -118,4 +118,9 @@ bool SaveReport(Capture& capture, Report& report, std::string* error);
 void DiscardCapture(Capture& capture);
 // Deletes pending folders left behind (a crash while a report was open).
 void CleanPendingFolders();
+
+// The settings that change what is seen, the report's against the current ones: one line each,
+// "- Immediate XFB: the report had on, now off" (empty when they match). For a retest (the
+// window's Load State, the agent's load_report).
+std::string DescribeSettingDifferences(const Report& report);
 }  // namespace IssueReport
