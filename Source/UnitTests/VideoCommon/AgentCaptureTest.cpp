@@ -292,6 +292,40 @@ TEST(AgentCapture, CapturesConsecutiveFrames)
   ResetForShutdown();
 }
 
+// Beyond Good & Evil copies each picture to the XFB twice: the copy without a draw since the
+// last one does not end the captured frame.
+TEST(AgentCapture, AFrameEndWithoutDrawsDoesNotEndTheCapturedFrame)
+{
+  ResetForShutdown();
+  RequestCapture(9, 1);
+  OnEndFrame(0, false);
+  ASSERT_TRUE(IsCapturing());
+  OnEndFrame(0, false);
+  ASSERT_TRUE(IsCapturing());
+  DrawRecord* draw = BeginRecord();
+  ASSERT_NE(draw, nullptr);
+  draw->index = 0;
+  OnEndFrame(0, false);
+  EXPECT_FALSE(IsCapturing());
+  auto capture = GetLastCapture();
+  ASSERT_NE(capture, nullptr);
+  EXPECT_EQ(capture->draws.size(), 1u);
+
+  // A game that draws nothing still ends the capture, a few frame ends later.
+  RequestCapture(10, 1);
+  OnEndFrame(0, false);
+  for (int i = 0; i < 4; ++i)
+    OnEndFrame(0, false);
+  ASSERT_TRUE(IsCapturing());
+  OnEndFrame(0, false);
+  EXPECT_FALSE(IsCapturing());
+  capture = GetLastCapture();
+  ASSERT_NE(capture, nullptr);
+  EXPECT_EQ(capture->id, 10u);
+  EXPECT_TRUE(capture->draws.empty());
+  ResetForShutdown();
+}
+
 TEST(AgentCapture, FormatsCopies)
 {
   CopyRecord copy;
@@ -573,6 +607,9 @@ TEST(AgentCapture, CaptureWithIdsWithoutABackendReportsIt)
   RequestCapture(8, 1, true);
   OnEndFrame(0, false);
   ASSERT_TRUE(IsCapturing());
+  DrawRecord* draw = BeginRecord();
+  ASSERT_NE(draw, nullptr);
+  draw->index = 0;
   OnEndFrame(0, false);
   EXPECT_FALSE(IsCapturing());
   const auto capture = GetLastCapture();

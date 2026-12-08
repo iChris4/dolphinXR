@@ -44,6 +44,13 @@ bool s_pending_capture_draw_ids = false;
 std::optional<FrameInterpolation::DiagnosticsRequest> s_pending_interpolation;
 std::unique_ptr<CapturedFrame> s_current;
 u32 s_current_target_frames = 1;
+// s_current's draws and drops when its current frame began, and the frame ends without a draw
+// since then that it let pass (OnEndFrame).
+size_t s_frame_first_draw = 0;
+u32 s_empty_frame_ends = 0;
+// Frame ends without a draw a capture lets pass before it counts one: Beyond Good & Evil copies
+// each picture to the XFB twice, and a capture that began between the copies recorded nothing.
+constexpr u32 MAX_EMPTY_FRAME_ENDS = 4;
 // The frame being rendered is s_current's draw-ID frame.
 bool s_draw_id_frame = false;
 // The draw-ID readback of s_current (then s_finishing) is on its way from the GPU.
@@ -366,6 +373,16 @@ VRFrameRegion GetDisplayedFrameRegion()
 
 void OnEndFrame(u32 head_culled_draws, bool flat_mode)
 {
+  // An XFB copy with no draw since the frame began (the second copy of the same picture): the
+  // frame, and its draw-ID pass, go on to the copy that ends the draws.
+  if (s_current && head_culled_draws == 0 &&
+      s_current->draws.size() + s_current->dropped == s_frame_first_draw &&
+      ++s_empty_frame_ends <= MAX_EMPTY_FRAME_ENDS)
+  {
+    return;
+  }
+  s_empty_frame_ends = 0;
+
   // The draw-ID frame (the first frame of a capture with IDs) just ended: queue its readback.
   if (s_draw_id_frame)
   {
@@ -395,6 +412,7 @@ void OnEndFrame(u32 head_culled_draws, bool flat_mode)
     if (++s_current->frames < s_current_target_frames)
     {
       s_current->patch_flags.push_back(ShaderHunter::GetInstance().GetActivePatchFlags());
+      s_frame_first_draw = s_current->draws.size() + s_current->dropped;
       return;
     }
     // Recorded. Its draw-ID map may still be on its way from the GPU; a capture still waiting
@@ -417,6 +435,7 @@ void OnEndFrame(u32 head_culled_draws, bool flat_mode)
     // The ShaderHunter took the patch flags for the coming frame just before this.
     s_current->patch_flags.push_back(ShaderHunter::GetInstance().GetActivePatchFlags());
     s_pending_capture_id = 0;
+    s_frame_first_draw = 0;
     detail::s_capturing = true;
     if (s_pending_capture_draw_ids)
     {
