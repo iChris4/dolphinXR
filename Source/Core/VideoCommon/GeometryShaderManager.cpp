@@ -18,9 +18,10 @@
 #include "VideoCommon/DrawDepth.h"
 #include "VideoCommon/FreeLookCamera.h"
 #include "VideoCommon/RenderState.h"
+#include "VideoCommon/VR/CopiedPasses.h"
+#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VertexShaderManager.h"
 #include "VideoCommon/VideoConfig.h"
-#include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/XFMemory.h"
 
 #ifdef ENABLE_VR
@@ -86,7 +87,6 @@ bool IsFinite(float value)
 {
   return std::isfinite(value);
 }
-
 
 PerspectiveHudTransform CalculatePerspectiveHudTransform(const Projection::Raw& projection,
                                                          float units_per_meter,
@@ -166,6 +166,7 @@ void GeometryShaderManager::Init()
   constants = {};
   // New game boot: forget the previous game's XFB display region.
   VR::ResetVRFrameRegion();
+  VR::CopiedPasses::Reset();
   m_vr_hud_shared_reference_valid = false;
   m_vr_hud_shared_reference_context = 0;
   m_vr_hud_stable_reference_valid = false;
@@ -326,8 +327,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
             // the flip, so the cull mode becomes wrong and back-faces are shown instead of
             // front-faces.  Pass the sign to the GS so it can negate the output X when
             // needed, restoring correct winding AND the intended mirrored view.
-            const float proj_x_sign =
-                (xfmem.projection.rawProjection[0] < 0.0f) ? -1.0f : 1.0f;
+            const float proj_x_sign = (xfmem.projection.rawProjection[0] < 0.0f) ? -1.0f : 1.0f;
             constants.stereoparams[0] = proj_x_sign;
             // The same for Y: Red Steel 2's view space points Y down, with a reflection in its
             // view matrix, and its projection flips Y back. Without the flip the VR projection
@@ -354,8 +354,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               }
             }
             constants.depth_params = {xfmem.projection.rawProjection[4],
-                                      xfmem.projection.rawProjection[5],
-                                      depth_scale, depth_offset};
+                                      xfmem.projection.rawProjection[5], depth_scale, depth_offset};
 
             // Perspective flag consumed in the OpenXR GS path.
             constants.stereoparams[3] = 1.0f;
@@ -439,8 +438,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
             const int pane_x_off = bpmem.scissorOffset.x << 1;
             const int pane_y_off = bpmem.scissorOffset.y << 1;
             const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
-            const float reference_view_z =
-                vertex_shader_manager.constants.posnormalmatrix[2][3];
+            const float reference_view_z = vertex_shader_manager.constants.posnormalmatrix[2][3];
             if (frame.valid)
             {
               constants.stereoparams[3] = VR_STEREO_SCREEN_PANE_3D;
@@ -473,7 +471,6 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               }
             }
           }
-
         }
 
         // Per-draw VR stereo override (screen/fullscreen handling from shader overrides)
@@ -552,9 +549,9 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           constants.vr_screen_texgen[2][3] = screen_texgen->mirror_y ? 1.0f : 0.0f;
         }
 
-        const bool perspective_hud =
-            perspective && VR::g_openxr && VR::g_openxr->IsSessionRunning() &&
-            constants.stereoparams[3] < -2.5f;
+        const bool perspective_hud = perspective && VR::g_openxr &&
+                                     VR::g_openxr->IsSessionRunning() &&
+                                     constants.stereoparams[3] < -2.5f;
         if (perspective_hud)
         {
           // Model origin's view-space z (position-matrix translation).
@@ -568,8 +565,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           // radar draws share the HUD body's projection, so the depth-outlier check below is what
           // actually catches them.  The flag is kept as a cheap explicit opt-out.)
           const bool self_center_layer = hud_self_center;
-          const bool valid_reference =
-              std::isfinite(reference_view_z) && reference_view_z < 0.0f;
+          const bool valid_reference = std::isfinite(reference_view_z) && reference_view_z < 0.0f;
           if (hud_anchor_candidate && !self_center_layer && valid_reference)
           {
             // Pick the farthest stable HUD-body origin seen this frame as the anchor for the next
@@ -593,8 +589,9 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           // Reuse ONE shared reference for all coherent -3 draws in this frame, so every Prime
           // perspective-HUD model shares a single headlocked transform and keeps its relative scene
           // depth (the grappling hook behind Samus's arm, stacked beam boxes). The reference comes
-          // from the previous frame's stable HUD body anchor when available. First-frame fallback uses
-          // the first coherent draw only until a stable anchor is promoted at the frame boundary.
+          // from the previous frame's stable HUD body anchor when available. First-frame fallback
+          // uses the first coherent draw only until a stable anchor is promoted at the frame
+          // boundary.
           const bool stable_reference_matches =
               m_vr_hud_stable_reference_valid &&
               m_vr_hud_stable_reference_context == hud_reference_context;
@@ -677,9 +674,9 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           // no longer user-configurable (Exact Screen Depth superseded it); this fixed value is
           // the old slider default, kept only so the legacy fallback path still spreads elements.
           constexpr float kDefaultElementDepth = 0.001f;
-          constants.depth_params[1] = (vr_element_depth_override >= 0.0f)
-                                          ? vr_element_depth_override
-                                          : kDefaultElementDepth;
+          constants.depth_params[1] = (vr_element_depth_override >= 0.0f) ?
+                                          vr_element_depth_override :
+                                          kDefaultElementDepth;
           vr_element_depth_override = -1.0f;  // consume
           // Gives a 2D layer (HUD/menu) real 3D depth: ortho-Z elements spread across this
           // many game units of world-space thickness (Hydra "HudThickness").  0 = flat.
@@ -695,7 +692,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
       }
       else
 #endif
-      if (xfmem.projection.type == ProjectionType::Perspective)
+          if (xfmem.projection.type == ProjectionType::Perspective)
       {
         const float offset = g_ActiveConfig.stereo_depth;
         constants.stereoparams[0] = g_ActiveConfig.bStereoSwapEyes ? offset : -offset;

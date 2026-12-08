@@ -252,6 +252,8 @@ add_library(videocommon
   VR/CameraAnchorSource.h
   VR/CameraPitch.cpp
   VR/CameraPitch.h
+  VR/CopiedPasses.cpp
+  VR/CopiedPasses.h
   VR/FrameInterpolationMath.cpp
   VR/FrameInterpolationMath.h
   VR/InterpolationCameraSource.cpp

@@ -51,6 +51,7 @@
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureElementManager.h"
 #include "VideoCommon/VR/CameraAnchorSource.h"
+#include "VideoCommon/VR/CopiedPasses.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VertexLoaderManager.h"
@@ -203,14 +204,12 @@ constexpr int METROID_HUD_CONTEXT_MENU = 2;
 
 bool IsMetroidPrime2Profile(MetroidElementProfile profile)
 {
-  return profile == MetroidElementProfile::Prime2GC ||
-         profile == MetroidElementProfile::Prime2Wii;
+  return profile == MetroidElementProfile::Prime2GC || profile == MetroidElementProfile::Prime2Wii;
 }
 
 bool IsMetroidPrime1Profile(MetroidElementProfile profile)
 {
-  return profile == MetroidElementProfile::Prime1GC ||
-         profile == MetroidElementProfile::Prime1Wii;
+  return profile == MetroidElementProfile::Prime1GC || profile == MetroidElementProfile::Prime1Wii;
 }
 
 // Hydra's rules number a frame's projection loads, not its draws, and classify each load once.
@@ -237,66 +236,42 @@ MetroidHydraHudSettings GetMetroidHydraHudSettings(MetroidElementProfile profile
   case MetroidElementLayer::UnknownHUD:
   case MetroidElementLayer::MapOrHint:
   case MetroidElementLayer::Map:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 30.0f,
-            .width = 0.79f,
-            .height = 0.79f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 30.0f, .width = 0.79f, .height = 0.79f};
 
   case MetroidElementLayer::XRayHUD:
     // The classifier uses XRayHUD for the compact visor/reticle HUD projection in both X-Ray and
     // Thermal visor modes.  Those draws still contain 3D CMDL reticle pieces (beam/visor boxes),
     // so keep them on the Hydra perspective-HUD path instead of flattening them as a 2D overlay.
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 30.0f,
-            .width = 0.79f,
-            .height = 0.79f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 30.0f, .width = 0.79f, .height = 0.79f};
 
   case MetroidElementLayer::DarkVisorHUD:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 5.0f,
-            .width = 0.79f,
-            .height = 0.79f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 5.0f, .width = 0.79f, .height = 0.79f};
 
   case MetroidElementLayer::VisorRadarHint:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 32.0f,
-            .width = 0.79f,
-            .height = 0.79f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 32.0f, .width = 0.79f, .height = 0.79f};
 
   case MetroidElementLayer::RadarDot:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 36.0f,
-            .width = 0.79f,
-            .height = 0.79f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 36.0f, .width = 0.79f, .height = 0.79f};
 
   case MetroidElementLayer::Visor:
     return {.enabled = true, .perspective_hud = true, .scale = 90.0f};
 
   case MetroidElementLayer::Helmet:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 100.0f,
-            .width = 1.7f,
-            .height = 1.7f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 100.0f, .width = 1.7f, .height = 1.7f};
 
   case MetroidElementLayer::ScanText:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 32.0f,
-            .width = 0.8f,
-            .height = 0.8f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 32.0f, .width = 0.8f, .height = 0.8f};
 
   case MetroidElementLayer::ScanHologram:
-    return {.enabled = true,
-            .perspective_hud = true,
-            .scale = 40.0f,
-            .width = 1.2f,
-            .height = 1.2f};
+    return {
+        .enabled = true, .perspective_hud = true, .scale = 40.0f, .width = 1.2f, .height = 1.2f};
 
   case MetroidElementLayer::ScanReticle:
     return {.enabled = true, .width = 1.0f, .height = 1.0f, .up = 0.14f, .right = 0.01f};
@@ -499,8 +474,7 @@ std::array<float, 9> Mul3x3(const std::array<float, 9>& a, const std::array<floa
 // local frame: yaw about +Y, then pitch about +X, then roll about +Z. Models differ in
 // which way they natively point (a blade along +Y, a barrel along -Z, ...); these dial
 // the element onto the controller's aim direction.
-std::array<float, 9> ControllerAnchorAxisCorrection(float yaw_deg, float pitch_deg,
-                                                    float roll_deg)
+std::array<float, 9> ControllerAnchorAxisCorrection(float yaw_deg, float pitch_deg, float roll_deg)
 {
   constexpr float DEG_TO_RAD = 0.01745329252f;
   const float cy = std::cos(yaw_deg * DEG_TO_RAD), sy = std::sin(yaw_deg * DEG_TO_RAD);
@@ -1717,12 +1691,11 @@ void VertexManagerBase::Flush()
           static_cast<int>(bpmem.scissorBR.x) - static_cast<int>(bpmem.scissorTL.x) + 1;
       const int scissor_height =
           static_cast<int>(bpmem.scissorBR.y) - static_cast<int>(bpmem.scissorTL.y) + 1;
-      const int viewport_width =
-          static_cast<int>(std::lround(2.0f * std::fabs(xfmem.viewport.wd)));
+      const int viewport_width = static_cast<int>(std::lround(2.0f * std::fabs(xfmem.viewport.wd)));
       const int viewport_height =
           static_cast<int>(std::lround(2.0f * std::fabs(xfmem.viewport.ht)));
-      const bool scissor_describes_scene = scissor_width >= viewport_width * 9 / 10 &&
-                                            scissor_height >= viewport_height / 2;
+      const bool scissor_describes_scene =
+          scissor_width >= viewport_width * 9 / 10 && scissor_height >= viewport_height / 2;
       if (scissor_describes_scene)
       {
         VR::ObserveVRPerspectiveViewport(xfmem.viewport, VR::GetVRScissor(),
@@ -1751,6 +1724,8 @@ void VertexManagerBase::Flush()
       bool shader_hunter_force_pink = false;
       bool manual_screen_pane = false;
       bool full_view_draw = false;
+      // A draw of a pass the game copies onto its scene, drawn natively (VR::CopiedPasses).
+      bool copied_pass_draw = false;
       auto screen_pane_depth = ElementsGroupManager::ScreenPaneDepthMode::Game;
       u64 screen_pane_group = 0;
       float screen_pane_reference_depth = -1.0f;
@@ -2042,8 +2017,7 @@ void VertexManagerBase::Flush()
               {
                 for (const u32 i : used_textures)
                 {
-                  if (!trilogy_auto_profile &&
-                      g_texture_cache->IsBoundMetroidPrime2DarkTexture(i))
+                  if (!trilogy_auto_profile && g_texture_cache->IsBoundMetroidPrime2DarkTexture(i))
                     uses_mp2_dark_copy = true;
                   if (g_texture_cache->IsBoundMetroidPrime2DarkHighlightTexture(i))
                     uses_mp2_dark_highlight_copy = true;
@@ -2298,9 +2272,9 @@ void VertexManagerBase::Flush()
             else if (handling == ShaderHunter::HandlingType::ScreenPane)
             {
               const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
-              manual_screen_pane =
-                  g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
-                  frame.valid && xfmem.projection.type == ProjectionType::Perspective;
+              manual_screen_pane = g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
+                                   frame.valid &&
+                                   xfmem.projection.type == ProjectionType::Perspective;
               if (manual_screen_pane)
               {
                 switch (screen_pane_depth)
@@ -2463,8 +2437,7 @@ void VertexManagerBase::Flush()
                                "hide={}",
                                m_draw_counter, pnm[0][3], pnm[1][3], pnm[2][3],
                                anchor_params.offset[0], anchor_params.offset[1],
-                               anchor_params.offset[2],
-                               static_cast<int>(anchor_params.rotation),
+                               anchor_params.offset[2], static_cast<int>(anchor_params.rotation),
                                anchor_params.yaw_offset_deg, anchor_params.units_per_meter, upm,
                                anchor_params.hide);
                 }
@@ -2522,15 +2495,15 @@ void VertexManagerBase::Flush()
                     // get the pure rotation (the correct inverse-transpose for a rigid
                     // transform, and stale game normals would light the element wrong
                     // as it turns).
-                    const std::array<float, 9> m = Mul3x3(
-                        hand_rot, ControllerAnchorAxisCorrection(controller_anchor_params.yaw_deg,
-                                                                 controller_anchor_params.pitch_deg,
-                                                                 controller_anchor_params.roll_deg));
+                    const std::array<float, 9> m =
+                        Mul3x3(hand_rot,
+                               ControllerAnchorAxisCorrection(controller_anchor_params.yaw_deg,
+                                                              controller_anchor_params.pitch_deg,
+                                                              controller_anchor_params.roll_deg));
                     for (int c = 0; c < 3; ++c)
                     {
-                      const float len =
-                          std::sqrt(pnm[0][c] * pnm[0][c] + pnm[1][c] * pnm[1][c] +
-                                    pnm[2][c] * pnm[2][c]);
+                      const float len = std::sqrt(pnm[0][c] * pnm[0][c] + pnm[1][c] * pnm[1][c] +
+                                                  pnm[2][c] * pnm[2][c]);
                       const float s = len > 1e-6f ? len : 1.0f;
                       pnm[0][c] = m[0 + c] * s;
                       pnm[1][c] = m[3 + c] * s;
@@ -2600,8 +2573,8 @@ void VertexManagerBase::Flush()
                            " | VS={:08x} PS={:08x} GS={:08x} | idx={} col={} alpha={} zt={} "
                            "z={} zf={} | skip={}",
                            m_draw_counter, left, right, top, bottom, znear, zfar, vp.xOrig,
-                           vp.yOrig, vp.wd, vp.ht, scTL.x, scTL.y, scBR.x, scBR.y, vs_hash,
-                           ps_hash, gs_hash, nidx, color_update, alpha_update, z_test, z_update,
+                           vp.yOrig, vp.wd, vp.ht, scTL.x, scTL.y, scBR.x, scBR.y, vs_hash, ps_hash,
+                           gs_hash, nidx, color_update, alpha_update, z_test, z_update,
                            bpmem.zmode.func, hunter_skip);
             }
             else
@@ -2645,6 +2618,35 @@ void VertexManagerBase::Flush()
             INFO_LOG_FMT(VIDEO, "VR_DRAW #{}: skipped as background fill", m_draw_counter);
         }
 
+        // Passes the game renders only to copy them onto its scene (VR::CopiedPasses: shadow maps,
+        // a mirror's reflection), with DetectRenderTargets: followed with or without a session,
+        // and drawn natively in stereo, as the game drew them. Drawn with the head's pose, they
+        // baked the head into the texture, and the shadows and reflections moved with it.
+        if (g_ActiveConfig.vr_detect_render_targets && !hunter_skip && !elements_skip &&
+            !texmgr_skip)
+        {
+          const u64 pass_key = VR::CopiedPasses::GetCurrentDrawKey();
+          const bool pass_perspective = xfmem.projection.type == ProjectionType::Perspective;
+          VR::CopiedPasses::OnDraw(pass_key);
+          for (const u32 i : used_textures)
+          {
+            const RcTcacheEntry entry = g_texture_cache->GetBoundEntry(i);
+            if (entry && entry->IsEfbCopy())
+              VR::CopiedPasses::OnSampleCopy(pass_key, pass_perspective, entry->addr);
+          }
+          if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_flat_mode &&
+              std::isnan(geometry_shader_manager.vr_stereo_override) &&
+              VR::CopiedPasses::IsCopiedPassKey(pass_key))
+          {
+            geometry_shader_manager.vr_stereo_override = 0.0f;
+            copied_pass_draw = true;
+#ifdef ENABLE_VR
+            if (agent_record) [[unlikely]]
+              agent_record->copied_pass = true;
+#endif
+          }
+        }
+
         // Auto-detect EFB-copy effects: bloom, motion blur, and post-processing draw as ortho
         // quads sampling textures the game just copied out of the EFB, so the virtual-screen
         // path would capture them and smear a whole-scene effect across the 2D screen. When
@@ -2665,8 +2667,7 @@ void VertexManagerBase::Flush()
             u32 copy_height = 0;
             if (!g_texture_cache->IsBoundEfbCopy(i, &copy_width, &copy_height))
               continue;
-            const bool downscaled =
-                copy_width * 2 <= EFB_WIDTH && copy_height * 2 <= EFB_HEIGHT;
+            const bool downscaled = copy_width * 2 <= EFB_WIDTH && copy_height * 2 <= EFB_HEIGHT;
             if (downscaled || blend_active)
             {
               geometry_shader_manager.vr_stereo_override = 0.0f;
@@ -2779,7 +2780,8 @@ void VertexManagerBase::Flush()
                 VR::ClassifyVRViewport(xfmem.viewport, VR::GetVRScissor(),
                                        bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
             bool keep_coverage = viewport_class == VR::VRViewportClass::RenderToTexture ||
-                                 viewport_class == VR::VRViewportClass::Offscreen;
+                                 viewport_class == VR::VRViewportClass::Offscreen ||
+                                 copied_pass_draw;
             const bool perspective = xfmem.projection.type == ProjectionType::Perspective;
             if (!keep_coverage && vr_after_frame_copy && !perspective &&
                 used_textures.Count() == 0 && bpmem.blendmode.color_update &&
@@ -2948,8 +2950,8 @@ void VertexManagerBase::Flush()
                 "  ocol0 = float4(1.0, 0.0, 1.0, 1.0);\n"
                 "  ocol1 = float4(0.0, 0.0, 0.0, 1.0);\n"
                 "}\n";
-            m_pink_pixel_shader = g_gfx->CreateShaderFromSource(
-                ShaderStage::Pixel, pink_source, nullptr, "Pink Highlight");
+            m_pink_pixel_shader = g_gfx->CreateShaderFromSource(ShaderStage::Pixel, pink_source,
+                                                                nullptr, "Pink Highlight");
             if (!m_pink_pixel_shader)
               WARN_LOG_FMT(VIDEO, "Failed to compile pink highlight pixel shader");
           }
@@ -3472,6 +3474,7 @@ void VertexManagerBase::OnEndFrame()
     HideObjectEngine::Engine::GetInstance().LoadCodesIfNeeded(game_id);
   }
   hunter.OnFrameEnd();
+  VR::CopiedPasses::OnFrameEnd();
 #ifdef ENABLE_VR
   // Publishes the agent server's draw capture of the frame that just ended (or starts one).
   VR::AgentCapture::OnEndFrame(m_vr_culled_flushes, g_ActiveConfig.vr_flat_screen);

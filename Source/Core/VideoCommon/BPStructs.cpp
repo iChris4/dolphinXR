@@ -36,6 +36,7 @@
 #include "VideoCommon/TMEM.h"
 #include "VideoCommon/TextureCacheBase.h"
 #include "VideoCommon/TextureDecoder.h"
+#include "VideoCommon/VR/CopiedPasses.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
@@ -340,6 +341,13 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
           VR::NotifyVRTextureCopyRegion(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom);
           g_vertex_manager->OnVRTextureCopy(srcRect);
         }
+        // VR: the passes copied onto the scene (shadow maps, mirrors), also followed without a
+        // session so that the agent can survey them.
+        if (g_ActiveConfig.vr_detect_render_targets)
+        {
+          VR::CopiedPasses::OnTextureCopy(destAddr, is_depth_copy, srcRect.left, srcRect.top,
+                                          srcRect.right, srcRect.bottom);
+        }
         auto resolved_data = g_texture_cache->ResolveFramebufferCopyData(framebuffer_copy_data);
         g_texture_cache->CopyRenderTargetToTexture(std::ref(resolved_data));
       }
@@ -378,14 +386,16 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
             VR::VRFrameRegion presentation_source{};
             if (VR::ConsumeVRPresentationSourceRegion(xfb_source, &presentation_source))
             {
-              framebuffer_copy_data.vr_vram_src_rect = MathUtil::Rectangle<int>{
-                  presentation_source.left, presentation_source.top,
-                  presentation_source.left + presentation_source.width,
-                  presentation_source.top + presentation_source.height};
+              framebuffer_copy_data.vr_vram_src_rect =
+                  MathUtil::Rectangle<int>{presentation_source.left, presentation_source.top,
+                                           presentation_source.left + presentation_source.width,
+                                           presentation_source.top + presentation_source.height};
             }
           }
           VR::NotifyVRXFBCopyRegion(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom);
         }
+        if (g_ActiveConfig.vr_detect_render_targets)
+          VR::CopiedPasses::OnXFBCopy(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom);
 
         framebuffer_copy_data.efbcopy_format = EFBCopyFormat::XFB;
         framebuffer_copy_data.is_intensity_format = false;
@@ -423,7 +433,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
         //       Might also clean up some issues with games doing XFB copies they don't intend to
         //       display.
 
-  #ifdef ENABLE_VR
+#ifdef ENABLE_VR
         // The just-copied XFB is a completed frame. Two things must happen HERE, in FIFO
         // order, and not at present time — with ImmediateXFB off, presents run from
         // AsyncRequests at arbitrary points inside the NEXT frame's draw stream:
@@ -442,7 +452,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
           if (g_framebuffer_manager && xfb_ends_frame)
             g_framebuffer_manager->RequestVRClearEFB();
         }
-  #endif
+#endif
 
         if (g_ActiveConfig.bImmediateXFB)
         {
@@ -458,7 +468,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
           }
         }
 
-  #ifdef ENABLE_VR
+#ifdef ENABLE_VR
         // Head-pose lock: refresh the OpenXR head pose at this XFB-copy point in the
         // FIFO stream — between the just-finished game frame and the next one. Runs on
         // the video thread in FIFO order so every draw within a single game frame sees
@@ -499,7 +509,7 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
             s_first_locate = false;
           }
         }
-  #endif
+#endif
       }
     }
 
