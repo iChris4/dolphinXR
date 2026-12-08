@@ -127,6 +127,10 @@ public:
   static constexpr float VR_STEREO_SCREEN_PANE_3D_VR_DEPTH = 3.0f;
   // A fullscreen draw moved in each eye by vr_fullscreen_eye_offsets (PerEyeScreenCopies).
   static constexpr float VR_STEREO_FULLSCREEN_PER_EYE = 0.25f;
+  // A draw headed for the virtual screen, placed over the frame's 3D scene where the game's camera
+  // shows it, at SceneHUDDepth: the virtual-screen branch of the shaders with the game camera's
+  // rows and the scene camera's plane (VR::CalculateVRScenePlacement).
+  static constexpr float VR_STEREO_SCENE_SCREEN = -0.75f;
 
   void Init();
   void Dirty();
@@ -199,6 +203,9 @@ public:
   // the eyes: the box of its corners in both eyes' NDC, same layout. nullopt outside an OpenXR
   // session or when a corner is behind an eye.
   std::optional<std::array<float, 4>> GetVRScreenRectInEyes(const std::array<float, 4>& rect);
+
+  // Whether the last draw went over the 3D scene (VR_STEREO_SCENE_SCREEN), for the agent's capture.
+  bool vr_last_draw_scene_screen = false;
 
   // Nonzero only for a Physical VR Depth Screen Pane draw. Draws belonging to the same element
   // override share one reference W for the frame, preserving their original relative Z positions.
@@ -300,4 +307,22 @@ private:
   // Using one reference across its separate draw calls preserves multipart Z composition while
   // the shader's pane remap keeps the original neutral-view X/Y screen positions.
   std::unordered_map<u64, float> m_vr_pane_frame_reference_w;
+
+  // SceneHUDDepth: the 3D view of this frame or of the one before (the game camera's draws), and
+  // the frame count (OnEndFrame).
+  struct VRSceneCamera
+  {
+    std::array<float, 4> projection{};
+    std::array<float, 4> viewport{};  // centre x, y (scissor offset removed), wd, ht
+    // The scale its draws had (an override can give a view its own: Rogue Leader's cockpit).
+    float units_per_meter = 1.0f;
+    u32 frame = 0;
+    bool valid = false;
+  };
+  VRSceneCamera m_vr_scene_camera;
+  u32 m_vr_frame_count = 0;
+  // The scene camera a draw headed for the virtual screen is placed over (SceneHUDDepth on, a 3D
+  // view in this frame or the one before).
+  bool GetVRSceneView(std::array<float, 4>* projection, std::array<float, 4>* viewport,
+                      float* units_per_meter) const;
 };

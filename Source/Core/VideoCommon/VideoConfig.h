@@ -447,6 +447,10 @@ struct VideoConfig final
   // How far a sky in the level may be off the camera, as a fraction of its distance
   // (GFX_VR_SKY_MAX_RELATIVE_OFFSET).
   float vr_sky_max_relative_offset = 0.1f;
+  // In a frame with a 3D scene, the draws headed for the virtual screen are placed over the scene
+  // at this depth (game units), where the game's camera shows their place on the screen: markers,
+  // flares and crosshairs line up with what they mark (GFX_VR_SCENE_HUD_DEPTH; 0 = off).
+  float vr_scene_hud_depth = 0.0f;
   bool vr_metroid_thermal_visor_fix = false;  // Preserve thermal EFB copy layers for MP1 Vulkan
   bool vr_metroid_d3d_thermal_palette_fix = false;  // Layered MP1 thermal palette conversion on D3D11
   // Small EFB copies to RAM read where the left eye shows them (GFX_VR_GAZE_RAM_COPIES_*).

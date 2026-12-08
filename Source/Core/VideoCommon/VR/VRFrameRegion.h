@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include "Common/MathUtil.h"
 
@@ -128,6 +129,41 @@ std::array<float, 4> CalculateVRPaneRect(const Viewport& viewport, int scissor_l
 std::array<float, 4> CalculateVRViewportClip(const Viewport& viewport, int scissor_left,
                                              int scissor_top, int scissor_right, int scissor_bottom,
                                              int x_off, int y_off);
+
+// The game's 3D view in a frame, for SceneHUDDepth: the raw projection (values 0 to 3) of the
+// camera its scene is drawn with, and the viewport of those draws (centre and half extents in EFB
+// pixels, the scissor offset removed; the half height is the viewport's ht, negative when Y goes
+// down).
+struct VRSceneView
+{
+  std::array<float, 4> projection{};
+  float center_x = 0.0f;
+  float center_y = 0.0f;
+  float half_width = 0.0f;
+  float half_height = 0.0f;
+};
+
+// Where a draw headed for the virtual screen goes over the 3D scene (SceneHUDDepth): on the plane
+// at `depth` (game units) in the scene camera's view space. `remap` takes the draw's NDC to the
+// plane's coordinates (scale x, y, offset x, y, like CalculateVRPaneRemap's: the scene's NDC plus
+// the projection's offsets), `screen` holds the plane's half extents per coordinate and its depth.
+// A point of the draw lands where the game's camera shows the same place of its screen, so a marker
+// drawn in 2D over an object (an engine's flare, a target's frame) stays on it. nullopt for an
+// unusable view.
+struct VRScenePlacement
+{
+  std::array<float, 4> remap{};
+  std::array<float, 3> screen{};
+};
+std::optional<VRScenePlacement> CalculateVRScenePlacement(const VRSceneView& scene,
+                                                          const Viewport& viewport, int x_off,
+                                                          int y_off, float depth);
+
+// A clip rectangle {left, right, bottom, top} given after the remap `from` (scale x, y, offset x,
+// y), expressed after the remap `to` instead. Open edges (VR_PANE_CLIP_OPEN) stay open.
+std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,
+                                     const std::array<float, 4>& from,
+                                     const std::array<float, 4>& to);
 
 // Whether a draw whose vertices span `ndc_box` ({left, right, bottom, top} in its NDC, Y up) covers
 // the whole displayed frame once its viewport places it and its scissor cuts it (a pixel of

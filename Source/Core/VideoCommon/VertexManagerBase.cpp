@@ -3044,6 +3044,10 @@ void VertexManagerBase::Flush()
           RenderDrawCall(pixel_shader_manager, geometry_shader_manager, m_current_primitive_type,
                          m_current_pipeline_object);
           geometry_shader_manager.vr_hud_draw_depth = nullptr;
+#ifdef ENABLE_VR
+          if (agent_record) [[unlikely]]
+            agent_record->scene_screen = geometry_shader_manager.vr_last_draw_scene_screen;
+#endif
           // A cone-only batch must have been rendered from the head (immersive route); anything
           // else means the cone may have removed visible geometry.
           if (vr_cone_only)

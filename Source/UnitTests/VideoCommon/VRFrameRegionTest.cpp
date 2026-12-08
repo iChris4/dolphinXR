@@ -688,3 +688,65 @@ TEST(VRFrameRegion, PanesCopiedOnAlternateFramesAreRenderTargets)
     VR::NotifyVRXFBCopyRegion(0, 0, 608, 456);
   }
 }
+
+TEST(VRFrameRegion, ScenePlacementPutsAScreenPointWhereTheCameraShowsIt)
+{
+  // The scene drawn in a 640x480 viewport at (342, 342) with a perspective of x scale 1.2,
+  // y scale 1.6 and small offsets; a 2D draw over the right half of the scene.
+  VR::VRSceneView scene;
+  scene.projection = {1.2f, 0.05f, 1.6f, -0.02f};
+  scene.center_x = 320.0f;
+  scene.center_y = 240.0f;
+  scene.half_width = 320.0f;
+  scene.half_height = -240.0f;
+  const Viewport draw = MakeViewport(342 + 320, 342, 320, 480);
+  const float depth = 31.0f;
+  const auto placement = VR::CalculateVRScenePlacement(scene, draw, 342, 342, depth);
+  ASSERT_TRUE(placement.has_value());
+  for (const float u : {-1.0f, 0.0f, 0.7f})
+  {
+    for (const float v : {-1.0f, 0.3f, 1.0f})
+    {
+      // The draw's point on the plane, in the camera's view space.
+      const float x = (u * placement->remap[0] + placement->remap[2]) * placement->screen[0];
+      const float y = (v * placement->remap[1] + placement->remap[3]) * placement->screen[1];
+      // The camera projects it to the same EFB pixel as the draw's NDC.
+      const float ndc_x = scene.projection[0] * x / depth - scene.projection[1];
+      const float ndc_y = scene.projection[2] * y / depth - scene.projection[3];
+      const float draw_px = draw.xOrig - 342 + u * draw.wd;
+      const float draw_py = draw.yOrig - 342 + v * draw.ht;
+      EXPECT_NEAR(scene.center_x + ndc_x * scene.half_width, draw_px, 1e-3f);
+      EXPECT_NEAR(scene.center_y + ndc_y * scene.half_height, draw_py, 1e-3f);
+    }
+  }
+  EXPECT_FLOAT_EQ(placement->screen[2], depth);
+}
+
+TEST(VRFrameRegion, ScenePlacementNeedsAUsableView)
+{
+  VR::VRSceneView scene;
+  scene.projection = {1.2f, 0.0f, 1.6f, 0.0f};
+  scene.center_x = 320.0f;
+  scene.center_y = 240.0f;
+  scene.half_width = 320.0f;
+  scene.half_height = -240.0f;
+  const Viewport draw = MakeViewport(0, 0, 640, 480);
+  EXPECT_FALSE(VR::CalculateVRScenePlacement(scene, draw, 0, 0, 0.0f).has_value());
+  EXPECT_FALSE(VR::CalculateVRScenePlacement(scene, draw, 0, 0, NAN).has_value());
+  scene.half_width = 0.0f;
+  EXPECT_FALSE(VR::CalculateVRScenePlacement(scene, draw, 0, 0, 31.0f).has_value());
+}
+
+TEST(VRFrameRegion, PaneClipFollowsTheDrawToTheSceneAndOpenEdgesStayOpen)
+{
+  // A clip given in pane coordinates (identity remap) moved to a remap of half scale and an
+  // offset; the y axis is mirrored (negative scale), so its edges swap.
+  const std::array<float, 4> from = {1.0f, 1.0f, 0.0f, 0.0f};
+  const std::array<float, 4> to = {0.5f, -0.5f, 0.25f, 0.1f};
+  const std::array<float, 4> clip = {-0.5f, VR::VR_PANE_CLIP_OPEN, -1.0f, 0.6f};
+  const std::array<float, 4> out = VR::RemapVRPaneClip(clip, from, to);
+  EXPECT_FLOAT_EQ(out[0], 0.0f);
+  EXPECT_FLOAT_EQ(out[1], VR::VR_PANE_CLIP_OPEN);
+  EXPECT_FLOAT_EQ(out[2], -0.2f);
+  EXPECT_FLOAT_EQ(out[3], 0.6f);
+}

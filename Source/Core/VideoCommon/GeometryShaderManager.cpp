@@ -480,6 +480,20 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           vr_stereo_override = std::numeric_limits<float>::quiet_NaN();
         }
 
+        // The frame's 3D view (SceneHUDDepth): a draw from the game camera.
+        if (perspective && constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f)
+        {
+          const auto& raw = xfmem.projection.rawProjection;
+          m_vr_scene_camera.projection = {raw[0], raw[1], raw[2], raw[3]};
+          m_vr_scene_camera.viewport = {
+              xfmem.viewport.xOrig - static_cast<float>(bpmem.scissorOffset.x << 1),
+              xfmem.viewport.yOrig - static_cast<float>(bpmem.scissorOffset.y << 1),
+              xfmem.viewport.wd, xfmem.viewport.ht};
+          m_vr_scene_camera.units_per_meter = upm;
+          m_vr_scene_camera.frame = m_vr_frame_count;
+          m_vr_scene_camera.valid = true;
+        }
+
         // An orthographic pane on the virtual screen: its NDC spans its viewport only. The shaders
         // clip it exactly (OpenGL's GS only at its left and right edges); the scissor
         // VertexManagerBase sets covers the pane in both eyes.
@@ -506,13 +520,53 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
               bpmem.scissorBR.y, bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1);
         }
 
+        // SceneHUDDepth: in a frame with a 3D scene, a draw headed for the virtual screen goes over
+        // the scene instead, where the game's camera shows its place on the screen, at that depth
+        // in the camera's view: a flare drawn in 2D at an engine, a frame around a target or the
+        // crosshair stay on what they mark (Rogue Leader). Its clip follows it to the new
+        // coordinates, and it takes the scene's scale.
+        vr_last_draw_scene_screen = false;
+        if (vr_rows && constants.stereoparams[3] == -1.0f)
+        {
+          VR::VRSceneView scene;
+          std::array<float, 4> scene_viewport{};
+          float scene_upm = upm;
+          if (GetVRSceneView(&scene.projection, &scene_viewport, &scene_upm))
+          {
+            scene.center_x = scene_viewport[0];
+            scene.center_y = scene_viewport[1];
+            scene.half_width = scene_viewport[2];
+            scene.half_height = scene_viewport[3];
+            const auto placement = VR::CalculateVRScenePlacement(
+                scene, xfmem.viewport, bpmem.scissorOffset.x << 1, bpmem.scissorOffset.y << 1,
+                g_ActiveConfig.vr_scene_hud_depth);
+            if (placement)
+            {
+              constants.vr_pane_clip = VR::RemapVRPaneClip(
+                  constants.vr_pane_clip, constants.vr_pane_remap, placement->remap);
+              constants.vr_pane_remap = placement->remap;
+              constants.vr_screen = {placement->screen[0], placement->screen[1],
+                                     placement->screen[2], 0.0f};
+              constants.stereoparams[3] = VR_STEREO_SCENE_SCREEN;
+              vr_last_draw_scene_screen = true;
+              if (std::abs(scene_upm - upm) > 0.0001f)
+              {
+                vr_rows = &GetVREyeRows(scene_upm);
+                vr_draw_units_per_meter = scene_upm;
+              }
+            }
+          }
+        }
+
         if (vr_rows)
         {
-          // Only the normal immersive-perspective route represents the game camera.  Virtual
-          // screens (including orthographic HUD and perspective Screen Pane draws) stay tied to
-          // the tracked room pose and therefore do not inherit Free Look or camera offsets.
+          // Only the normal immersive-perspective route represents the game camera (and the draws
+          // placed over its scene).  Virtual screens (including orthographic HUD and perspective
+          // Screen Pane draws) stay tied to the tracked room pose and therefore do not inherit
+          // Free Look or camera offsets.
           const bool use_game_camera =
-              constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f;
+              (constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f) ||
+              constants.stereoparams[3] == VR_STEREO_SCENE_SCREEN;
           const auto& eye_projection =
               use_game_camera ? vr_rows->eye_projection : vr_rows->tracked_eye_projection;
           const auto& eye_z_row = use_game_camera ? vr_rows->eye_z_row : vr_rows->tracked_eye_z_row;
@@ -860,10 +914,42 @@ GeometryShaderManager::GetVRScreenRectInEyes(const std::array<float, 4>& rect)
 
   // The virtual screen as SetConstants places it for orthographic draws.
   const float upm = std::max(VR::g_openxr->GetEffectiveUnitsPerMeter(), 0.0001f);
-  const VREyeRows& rows = GetVREyeRows(upm);
-  const float dist = upm * g_ActiveConfig.vr_screen_distance;
-  const float half_h = upm * g_ActiveConfig.vr_screen_size * 0.5f;
-  const float half_w = half_h * (16.0f / 9.0f);
+  const VREyeRows* rows = &GetVREyeRows(upm);
+  float dist = upm * g_ActiveConfig.vr_screen_distance;
+  float half_h = upm * g_ActiveConfig.vr_screen_size * 0.5f;
+  float half_w = half_h * (16.0f / 9.0f);
+  std::array<float, 4> screen_rect = rect;
+  const auto* eye_projection = &rows->tracked_eye_projection;
+  const auto* eye_z_row = &rows->tracked_eye_z_row;
+
+  // Or over the 3D scene (SceneHUDDepth), as SetConstants places the draw: the rectangle, in the
+  // frame's NDC, in the plane's coordinates, seen with the game camera's rows at the scene's scale.
+  VR::VRSceneView scene;
+  std::array<float, 4> scene_viewport{};
+  float scene_upm = upm;
+  if (GetVRSceneView(&scene.projection, &scene_viewport, &scene_upm))
+  {
+    scene.center_x = scene_viewport[0];
+    scene.center_y = scene_viewport[1];
+    scene.half_width = scene_viewport[2];
+    scene.half_height = scene_viewport[3];
+    const int x_off = bpmem.scissorOffset.x << 1;
+    const int y_off = bpmem.scissorOffset.y << 1;
+    const auto placement = VR::CalculateVRScenePlacement(scene, xfmem.viewport, x_off, y_off,
+                                                         g_ActiveConfig.vr_scene_hud_depth);
+    if (placement)
+    {
+      screen_rect = VR::RemapVRPaneClip(
+          rect, VR::CalculateVRPaneRemap(xfmem.viewport, x_off, y_off, VR::GetVRFrameRegion()),
+          placement->remap);
+      half_w = placement->screen[0];
+      half_h = placement->screen[1];
+      dist = placement->screen[2];
+      rows = &GetVREyeRows(scene_upm);
+      eye_projection = &rows->eye_projection;
+      eye_z_row = &rows->eye_z_row;
+    }
+  }
 
   constexpr float inf = std::numeric_limits<float>::infinity();
   std::array<float, 4> box{inf, -inf, inf, -inf};
@@ -872,16 +958,16 @@ GeometryShaderManager::GetVRScreenRectInEyes(const std::array<float, 4>& rect)
   };
   for (size_t eye = 0; eye < 2; ++eye)
   {
-    for (const float x : {rect[0], rect[1]})
+    for (const float x : {screen_rect[0], screen_rect[1]})
     {
-      for (const float y : {rect[2], rect[3]})
+      for (const float y : {screen_rect[2], screen_rect[3]})
       {
         const std::array<float, 4> p{x * half_w, y * half_h, -dist, 1.0f};
-        const float w = -dot(rows.tracked_eye_z_row[eye], p);
+        const float w = -dot((*eye_z_row)[eye], p);
         if (w < 1.0e-5f)
           return std::nullopt;
-        const float ndc_x = dot(rows.tracked_eye_projection[eye * 2], p) / w;
-        const float ndc_y = dot(rows.tracked_eye_projection[eye * 2 + 1], p) / w;
+        const float ndc_x = dot((*eye_projection)[eye * 2], p) / w;
+        const float ndc_y = dot((*eye_projection)[eye * 2 + 1], p) / w;
         box = {std::min(box[0], ndc_x), std::max(box[1], ndc_x), std::min(box[2], ndc_y),
                std::max(box[3], ndc_y)};
       }
@@ -927,6 +1013,22 @@ void GeometryShaderManager::InvalidateVRHeadPose()
 void GeometryShaderManager::OnEndFrame()
 {
   m_vr_pane_frame_reference_w.clear();
+  ++m_vr_frame_count;
+}
+
+bool GeometryShaderManager::GetVRSceneView(std::array<float, 4>* projection,
+                                           std::array<float, 4>* viewport,
+                                           float* units_per_meter) const
+{
+  if (!(g_ActiveConfig.vr_scene_hud_depth > 0.0f) || !m_vr_scene_camera.valid ||
+      m_vr_frame_count - m_vr_scene_camera.frame > 1)
+  {
+    return false;
+  }
+  *projection = m_vr_scene_camera.projection;
+  *viewport = m_vr_scene_camera.viewport;
+  *units_per_meter = std::max(m_vr_scene_camera.units_per_meter, 0.0001f);
+  return true;
 }
 
 void GeometryShaderManager::SetLinePtWidthChanged()

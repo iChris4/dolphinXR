@@ -799,6 +799,8 @@ std::string DescribeRoute(const DrawRecord& draw)
     return "not drawn";
   if (!draw.stereo)
     return "drawn (no stereo VR session)";
+  if (draw.scene_screen)
+    return "over the 3D scene, where the game's camera shows it (SceneHUDDepth)";
   const float route = draw.stereo_override;
   if (std::isnan(route))
   {

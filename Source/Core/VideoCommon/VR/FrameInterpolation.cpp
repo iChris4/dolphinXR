@@ -1626,7 +1626,8 @@ void ApplyEyeRows(GeometryShaderConstants& gs, const EyeRowSet& rows)
   const float route = gs.stereoparams[3];
   if (route == 0.0f || route == GeometryShaderManager::VR_STEREO_FULLSCREEN_PER_EYE)
     return;
-  const bool game_camera = route > 0.5f && route < 1.5f;
+  const bool game_camera =
+      (route > 0.5f && route < 1.5f) || route == GeometryShaderManager::VR_STEREO_SCENE_SCREEN;
   const auto& projection = game_camera ? rows.game_projection : rows.tracked_projection;
   const auto& z = game_camera ? rows.game_z : rows.tracked_z;
   for (size_t i = 0; i < gs.eye_projection.size(); ++i)

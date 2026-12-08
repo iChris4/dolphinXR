@@ -680,6 +680,58 @@ MathUtil::Rectangle<int> MapVRViewCopyRectangle(const MathUtil::Rectangle<int>& 
   });
 }
 
+std::optional<VRScenePlacement> CalculateVRScenePlacement(const VRSceneView& scene,
+                                                          const Viewport& viewport, int x_off,
+                                                          int y_off, float depth)
+{
+  const auto& p = scene.projection;
+  if (!(depth > 0.0f) || !std::isfinite(depth) || p[0] == 0.0f || p[2] == 0.0f ||
+      !std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+      !std::isfinite(p[3]) || scene.half_width == 0.0f || scene.half_height == 0.0f)
+  {
+    return std::nullopt;
+  }
+
+  // The draw's NDC to its EFB pixel, to the scene's NDC. The scene's perspective puts the view
+  // point (x, y, -depth) at NDC x = p0 x / depth - p1 (y alike): the plane's coordinate is the NDC
+  // plus p1, times depth / p0. A mirrored projection (p0 < 0) is mirrored back by the shaders
+  // before the eye rows, as the scene's draws are, so the plane keeps the magnitude.
+  const float center_x = viewport.xOrig - static_cast<float>(x_off);
+  const float center_y = viewport.yOrig - static_cast<float>(y_off);
+  VRScenePlacement placement;
+  placement.remap = {viewport.wd / scene.half_width, viewport.ht / scene.half_height,
+                     (center_x - scene.center_x) / scene.half_width + p[1],
+                     (center_y - scene.center_y) / scene.half_height + p[3]};
+  placement.screen = {depth / std::fabs(p[0]), depth / std::fabs(p[2]), depth};
+  return placement;
+}
+
+std::array<float, 4> RemapVRPaneClip(const std::array<float, 4>& clip,
+                                     const std::array<float, 4>& from,
+                                     const std::array<float, 4>& to)
+{
+  std::array<float, 4> out = clip;
+  for (size_t axis = 0; axis < 2; ++axis)
+  {
+    const float from_scale = from[axis];
+    const float to_scale = to[axis];
+    if (from_scale == 0.0f)
+      continue;
+    const float slope = to_scale / from_scale;
+    const auto map = [&](float c) {
+      return (c - from[2 + axis]) / from_scale * to_scale + to[2 + axis];
+    };
+    const float low = clip[axis * 2];
+    const float high = clip[axis * 2 + 1];
+    const float open = slope >= 0.0f ? VR_PANE_CLIP_OPEN : -VR_PANE_CLIP_OPEN;
+    const float a = low <= -VR_PANE_CLIP_OPEN ? -open : map(low);
+    const float b = high >= VR_PANE_CLIP_OPEN ? open : map(high);
+    out[axis * 2] = std::min(a, b);
+    out[axis * 2 + 1] = std::max(a, b);
+  }
+  return out;
+}
+
 const char* GetVRViewportClassName(VRViewportClass vclass)
 {
   switch (vclass)

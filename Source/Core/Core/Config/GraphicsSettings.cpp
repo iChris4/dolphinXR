@@ -299,6 +299,7 @@ const Info<bool> GFX_VR_ORTHO_SCISSOR_FIX{{System::GFX, "VR", "OrthoScissorFix"}
 const Info<bool> GFX_VR_DETECT_SKYBOX{{System::GFX, "VR", "DetectSkybox"}, false};
 const Info<float> GFX_VR_SKYBOX_MAX_OFFSET{{System::GFX, "VR", "SkyboxMaxOffset"}, 0.0f};
 const Info<float> GFX_VR_SKY_MAX_RELATIVE_OFFSET{{System::GFX, "VR", "SkyMaxRelativeOffset"}, 0.1f};
+const Info<float> GFX_VR_SCENE_HUD_DEPTH{{System::GFX, "VR", "SceneHUDDepth"}, 0.0f};
 const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL{{System::GFX, "VR", "SkipBackgroundFill"}, false};
 const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX{
     {System::GFX, "VR", "MetroidThermalVisorFix"}, true};

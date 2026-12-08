@@ -319,6 +319,9 @@ extern const Info<float> GFX_VR_SKYBOX_MAX_OFFSET;
 // fraction of its closest vertex's distance (0.1). A per-game profile value
 // (VR/SkyDetection.h, IsCentredSky).
 extern const Info<float> GFX_VR_SKY_MAX_RELATIVE_OFFSET;
+// In a frame with a 3D scene, 2D draws are placed over it at this depth (game units), where the
+// game's camera shows them; 0: on the virtual screen.
+extern const Info<float> GFX_VR_SCENE_HUD_DEPTH;
 extern const Info<bool> GFX_VR_SKIP_BACKGROUND_FILL;
 extern const Info<bool> GFX_VR_METROID_THERMAL_VISOR_FIX;
 extern const Info<bool> GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX;

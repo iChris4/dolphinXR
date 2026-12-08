@@ -192,6 +192,8 @@ struct DrawRecord
   bool detect_render_targets = false;
   // Drawn natively as a pass the game copies onto its scene (VR::CopiedPasses).
   bool copied_pass = false;
+  // Placed over the 3D scene where the game's camera shows it (SceneHUDDepth).
+  bool scene_screen = false;
   bool frame_region_valid = false;
   // The draw's final VR routing (GeometryShaderManager::vr_stereo_override): NaN = default
   // (perspective in stereo, orthographic on the virtual screen), -1 virtual screen, 0 fullscreen

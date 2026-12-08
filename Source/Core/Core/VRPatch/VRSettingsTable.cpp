@@ -100,6 +100,9 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_SKYBOX_MAX_OFFSET),
       Entry(Config::GFX_VR_SKY_MAX_RELATIVE_OFFSET,
             "a sky in the level, off the camera by this fraction of its distance"),
+      Entry(Config::GFX_VR_SCENE_HUD_DEPTH,
+            "game units; 2D draws over a 3D scene are placed in it at this depth, where the game's "
+            "camera shows them (markers line up with what they mark); 0 on the virtual screen"),
       Entry(Config::GFX_VR_SKIP_BACKGROUND_FILL),
       Entry(Config::GFX_VR_METROID_THERMAL_VISOR_FIX),
       Entry(Config::GFX_VR_METROID_D3D_THERMAL_PALETTE_FIX),
