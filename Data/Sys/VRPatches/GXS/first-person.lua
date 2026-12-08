@@ -3,32 +3,42 @@
 -- With Camera Anchor on (VR settings, or its hotkey), the VR camera is at the character's eyes,
 -- level and turning with them, so the game's camera, which swings around them, no longer moves the
 -- view. The view follows the character's root (the point at their feet that the game moves and
--- turns), raised to their eyes and moved ahead as they run (the game draws a running character
--- leaning ahead of its root): the head bobs when they run, and a view following it would too. The
--- head is hidden by position: the draws centred around the head point (the head, the quills, the
+-- turns), raised to their eyes: the head bobs when they run, and a view following it would too.
+-- The head is hidden by position: the draws centred around the head point (the head, the quills, the
 -- eyes and the muzzle, whatever the pose); by default the whole body while running, when the arms
 -- swing and the legs wheel in front of the eyes. The stick is turned so that up runs where the
 -- character faces (or the game's camera, a setting), except in the pause menu. Only in an action
 -- stage, an adventure field or a trial: the menus keep the game's camera.
 --
--- A field can fall between the character's update and the camera's, and an anchor composed from
--- both then mixes two frames (the view jumped by a frame of motion, into the head or behind it).
--- So a cave at the end of the camera's update copies the camera and the player of that update,
--- and the anchor is composed from the copy. The camera's distance to a fast character still
--- changes from one frame to the next, and the frame the engine draws may be the one after the
--- copy: at full speed the head point can miss the drawn head by a few units.
+-- A field can fall between the character's update and the camera's, and the frame the engine
+-- draws may be one before or after the field's: an anchor composed at the field then puts the view
+-- a frame of motion away from the drawn character (at full speed, 20 units behind him: his back
+-- and quills in front of the eyes, outside the hidden region). So the patch records each frame's
+-- pair in a ring: the game's view, built at the end of the camera's update with the game's own
+-- Ninja calls, and the character's root, recorded again after the character's move (the game moves
+-- the players after the camera and draws after both), with the command FIFO's write pointer
+-- (vr.set_camera_anchor_frames). The anchor is composed from the newest pair, and the engine moves
+-- it onto the pair of the frame it draws.
 --
 -- Memory (NTSC-U, found with the agent server):
 -- - 807A82A0: the players' objects (PlayerPtrs); a player's EntityData1 at [object + 0x20], with
 --   its rotation (three ints, 65536 to a turn) at + 0x14 and its position at + 0x20 (at its feet).
 --   It faces its +X turned by minus its Y rotation. Sonic's eyes are 7.4 units above his feet and
---   1.45 ahead standing; running, he is drawn ahead of his root: his eyes 2.9 ahead at a speed of
---   2.85 units a frame, 4.8 at 9.4, 6.4 at 18.5 (and 6 to 6.6 up).
+--   1.45 ahead standing, and about as far running (his head 0.6 to 1.2 units ahead of the root
+--   after the move at 11 units a frame; version 1.0 moved the view up to 5 units ahead as he ran:
+--   it read the root before the move).
 -- - 802EE5D0: the camera's update. r30 is the camera's EntityData1 (its rotation at + 0x14, its
 --   position at + 0x20), which it moves to this frame's place; 806B49C0 keeps the camera of the
 --   frame before. The game's world -> view matrix is Rz(-z) Rx(-x) Ry(-y) T(-position): Ninja
 --   keeps no copy of it between frames (its matrix stack, in the locked cache, is changed in place
 --   for each object). The update ends at 802EEB70 (also its early exit), hooked.
+-- - 8004AFDC, 8004B3E0, 8004AF5C: njRotateZ, njRotateX, njRotateY(matrix, angle): the matrix times
+--   the rotation, the angle an int (65536 to a turn), through sinf and cosf. 8004AAC8 and 8004B388:
+--   njUnitMatrix(matrix) and njTranslate(matrix, x, y, z) without their null checks (they touch
+--   only float registers). The game builds the frame's view with them in the matrix stack's base
+--   right after the camera's update.
+-- - 803A4D0C: the players' move (r30 = a player's EntityData1): adds the speed to the position; its
+--   exit at 803A6BE0 is hooked. It runs after the camera's update, before the frame's draws.
 -- - 80845938: the game mode (4 action stage, 5 adventure field, 9 trial, 12 menus).
 -- - 807AE658: -1 while the pause menu is open, 0 in play.
 --
@@ -37,14 +47,13 @@
 patch = {
   title = "First-person view",
   author = "DolphinXR",
-  version = "1.0",
+  version = "1.1",
   description = "With Camera Anchor on, the VR camera is at the character's eyes: level, turning "
     .. "with them whatever the game's camera does, the head hidden. For Sonic Adventure DX NTSC-U.",
   games = {"GXSE8P"},
   revision = 0,
-  -- The game's view matrix and the character's root, written each field for the anchor; the
-  -- camera and the character the cave copies at the camera's update; the cave.
-  scratch = 0x180,
+  -- The cave, then the ring of frame pairs it records at the camera's update.
+  scratch = 0x460,
   -- From the bottom of the scratch area: the game's other patches (wide culling, interpolation
   -- scopes) keep the blocks savestates made before this patch expect (their caves run in them).
   scratch_low = true,
@@ -90,30 +99,39 @@ local GAME_MODE = 0x80845938
 local PLAY_MODES = {[4] = true, [5] = true, [9] = true}
 local PAUSED = 0x807AE658
 local S = mem.scratch
-local VIEW = S
-local ROOT = S + 0x30
--- The cave's copy, at the end of the camera's update: a sequence number, the camera's rotation and
--- position, the player's, the sequence number again (0 without a player).
-local SEQ = S + 0x60
-local CAMERA_COPY = S + 0x64
-local PLAYER_COPY = S + 0x7C
-local SEQ_END = S + 0x94
+-- Version 1.0's cave was here too (a savestate may return into it).
 local CAVE = S + 0xA0
+-- The ring of frame pairs (CameraAnchorMath::FramePairs): per entry + 0 a sequence number, + 4
+-- the FIFO's write pointer, + 8 the game's view (world -> view), + 0x38 the character's root
+-- (its feet, turned by its yaw), + 0x68 the sequence number again.
+local RING = S + 0x300
+local ENTRY = 0x70
+local ENTRIES = 3
+-- The last sequence number, then the cave's saved r3, r4 and the player's EntityData1.
+local RING_N = RING + ENTRIES * ENTRY
+local SAVE = RING_N + 4
 -- The camera's update (802EE5D0, r30 = the camera's EntityData1, which it moves to this frame's
 -- place) ends at 802EEB70 (also its early exit): hooked there.
 local HOOK = 0x802EEB70
 local HOOK_ORIGINAL = 0xE3E10058  -- psq_l f31, 0x58(r1), 0, 0
-local SIGNATURE = {{0x802EE5D0, 0x9421FFA0}, {0x802EE6A8, 0xD004000C}, {0x802EEB94, 0x4E800020}}
--- The character's position at the last field, for its motion.
-local last = nil
--- Faster than this (game units per field) the character runs: its arms swing and its legs
+-- The players' move (803A4D0C: r30 = the player's EntityData1, its position plus its speed)
+-- exits at 803A6BE0: hooked there too.
+local MOVE_HOOK = 0x803A6BE0
+local MOVE_HOOK_ORIGINAL = 0x7F43D378  -- mr r3, r26
+-- The root subroutine and the move's cave, after the camera's cave.
+local ROOT_CODE = S + 0x200
+local MOVE_CODE = S + 0x260
+local NJ_UNIT, NJ_TRANSLATE = 0x8004AAC8, 0x8004B388
+local NJ_ROTATE_Z, NJ_ROTATE_X, NJ_ROTATE_Y = 0x8004AFDC, 0x8004B3E0, 0x8004AF5C
+local SIGNATURE = {{0x802EE5D0, 0x9421FFA0}, {0x802EE6A8, 0xD004000C}, {0x802EEB94, 0x4E800020},
+                   {NJ_ROTATE_Z + 0x2C, 0x3880007A}, {NJ_ROTATE_X + 0x2C, 0x38800078},
+                   {NJ_ROTATE_Y + 0x2C, 0x38800079}, {NJ_UNIT, 0xC02D81D4},
+                   {NJ_TRANSLATE, 0xC00D81DC}, {0x803A6BBC, 0xD01E0020},
+                   {0x803A6BFC, 0x4E800020}}
+-- Faster than this (game units a frame) the character runs: its arms swing and its legs
 -- wheel in front of its eyes.
 local RUNNING = 4
 local body_hidden = false
--- How far ahead of its root the character is drawn, at most, and the speed (game units a frame)
--- that gives 63 % of it.
-local LEAN_MAX, LEAN_SPEED = 5, 6
-local lean = 0
 
 -- While the body is hidden, the hidden region is centred in the body instead of the head (the
 -- anchor point moves there, the eyes stay where they are): Sonic's body is within 6.5 units of a
@@ -159,40 +177,94 @@ local function load_address(register, address)
                        address & 0xFFFF)
 end
 
-local cave = nil
+local caves = nil
 
--- Jumped to from the camera's update's last instructions: copies the camera's and the player's
--- rotation and position between two sequence numbers, then runs the replaced instruction.
--- Registers the function no longer needs: r5 to r8 (volatile; it returns nothing).
-local function cave_words()
+-- r6 = a sequence number -> r31 = its entry (r5 = the scratch).
+local function entry_pointer(o)
+  return string.format("li r7, %d\ndivwu r9, r6, r7\nmullw r9, r9, r7\nsubf r9, r9, r6\n", ENTRIES) ..
+    string.format("mulli r9, r9, 0x%X\naddi r31, r5, %s\nadd r31, r31, r9\n", ENTRY, o(RING))
+end
+
+-- The code: {address, words} blocks.
+-- - At ROOT_CODE, a subroutine: the root of the entry in r31 (+ 0x38) from the player saved at
+--   SAVE + 8: T(its feet) Ry(minus its Y rotation), with Ninja's njUnitMatrix, njTranslate and
+--   njRotateY.
+-- - At CAVE, jumped to from the camera's update's last instructions: records the frame's pair in
+--   the next entry of the ring (the view Rz(-z) Rx(-x) Ry(-y) T(-position) of the camera this
+--   update placed, as the game builds it for the frame's draws, and the player's root), then runs
+--   the replaced instruction. The function restores r30, r31, f30, f31 and the link register
+--   after the cave, so the cave keeps the entry in r31 across its calls; r3 and r4 are saved
+--   around them.
+-- - At MOVE_CODE, jumped to from the players' move's exit: the game moves the player after the
+--   camera's update and draws the frame after both, so when the move was the player's it records
+--   the root again in the newest entry (its second sequence number cleared meanwhile, so that no
+--   one reads it half written). The function restores r15 to r31, f31 and the link register.
+local function cave_blocks()
   local o = function(address) return string.format("0x%X", address - S) end
-  local text = load_address("r5", S) ..
-    "lwz r6, " .. o(SEQ) .. "(r5)\naddi r6, r6, 1\nstw r6, " .. o(SEQ) .. "(r5)\n"
-  for i = 0, 5 do
-    text = text .. string.format("lwz r7, 0x%X(r30)\nstw r7, %s(r5)\n", 0x14 + i * 4,
-                                 o(CAMERA_COPY + i * 4))
+  local function assemble(text, base, limit)
+    local words, err = asm.assemble(text, base)
+    if not words then error("assembling the cave at " .. mem.hex(base) .. ": " .. err) end
+    assert(base + #words * 4 <= limit, "the cave at " .. mem.hex(base) .. " does not fit")
+    return {base, words}
   end
-  text = text .. load_address("r8", PLAYERS) ..
-    "lwz r8, 0(r8)\ncmpwi r8, 0\nbeq none\nlwz r8, 0x20(r8)\ncmpwi r8, 0\nbeq none\n"
-  for i = 0, 5 do
-    text = text .. string.format("lwz r7, 0x%X(r8)\nstw r7, %s(r5)\n", 0x14 + i * 4,
-                                 o(PLAYER_COPY + i * 4))
+
+  local root = "stwu r1, -16(r1)\nmflr r0\nstw r0, 20(r1)\n" ..
+    string.format("addi r3, r31, 0x38\nbl `0x%X`\n", NJ_UNIT) ..
+    load_address("r5", S) .. "lwz r8, " .. o(SAVE + 8) .. "(r5)\n" ..
+    "lfs f1, 0x20(r8)\nlfs f2, 0x24(r8)\nlfs f3, 0x28(r8)\n" ..
+    string.format("addi r3, r31, 0x38\nbl `0x%X`\n", NJ_TRANSLATE) ..
+    string.format("lwz r4, 0x18(r8)\nneg r4, r4\naddi r3, r31, 0x38\nbl `0x%X`\n", NJ_ROTATE_Y) ..
+    "lwz r0, 20(r1)\nmtlr r0\naddi r1, r1, 16\nblr\n"
+
+  local function rotate(base, angle, call)
+    return string.format("addi r3, r31, 8\nlwz r4, 0x%X(%s)\nneg r4, r4\nbl `0x%X`\n", angle, base,
+                         call)
   end
-  text = text .. "stw r6, " .. o(SEQ_END) .. "(r5)\nb done\nnone:\nli r7, 0\nstw r7, " ..
-    o(SEQ_END) .. "(r5)\ndone:\npsq_l f31, 0x58(r1), 0, 0\n" ..
-    string.format("b `0x%X`\n", HOOK + 4)
-  local words, err = asm.assemble(text, CAVE)
-  if not words then error("assembling the cave: " .. err) end
-  assert(CAVE + #words * 4 <= S + mem.scratch_size, "the cave does not fit")
-  return words
+  local camera = load_address("r5", S) ..
+    "stw r3, " .. o(SAVE) .. "(r5)\nstw r4, " .. o(SAVE + 4) .. "(r5)\n" ..
+    load_address("r8", PLAYERS) ..
+    "lwz r8, 0(r8)\ncmpwi r8, 0\nbeq done\nlwz r8, 0x20(r8)\ncmpwi r8, 0\nbeq done\n" ..
+    "stw r8, " .. o(SAVE + 8) .. "(r5)\n" ..
+    -- The entry: RING + (n % ENTRIES) * ENTRY, n the new sequence number.
+    "lwz r6, " .. o(RING_N) .. "(r5)\naddi r6, r6, 1\nstw r6, " .. o(RING_N) .. "(r5)\n" ..
+    entry_pointer(o) .. "stw r6, 0(r31)\n" ..
+    -- The FIFO's write pointer (PI_FIFO_WPTR): this frame's commands come after it.
+    "lis r7, -0x3400\nlwz r7, 0x3014(r7)\nstw r7, 4(r31)\n" ..
+    string.format("addi r3, r31, 8\nbl `0x%X`\n", NJ_UNIT) ..
+    rotate("r30", 0x1C, NJ_ROTATE_Z) .. rotate("r30", 0x14, NJ_ROTATE_X) ..
+    rotate("r30", 0x18, NJ_ROTATE_Y) ..
+    "lfs f1, 0x20(r30)\nlfs f2, 0x24(r30)\nlfs f3, 0x28(r30)\nfneg f1, f1\nfneg f2, f2\n" ..
+    string.format("fneg f3, f3\naddi r3, r31, 8\nbl `0x%X`\n", NJ_TRANSLATE) ..
+    string.format("bl `0x%X`\n", ROOT_CODE) ..
+    "lwz r6, 0(r31)\nstw r6, 0x68(r31)\n" ..
+    "done:\n" .. load_address("r5", S) ..
+    "lwz r3, " .. o(SAVE) .. "(r5)\nlwz r4, " .. o(SAVE + 4) .. "(r5)\n" ..
+    "psq_l f31, 0x58(r1), 0, 0\n" .. string.format("b `0x%X`\n", HOOK + 4)
+
+  local move = load_address("r5", S) .. load_address("r8", PLAYERS) ..
+    "lwz r8, 0(r8)\ncmpwi r8, 0\nbeq done\nlwz r8, 0x20(r8)\ncmpw r8, r30\nbne done\n" ..
+    "stw r8, " .. o(SAVE + 8) .. "(r5)\n" ..
+    "lwz r6, " .. o(RING_N) .. "(r5)\ncmpwi r6, 0\nbeq done\n" .. entry_pointer(o) ..
+    "lwz r7, 0x68(r31)\ncmpw r7, r6\nbne done\n" ..
+    "li r0, 0\nstw r0, 0x68(r31)\n" ..
+    string.format("bl `0x%X`\n", ROOT_CODE) ..
+    "lwz r6, 0(r31)\nstw r6, 0x68(r31)\n" ..
+    "done:\nmr r3, r26\n" .. string.format("b `0x%X`\n", MOVE_HOOK + 4)
+
+  return {assemble(camera, CAVE, ROOT_CODE), assemble(root, ROOT_CODE, MOVE_CODE),
+          assemble(move, MOVE_CODE, RING)}
+end
+
+local function is_hooked(hook, original, target)
+  local word = mem.u32(hook)
+  return word == original or word == asm.branch(hook, target, false)
 end
 
 local function is_this_game()
   for _, word in ipairs(SIGNATURE) do
     if mem.u32(word[1]) ~= word[2] then return false end
   end
-  local hook = mem.u32(HOOK)
-  return hook == HOOK_ORIGINAL or hook == asm.branch(HOOK, CAVE, false)
+  return is_hooked(HOOK, HOOK_ORIGINAL, CAVE) and is_hooked(MOVE_HOOK, MOVE_HOOK_ORIGINAL, MOVE_CODE)
 end
 
 local installed = false
@@ -202,10 +274,17 @@ local function install()
     installed = false
     return
   end
-  cave = cave or cave_words()
-  mem.ensure_code(CAVE, cave)
-  if mem.ensure_code(HOOK, asm.branch(HOOK, CAVE, false)) then
+  caves = caves or cave_blocks()
+  for _, block in ipairs(caves) do mem.ensure_code(block[1], block[2]) end
+  if mem.u32(HOOK) ~= asm.branch(HOOK, CAVE, false) then
+    -- A fresh ring (the scratch may hold another layout's data); the periodic check below must
+    -- not clear it, or a field would find no pair.
+    for address = RING, SAVE + 8, 4 do mem.write_u32(address, 0) end
+    mem.write_code(HOOK, asm.branch(HOOK, CAVE, false))
     log("hooked the camera's update, cave at", mem.hex(CAVE))
+  end
+  if mem.u32(MOVE_HOOK) ~= asm.branch(MOVE_HOOK, MOVE_CODE, false) then
+    mem.write_code(MOVE_HOOK, asm.branch(MOVE_HOOK, MOVE_CODE, false))
   end
   installed = true
 end
@@ -214,11 +293,15 @@ local function uninstall()
   if mem.u32(HOOK) == asm.branch(HOOK, CAVE, false) then
     mem.write_code(HOOK, HOOK_ORIGINAL)
   end
+  if mem.u32(MOVE_HOOK) == asm.branch(MOVE_HOOK, MOVE_CODE, false) then
+    mem.write_code(MOVE_HOOK, MOVE_HOOK_ORIGINAL)
+  end
   installed = false
 end
 
 function on_load()
   apply_options()
+  vr.set_camera_anchor_frames(RING, ENTRIES)
   install()
 end
 
@@ -231,48 +314,43 @@ function on_unload()
   uninstall()
 end
 
--- 65536 to a turn, in radians.
-local function angle(v)
-  return (v % 65536) * (2 * math.pi / 65536)
+-- The entry of sequence number k if it is complete, or nil.
+local function complete_entry(k)
+  if k <= 0 then return nil end
+  local entry = RING + (k % ENTRIES) * ENTRY
+  if mem.u32(entry) == k and mem.u32(entry + 0x68) == k then return entry end
+  return nil
 end
 
-local function rot_x(a)
-  local c, s = math.cos(a), math.sin(a)
-  return {1, 0, 0, 0, c, -s, 0, s, c}
-end
-
-local function rot_y(a)
-  local c, s = math.cos(a), math.sin(a)
-  return {c, 0, s, 0, 1, 0, -s, 0, c}
-end
-
-local function rot_z(a)
-  local c, s = math.cos(a), math.sin(a)
-  return {c, -s, 0, s, c, 0, 0, 0, 1}
-end
-
--- a * b, 3x3 matrices as 9 numbers, rows first.
-local function mul3(a, b)
-  local r = {}
-  for i = 0, 2 do
-    for j = 1, 3 do
-      r[i * 3 + j] = a[i * 3 + 1] * b[j] + a[i * 3 + 2] * b[3 + j] + a[i * 3 + 3] * b[6 + j]
-    end
+-- The newest pair the caves recorded completely, and its sequence number, or nil.
+local function newest_pair()
+  local n = mem.u32(RING_N)
+  if not n or n == 0 then return nil end
+  for back = 0, ENTRIES - 1 do
+    local entry = complete_entry(n - back)
+    if entry then return entry, n - back end
   end
-  return r
+  return nil
 end
 
--- The cave's last copy: the camera's and the player's rotation and position, from one update.
-local function copy()
-  local seq, seq_end = mem.u32(SEQ), mem.u32(SEQ_END)
-  if not seq or seq == 0 or seq ~= seq_end then return nil end
-  local w = {}
-  for i = 0, 5 do w[i + 1] = mem.s32(CAMERA_COPY + i * 4) end
-  local cpx, cpy, cpz = mem.f32s(CAMERA_COPY + 12, 3)
-  local rx, ry, rz = mem.s32(PLAYER_COPY), mem.s32(PLAYER_COPY + 4), mem.s32(PLAYER_COPY + 8)
-  local px, py, pz = mem.f32s(PLAYER_COPY + 12, 3)
-  if not (cpx and px) then return nil end
-  return {w[1], w[2], w[3], cpx, cpy, cpz}, {rx, ry, rz, px, py, pz}
+-- The character's motion over one game frame: the larger of the last two steps between pairs (a
+-- field can fall between the camera's update and the move, the newest pair's root then still
+-- the last frame's), 0 when they are not recorded or one is a jump (a teleport, a level change).
+local function speed_at(k)
+  local speed = 0
+  local x1, y1, z1 = nil
+  for back = 0, 2 do
+    local entry = complete_entry(k - back)
+    if not entry then break end
+    local x, _, _, _, y, _, _, _, z = mem.f32s(entry + 0x44, 9)
+    if not z then break end
+    if x1 then
+      local step = math.sqrt((x - x1) ^ 2 + (z - z1) ^ 2)
+      if step < 100 and step > speed then speed = step end
+    end
+    x1, y1, z1 = x, y, z
+  end
+  return speed
 end
 
 local fields = 0
@@ -281,48 +359,17 @@ function on_frame()
   fields = fields + 1
   if not installed or fields % 30 == 0 then install() end
   local player = PLAY_MODES[mem.u32(GAME_MODE) or 0] and mem.u32(PLAYERS)
-  local camera, character = nil, nil
-  if player and player ~= 0 and installed then camera, character = copy() end
-  if not camera then
-    last = nil
-    lean = 0
-    return
-  end
-  local cx, cy, cz, cpx, cpy, cpz = table.unpack(camera)
-  local _, ry, _, px, py, pz = table.unpack(character)
+  local pair, k = nil, nil
+  if player and player ~= 0 and installed then pair, k = newest_pair() end
+  -- The root: a yaw at the character's feet (it faces its +X turned by minus its Y rotation).
+  local c, _, s, px, _, _, _, py, _, _, _, pz = nil
+  if pair then c, _, s, px, _, _, _, py, _, _, _, pz = mem.f32s(pair + 0x38, 12) end
+  if not pz then return end
+  set_body_hidden(settings.body == 2 or (settings.body == 1 and speed_at(k) > RUNNING))
 
-  -- The motion of the last field, unless it was a jump (a teleport, a level change).
-  local mx, mz = 0, 0
-  if last then
-    mx, mz = px - last[1], pz - last[3]
-    if mx * mx + mz * mz > 100 * 100 then mx, mz = 0, 0 end
-  end
-  last = {px, py, pz}
-  local speed = math.sqrt(mx * mx + mz * mz)
-  set_body_hidden(settings.body == 2 or (settings.body == 1 and speed > RUNNING))
-  -- Running, the character is drawn leaning ahead of its root: Sonic's head 0.9 units ahead at a
-  -- speed of 2.85 units a frame, 3.3 at 9.4, 4.8 at 18.5 (his eyes 1.45 ahead standing, 6.4 at
-  -- 18.5). The anchor point follows.
-  local target = LEAN_MAX * (1 - math.exp(-speed / LEAN_SPEED))
-  lean = lean + (target - lean) * 0.5
-
-  -- The game's view: Rz(-z) Rx(-x) Ry(-y), then the camera's position.
-  local v = mul3(rot_z(-angle(cz)), mul3(rot_x(-angle(cx)), rot_y(-angle(cy))))
-  mem.write_f32s(VIEW,
-    v[1], v[2], v[3], -(v[1] * cpx + v[2] * cpy + v[3] * cpz),
-    v[4], v[5], v[6], -(v[4] * cpx + v[5] * cpy + v[6] * cpz),
-    v[7], v[8], v[9], -(v[7] * cpx + v[8] * cpy + v[9] * cpz))
-
-  -- The character's root: a yaw (it faces its +X turned by minus its Y rotation) at its feet;
-  -- the anchor point is above it.
-  local yaw = -angle(ry)
-  local c, s = math.cos(yaw), math.sin(yaw)
-  local h = anchor_height()
-  mem.write_f32s(ROOT, c, 0, s, px, 0, 1, 0, py, -s, 0, c, pz)
-  -- The anchor point: above the root, ahead of it by the lean (its +X is the facing).
-  local ax, az = px + c * lean, pz - s * lean
-  local head = {c, 0, s, ax, 0, 1, 0, py + h, -s, 0, c, az}
+  -- The anchor point: above the root (its +X is the facing).
+  local head = {c, 0, s, px, 0, 1, 0, py + anchor_height(), -s, 0, c, pz}
 
   vr.set_camera_anchor_stick((mem.u32(PAUSED) or 0) == 0)
-  vr.set_camera_anchor_matrices(head, VIEW, "view", ROOT)
+  vr.set_camera_anchor_matrices(head, pair + 8, "view", pair + 0x38)
 end

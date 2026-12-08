@@ -1346,6 +1346,206 @@ TEST(ShadowWideCullingPatch, RefusesOtherCode)
   EXPECT_TRUE(warned);
 }
 
+// ---- Sonic Adventure DX: first-person view (Data/Sys/VRPatches/GXS/first-person.lua) ----
+
+namespace
+{
+constexpr u32 DXF_SCRATCH = 0x80002800;
+constexpr u32 DXF_SCRATCH_SIZE = 0x460;
+constexpr u32 DXF_CAVE = DXF_SCRATCH + 0xA0;
+constexpr u32 DXF_ROOT_CODE = DXF_SCRATCH + 0x200;
+constexpr u32 DXF_MOVE_CODE = DXF_SCRATCH + 0x260;
+constexpr u32 DXF_RING = DXF_SCRATCH + 0x300;
+constexpr u32 DXF_PAIR_SIZE = 0x70;
+constexpr u32 DXF_RING_N = DXF_RING + 3 * DXF_PAIR_SIZE;
+constexpr u32 DXF_CAMERA_HOOK = 0x802EEB70;
+constexpr u32 DXF_CAMERA_HOOK_ORIGINAL = 0xE3E10058;  // psq_l f31, 0x58(r1), 0, 0
+constexpr u32 DXF_MOVE_HOOK = 0x803A6BE0;
+constexpr u32 DXF_MOVE_HOOK_ORIGINAL = 0x7F43D378;  // mr r3, r26
+constexpr u32 DXF_PLAYERS = 0x807A82A0;
+constexpr u32 DXF_PLAYER = 0x807E3240;
+constexpr u32 DXF_ENTITY = 0x807E3420;
+constexpr u32 DXF_GAME_MODE = 0x80845938;
+
+u32 Branch(u32 from, u32 to)
+{
+  return 0x48000000 | ((to - from) & 0x03FFFFFC);
+}
+
+// Sonic's feet in Speed Highway, facing 40 degrees (his +X turned by minus his Y rotation).
+const std::array<float, 3> DXF_ROOT = {2005.7f, -1469.8f, 429.4f};
+
+struct SonicAdventure
+{
+  SonicAdventure()
+  {
+    // The camera's update, njRotateZ / X / Y, njUnitMatrix, njTranslate and the players' move.
+    constexpr std::array<std::array<u32, 2>, 10> code = {{{0x802EE5D0, 0x9421FFA0},
+                                                          {0x802EE6A8, 0xD004000C},
+                                                          {0x802EEB94, 0x4E800020},
+                                                          {0x8004B008, 0x3880007A},
+                                                          {0x8004B40C, 0x38800078},
+                                                          {0x8004AF88, 0x38800079},
+                                                          {0x8004AAC8, 0xC02D81D4},
+                                                          {0x8004B388, 0xC00D81DC},
+                                                          {0x803A6BBC, 0xD01E0020},
+                                                          {0x803A6BFC, 0x4E800020}}};
+    for (const auto& word : code)
+      memory.Write32(word[0], word[1]);
+    memory.Write32(DXF_CAMERA_HOOK, DXF_CAMERA_HOOK_ORIGINAL);
+    memory.Write32(DXF_MOVE_HOOK, DXF_MOVE_HOOK_ORIGINAL);
+    memory.Write32(DXF_PLAYERS, DXF_PLAYER);
+    memory.Write32(DXF_PLAYER + 0x20, DXF_ENTITY);
+    memory.Write32(DXF_GAME_MODE, 4);  // an action stage
+    // Another layout's data where the ring goes.
+    memory.Write32(DXF_RING_N, 77);
+    memory.Write32(DXF_RING + 77 % 3 * DXF_PAIR_SIZE, 77);
+    env.memory = &memory;
+    env.input = &input;
+    env.game_id = "GXSE8P";
+    env.field = 100;
+    env.units_per_meter = 25;
+    env.scratch_base = DXF_SCRATCH;
+    env.scratch_size = DXF_SCRATCH_SIZE;
+    env.camera_anchor_active = true;
+  }
+
+  ::testing::AssertionResult Load()
+  {
+    std::string source;
+    File::ReadFileToString(File::GetSysDirectory() + VRPATCHES_DIR "/GXS/first-person.lua", source);
+    if (!script.Load(source, env) || !script.Call(Hook::OnLoad, env))
+      return ::testing::AssertionFailure() << script.Error();
+    return ::testing::AssertionSuccess();
+  }
+
+  std::optional<VR::CameraAnchorMath::Anchor> Frame()
+  {
+    EXPECT_TRUE(script.Call(Hook::OnFrame, env)) << script.Error();
+    ++env.field;
+    return script.TakeCameraAnchor(&pairs);
+  }
+
+  // The caves recorded the pair of sequence number `seq` (its second number cleared while being
+  // written): the camera's view and his root, `along` units along his facing from DXF_ROOT.
+  void RecordFramePair(u32 seq, const Mtx34& view, float along, bool complete = true)
+  {
+    const u32 entry = DXF_RING + seq % 3 * DXF_PAIR_SIZE;
+    memory.Write32(DXF_RING_N, seq);
+    memory.Write32(entry, seq);
+    memory.Write32(entry + 4, 0x0029D320);
+    memory.SetMtx(entry + 8, view);
+    memory.SetMtx(entry + 0x38, Root(along));
+    memory.Write32(entry + 0x68, complete ? seq : 0);
+  }
+
+  static Mtx34 Root(float along)
+  {
+    const Mat33 facing = RotY(40);
+    return Make(facing,
+                {DXF_ROOT[0] + facing[0] * along, DXF_ROOT[1], DXF_ROOT[2] + facing[6] * along});
+  }
+
+  // His eyes in the view: 7.2 units above his feet, 3 ahead (his +X).
+  static std::array<float, 3> Eyes(float along, const Mtx34& view)
+  {
+    const Mtx34 root = Root(along);
+    return VR::CameraAnchorMath::TransformPoint(
+        view, {root[3] + 3 * root[0], root[7] + 7.2f, root[11] + 3 * root[8]});
+  }
+
+  Memory memory;
+  VRInputFrame input;
+  ScriptEnvironment env;
+  PatchScript script{"first-person"};
+  std::optional<VR::CameraAnchorMath::FramePairs> pairs;
+};
+}  // namespace
+
+// The camera's update and the players' move are hooked (the game moves the players after the
+// camera and draws after both: the move's cave records the root again in the newest pair), the
+// ring is cleared when first hooked and declared to the engine, and both hooks are restored.
+TEST(SonicAdventureFirstPersonPatch, HooksTheCameraAndTheMove)
+{
+  SonicAdventure game;
+  ASSERT_TRUE(game.Load());
+  EXPECT_FALSE(game.Frame());
+  EXPECT_EQ(game.memory.Read32(DXF_CAMERA_HOOK).value_or(0), Branch(DXF_CAMERA_HOOK, DXF_CAVE));
+  EXPECT_EQ(game.memory.Read32(DXF_MOVE_HOOK).value_or(0), Branch(DXF_MOVE_HOOK, DXF_MOVE_CODE));
+  EXPECT_EQ(game.memory.Read32(DXF_RING_N).value_or(1), 0u);
+  EXPECT_EQ(game.memory.Read32(DXF_ROOT_CODE).value_or(0), 0x9421FFF0u);  // stwu r1, -16(r1)
+
+  // The periodic check keeps the ring.
+  game.RecordFramePair(1, VIEW, 0);
+  for (int i = 0; i < 40; ++i)
+    EXPECT_TRUE(game.Frame());
+  EXPECT_EQ(game.memory.Read32(DXF_RING_N).value_or(0), 1u);
+  ASSERT_TRUE(game.pairs);
+  EXPECT_EQ(game.pairs->ring_address, DXF_RING);
+  EXPECT_EQ(game.pairs->entries, 3u);
+
+  EXPECT_TRUE(game.script.Call(Hook::OnUnload, game.env)) << game.script.Error();
+  EXPECT_EQ(game.memory.Read32(DXF_CAMERA_HOOK).value_or(0), DXF_CAMERA_HOOK_ORIGINAL);
+  EXPECT_EQ(game.memory.Read32(DXF_MOVE_HOOK).value_or(0), DXF_MOVE_HOOK_ORIGINAL);
+}
+
+// Another executable at the move's exit: nothing is hooked.
+TEST(SonicAdventureFirstPersonPatch, RefusesOtherCode)
+{
+  SonicAdventure game;
+  game.memory.Write32(0x803A6BFC, 0x60000000);
+  ASSERT_TRUE(game.Load());
+  game.RecordFramePair(1, VIEW, 0);
+  EXPECT_FALSE(game.Frame());
+  EXPECT_EQ(game.memory.Read32(DXF_CAMERA_HOOK).value_or(0), DXF_CAMERA_HOOK_ORIGINAL);
+  EXPECT_EQ(game.memory.Read32(DXF_MOVE_HOOK).value_or(0), DXF_MOVE_HOOK_ORIGINAL);
+}
+
+// The field composes from the newest complete pair, at his eyes above his root, whatever his
+// speed (he is drawn at his root running too); one being written is skipped. His body is hidden
+// while he runs, by his motion between the last pairs, whether or not a field saw a new frame.
+TEST(SonicAdventureFirstPersonPatch, ComposesFromTheNewestCompletePair)
+{
+  SonicAdventure game;
+  ASSERT_TRUE(game.Load());
+  game.Frame();
+  const Mtx34 turned =
+      Make(VR::CameraAnchorMath::Multiply33(RotX(20), RotY(-25)), {10, -300, -900});
+  game.RecordFramePair(1, VIEW, 0);
+  game.RecordFramePair(2, turned, 10);
+  auto anchor = game.Frame();
+  ASSERT_TRUE(anchor);
+  ExpectNearPosition(anchor->position, SonicAdventure::Eyes(10, turned));
+  ASSERT_TRUE(game.pairs);
+  ExpectNear(game.pairs->view, turned);
+  ExpectNear(game.pairs->root, SonicAdventure::Root(10));
+  EXPECT_NEAR(anchor->hide_radius, 8.0f, 1e-3f);
+
+  // The next pair being written: still the last one.
+  game.RecordFramePair(3, VIEW, 11, false);
+  anchor = game.Frame();
+  ASSERT_TRUE(anchor);
+  ExpectNearPosition(anchor->position, SonicAdventure::Eyes(10, turned));
+
+  // A field without a new frame keeps the body hidden; slowing down shows it.
+  game.RecordFramePair(3, VIEW, 11);
+  anchor = game.Frame();
+  ASSERT_TRUE(anchor);
+  ExpectNearPosition(anchor->position, SonicAdventure::Eyes(11, VIEW));
+  EXPECT_NEAR(anchor->hide_radius, 8.0f, 1e-3f);
+  anchor = game.Frame();
+  ASSERT_TRUE(anchor);
+  EXPECT_NEAR(anchor->hide_radius, 8.0f, 1e-3f);
+  game.RecordFramePair(4, VIEW, 12);
+  anchor = game.Frame();
+  ASSERT_TRUE(anchor);
+  EXPECT_NEAR(anchor->hide_radius, 3.5f, 1e-3f);
+
+  // The menus keep the game's camera.
+  game.memory.Write32(DXF_GAME_MODE, 12);
+  EXPECT_FALSE(game.Frame());
+}
+
 // ---- Sonic Adventure DX: wide culling (Data/Sys/VRPatches/GXS/wide-culling.lua) ----
 
 namespace
