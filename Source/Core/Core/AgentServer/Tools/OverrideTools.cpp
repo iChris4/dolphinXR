@@ -157,7 +157,10 @@ constexpr std::string_view HANDLINGS_DOC =
     "only matches draws whose vertices are all at least / at most that far from the game camera "
     "(a HUD drawn in perspective just in front of the camera that shares its textures or state "
     "with world objects; get_draw and list_draws print a draw's camera depth; a draw whose depth "
-    "cannot be read does not match).";
+    "cannot be read does not match). Elements only: area=<left,top,right,bottom>, fractions of "
+    "the draw's viewport (0,0 its top-left corner): the entry only matches draws whose vertices "
+    "all lie in it (letterbox bars drawn as quads, apart from a quad that covers the frame; "
+    "list_draws' scr gives where a draw is in the displayed frame).";
 
 std::string FormatDoc(OverrideKind kind)
 {

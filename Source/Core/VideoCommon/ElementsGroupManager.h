@@ -126,6 +126,10 @@ public:
     // drawn in perspective just in front of it). Not element_depth, the push into the screen.
     float min_depth = 0.0f;
     float max_depth = 0.0f;
+    // The part of its viewport the draw's vertices must lie in: {left, top, right, bottom},
+    // fractions of the viewport (0, 0 top-left; key area=). Unset: anywhere. Letterbox bars drawn
+    // as quads share everything else with a quad that covers the frame.
+    std::optional<std::array<float, 4>> area;
     // ScreenPane handling: preserve the game's depth buffer values by default, or use the
     // physically projected VR depth of the re-anchored pane geometry with shared Z composition.
     ScreenPaneDepthMode screen_pane_depth = ScreenPaneDepthMode::Game;

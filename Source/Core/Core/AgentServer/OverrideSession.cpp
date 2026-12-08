@@ -170,6 +170,11 @@ struct KindOps<ElementsGroupManager::ElementGroupOverride>
     if (o.units_per_meter > 0.0f)
       text += fmt::format(", units per meter {}", o.units_per_meter);
     text += DescribeDepthLimits(o.min_depth, o.max_depth);
+    if (o.area)
+    {
+      text += fmt::format(", within viewport area {},{} - {},{}", (*o.area)[0], (*o.area)[1],
+                          (*o.area)[2], (*o.area)[3]);
+    }
     if (!o.selected_match_filter.empty())
       text += fmt::format(", {} shader/texture filter(s)", o.selected_match_filter.size());
     if (o.clear_efb)

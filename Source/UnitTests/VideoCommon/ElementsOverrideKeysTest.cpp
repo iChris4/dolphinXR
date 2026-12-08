@@ -120,6 +120,40 @@ TEST(ElementsOverrideKeys, SavesLoadAndHudKeys)
   EXPECT_EQ(text.find("mono_efb_copy"), text.rfind("mono_efb_copy"));
 }
 
+TEST(ElementsOverrideKeys, AreaKeyRoundTrip)
+{
+  const std::string previous = File::GetUserPath(D_GAMESETTINGSVR_IDX);
+  File::SetUserPath(D_GAMESETTINGSVR_IDX, File::CreateTempDir() + "/");
+
+  const auto parsed = ElementsGroupManager::LoadOverridesFromINIFile(
+      WriteTemp("[ElementsGroupOverride]\n$Bars\nformat=element_only_v6\nhandling=skip\n"
+                "area=0,0.85,1,1\nsig_perspective=0\nsig_use_projection_type=1\n"
+                "\n$Broken\nformat=element_only_v6\nhandling=skip\narea=0,0.85\n"
+                "sig_perspective=0\nsig_use_projection_type=1\n"));
+  ASSERT_EQ(parsed.size(), 2u);
+  ASSERT_TRUE(parsed[0].area);
+  EXPECT_FLOAT_EQ((*parsed[0].area)[1], 0.85f);
+  EXPECT_FLOAT_EQ((*parsed[0].area)[3], 1.0f);
+  // Fewer than four values: no area.
+  EXPECT_FALSE(parsed[1].area);
+
+  ElementsGroupManager::SaveOverridesToINI("KEYS2", {parsed[0], parsed[1]});
+  std::string text;
+  File::ReadFileToString(File::GetUserPath(D_GAMESETTINGSVR_IDX) + "KEYS2.ini", text);
+  const auto saved = ElementsGroupManager::LoadOverridesFromINI("KEYS2");
+
+  File::SetUserPath(D_GAMESETTINGSVR_IDX, previous);
+
+  ASSERT_EQ(saved.size(), 2u);
+  ASSERT_TRUE(saved[0].area);
+  EXPECT_FLOAT_EQ((*saved[0].area)[0], 0.0f);
+  EXPECT_FLOAT_EQ((*saved[0].area)[1], 0.85f);
+  EXPECT_FLOAT_EQ((*saved[0].area)[2], 1.0f);
+  EXPECT_FLOAT_EQ((*saved[0].area)[3], 1.0f);
+  EXPECT_FALSE(saved[1].area);
+  EXPECT_EQ(text.find("area="), text.rfind("area="));
+}
+
 // The entry that gives the draw its handling supplies the HUD parameters, and the projection load
 // tells apart two draws that share everything else.
 TEST(ElementsOverrideKeys, ResolvesHudParametersOfTheMatchingEntry)

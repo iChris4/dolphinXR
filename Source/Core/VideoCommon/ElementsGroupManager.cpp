@@ -23,6 +23,7 @@
 #include "VideoCommon/DrawDepth.h"
 #include "VideoCommon/RuntimeElementMatcher.h"
 #include "VideoCommon/VR/OverrideSuppression.h"
+#include "VideoCommon/XFMemory.h"
 
 namespace
 {
@@ -104,6 +105,26 @@ int ParseGroupedInt(const std::string& value)
   if (digits.empty() || digits == "-")
     return 0;
   return std::stoi(digits);
+}
+
+// "left,top,right,bottom" (the area key): unset unless all four values are there.
+std::optional<std::array<float, 4>> ParseArea(const std::string& value)
+{
+  std::array<float, 4> area{};
+  std::istringstream in(value);
+  in.imbue(std::locale::classic());
+  for (size_t i = 0; i < area.size(); ++i)
+  {
+    if (i > 0)
+    {
+      char comma = 0;
+      if (!(in >> comma) || comma != ',')
+        return std::nullopt;
+    }
+    if (!(in >> area[i]))
+      return std::nullopt;
+  }
+  return area;
 }
 
 bool ParseRuntimeElementSignatureField(ShaderHunter::RuntimeElementSignature* signature,
@@ -858,6 +879,8 @@ LoadElementGroupOverridesFromINIFile(const std::string& path)
       current.min_depth = std::stof(value);
     else if (key == "max_depth")
       current.max_depth = std::stof(value);
+    else if (key == "area")
+      current.area = ParseArea(value);
     else if (key == "units_per_meter" || key == "upm")
       current.units_per_meter = std::stof(value);
     else if (key == "screen_pane_depth")
@@ -1098,6 +1121,11 @@ void ElementsGroupManager::SaveOverridesToINI(const std::string& game_id,
       out << "min_depth=" << entry.min_depth << "\n";
     if (entry.max_depth > 0.0f)
       out << "max_depth=" << entry.max_depth << "\n";
+    if (entry.area)
+    {
+      const auto& a = *entry.area;
+      out << "area=" << a[0] << "," << a[1] << "," << a[2] << "," << a[3] << "\n";
+    }
     if (entry.handling == HandlingType::ScreenPane)
     {
       if (entry.screen_pane_depth != ScreenPaneDepthMode::Game)
@@ -2031,9 +2059,17 @@ bool ElementsGroupManager::DoesEntryBaseMatch(const ElementGroupOverride& entry,
   if (!DoesTextureFilterPass(draw, entry))
     return false;
 
-  // Last: it may read the draw's vertices back.
+  // Last: they may read the draw's vertices back. xfmem holds the draw's projection and viewport
+  // (VertexManagerBase::Flush).
   if (!DrawPassesDepthConstraints(draw.depth, entry.min_depth, entry.max_depth))
     return false;
+  if (entry.area &&
+      !DrawPassesAreaConstraint(draw.depth, *entry.area, xfmem.projection.rawProjection,
+                                xfmem.projection.type == ProjectionType::Perspective,
+                                xfmem.viewport.wd, xfmem.viewport.ht))
+  {
+    return false;
+  }
 
   return true;
 }

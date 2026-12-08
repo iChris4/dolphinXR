@@ -342,3 +342,67 @@ bool DrawPassesDepthConstraints(const DrawDepthSource* depth, float min_depth, f
     return false;
   return true;
 }
+
+DrawViewportArea ComputeDrawViewportArea(const DrawViewBounds& bounds,
+                                         const std::array<float, 6>& raw_projection,
+                                         bool perspective, float viewport_wd, float viewport_ht)
+{
+  DrawViewportArea area;
+  if (!bounds.valid || bounds.points.empty() || viewport_wd == 0.0f || viewport_ht == 0.0f)
+    return area;
+  const auto& p = raw_projection;
+  // A viewport coordinate is centre + NDC * half extent: NDC -1 is the top of a viewport whose
+  // half height is positive, its bottom when it is negative.
+  const float sign_x = viewport_wd > 0.0f ? 1.0f : -1.0f;
+  const float sign_y = viewport_ht > 0.0f ? 1.0f : -1.0f;
+  float left = std::numeric_limits<float>::infinity();
+  float top = std::numeric_limits<float>::infinity();
+  float right = -std::numeric_limits<float>::infinity();
+  float bottom = -std::numeric_limits<float>::infinity();
+  for (const auto& v : bounds.points)
+  {
+    float ndc_x;
+    float ndc_y;
+    if (perspective)
+    {
+      // GX: clip x = p0 x + p1 z, clip y = p2 y + p3 z, w = -z.
+      const float w = -v[2];
+      if (!(w > 0.0f))
+        return area;
+      ndc_x = (p[0] * v[0] + p[1] * v[2]) / w;
+      ndc_y = (p[2] * v[1] + p[3] * v[2]) / w;
+    }
+    else
+    {
+      ndc_x = p[0] * v[0] + p[1];
+      ndc_y = p[2] * v[1] + p[3];
+    }
+    const float x = (1.0f + sign_x * ndc_x) * 0.5f;
+    const float y = (1.0f + sign_y * ndc_y) * 0.5f;
+    if (!std::isfinite(x) || !std::isfinite(y))
+      return area;
+    left = std::min(left, x);
+    right = std::max(right, x);
+    top = std::min(top, y);
+    bottom = std::max(bottom, y);
+  }
+  area.box = {left, top, right, bottom};
+  area.valid = true;
+  return area;
+}
+
+bool DrawPassesAreaConstraint(const DrawDepthSource* depth, const std::array<float, 4>& area,
+                              const std::array<float, 6>& raw_projection, bool perspective,
+                              float viewport_wd, float viewport_ht)
+{
+  if (depth == nullptr)
+    return false;
+  const DrawViewportArea drawn = ComputeDrawViewportArea(depth->GetViewBounds(), raw_projection,
+                                                         perspective, viewport_wd, viewport_ht);
+  if (!drawn.valid)
+    return false;
+  // A vertex on the area's edge is inside it.
+  constexpr float EDGE = 1.0e-3f;
+  return drawn.box[0] >= area[0] - EDGE && drawn.box[1] >= area[1] - EDGE &&
+         drawn.box[2] <= area[2] + EDGE && drawn.box[3] <= area[3] + EDGE;
+}

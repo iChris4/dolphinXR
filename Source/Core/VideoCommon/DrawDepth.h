@@ -148,3 +148,24 @@ private:
 // is set, without reading the vertices. When one is set, false unless the draw's depth is known
 // and every vertex is within it: a draw whose depth cannot be read does not match.
 bool DrawPassesDepthConstraints(const DrawDepthSource* depth, float min_depth, float max_depth);
+
+// Where a draw's sampled vertices land in its viewport: {left, top, right, bottom} as fractions
+// of the viewport (0, 0 its top-left corner, 1, 1 its bottom-right). `raw_projection` is
+// xfmem.projection.rawProjection, `viewport_wd` / `viewport_ht` the viewport's half extents
+// (negative when the axis is flipped, as GX's ht usually is). Not valid without view bounds or
+// when a vertex is at or behind a perspective camera.
+struct DrawViewportArea
+{
+  std::array<float, 4> box{};
+  bool valid = false;
+};
+DrawViewportArea ComputeDrawViewportArea(const DrawViewBounds& bounds,
+                                         const std::array<float, 6>& raw_projection,
+                                         bool perspective, float viewport_wd, float viewport_ht);
+
+// The `area` rule of the VR overrides: the draw's vertices all lie within `area` {left, top,
+// right, bottom}, fractions of its viewport (letterbox bars drawn as quads, apart from a quad
+// that covers the frame). A draw whose vertices cannot be read does not match.
+bool DrawPassesAreaConstraint(const DrawDepthSource* depth, const std::array<float, 4>& area,
+                              const std::array<float, 6>& raw_projection, bool perspective,
+                              float viewport_wd, float viewport_ht);

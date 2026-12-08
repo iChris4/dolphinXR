@@ -384,3 +384,63 @@ TEST(DrawDepth, SourceDerivesDepthFromViewBounds)
   EXPECT_FALSE(DrawDepthSource().GetViewBounds().valid);
   EXPECT_FALSE(DrawDepthSource().Get().valid);
 }
+
+TEST(DrawDepth, ViewportAreaOfAnOrthographicBar)
+{
+  // Beyond Good & Evil's bottom bar: x 0..1, y 0..0.13 in an orthographic 0..1 / 1..0 projection
+  // (NDC = 2 x - 1, 2 y - 1) and a viewport whose half height is negative (Y down).
+  DrawViewBounds bounds;
+  bounds.points = {{0, 0, 0}, {1, 0, 0}, {0, 0.13f, 0}, {1, 0.13f, 0}};
+  bounds.valid = true;
+  const std::array<float, 6> ortho = {2.0f, -1.0f, 2.0f, -1.0f, -1.0f, 0.0f};
+  const DrawViewportArea area = ComputeDrawViewportArea(bounds, ortho, false, 320.0f, -224.0f);
+  ASSERT_TRUE(area.valid);
+  EXPECT_NEAR(area.box[0], 0.0f, 1e-6f);
+  EXPECT_NEAR(area.box[1], 0.87f, 1e-6f);
+  EXPECT_NEAR(area.box[2], 1.0f, 1e-6f);
+  EXPECT_NEAR(area.box[3], 1.0f, 1e-6f);
+
+  // Flipped viewport: the same bar is at the top.
+  const DrawViewportArea flipped = ComputeDrawViewportArea(bounds, ortho, false, 320.0f, 224.0f);
+  ASSERT_TRUE(flipped.valid);
+  EXPECT_NEAR(flipped.box[1], 0.0f, 1e-6f);
+  EXPECT_NEAR(flipped.box[3], 0.13f, 1e-6f);
+}
+
+TEST(DrawDepth, ViewportAreaOfAPerspectiveDraw)
+{
+  // A square 1 unit across, 4 units in front of a camera of x and y scale 2, no offset: NDC
+  // +-0.25, the middle half of the viewport.
+  DrawViewBounds bounds;
+  bounds.points = {{-0.5f, -0.5f, -4}, {0.5f, 0.5f, -4}};
+  bounds.valid = true;
+  const std::array<float, 6> persp = {2.0f, 0.0f, 2.0f, 0.0f, -1.0f, -0.1f};
+  const DrawViewportArea area = ComputeDrawViewportArea(bounds, persp, true, 320.0f, -240.0f);
+  ASSERT_TRUE(area.valid);
+  EXPECT_NEAR(area.box[0], 0.375f, 1e-6f);
+  EXPECT_NEAR(area.box[1], 0.375f, 1e-6f);
+  EXPECT_NEAR(area.box[2], 0.625f, 1e-6f);
+  EXPECT_NEAR(area.box[3], 0.625f, 1e-6f);
+
+  // A vertex behind the camera: no area.
+  bounds.points.push_back({0, 0, 1});
+  EXPECT_FALSE(ComputeDrawViewportArea(bounds, persp, true, 320.0f, -240.0f).valid);
+}
+
+TEST(DrawDepth, AreaConstraintRule)
+{
+  const PortableVertexDeclaration decl = MakeDecl(12, 0, 3);
+  Matrices matrices{};
+  SetMatrix(matrices, 0, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+  // A bar along the bottom (y 0..0.13) and a quad over the whole frame.
+  const std::vector<u8> bar =
+      MakeBuffer(decl, {{0, 0, 0}, {1, 0, 0}, {0, 0.13f, 0}, {1, 0.13f, 0}});
+  const std::vector<u8> full = MakeBuffer(decl, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+  const DrawDepthSource bar_source(bar.data(), 4, 12, &decl, matrices.data(), 0);
+  const DrawDepthSource full_source(full.data(), 4, 12, &decl, matrices.data(), 0);
+  const std::array<float, 6> ortho = {2.0f, -1.0f, 2.0f, -1.0f, -1.0f, 0.0f};
+  const std::array<float, 4> bottom = {0.0f, 0.85f, 1.0f, 1.0f};
+  EXPECT_TRUE(DrawPassesAreaConstraint(&bar_source, bottom, ortho, false, 320.0f, -224.0f));
+  EXPECT_FALSE(DrawPassesAreaConstraint(&full_source, bottom, ortho, false, 320.0f, -224.0f));
+  EXPECT_FALSE(DrawPassesAreaConstraint(nullptr, bottom, ortho, false, 320.0f, -224.0f));
+}
