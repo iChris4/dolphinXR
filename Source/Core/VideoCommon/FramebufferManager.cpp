@@ -1330,9 +1330,13 @@ bool FramebufferManager::CreateReadbackFramebuffer()
 {
   if (GetEFBScale() != 1)
   {
+    // One layer per EFB layer: with a stereo EFB the copy pipeline's geometry shader writes every
+    // layer, and a write past the last layer lands in whatever memory follows the texture (on
+    // Adreno, the start of another texture). The readback only reads layer 0.
     const TextureConfig color_config(IsUsingTiledEFBCache() ? m_efb_cache_tile_size : EFB_WIDTH,
                                      IsUsingTiledEFBCache() ? m_efb_cache_tile_size : EFB_HEIGHT, 1,
-                                     1, 1, GetEFBColorFormat(), AbstractTextureFlag_RenderTarget,
+                                     GetEFBLayers(), 1, GetEFBColorFormat(),
+                                     AbstractTextureFlag_RenderTarget,
                                      AbstractTextureType::Texture_2DArray);
     m_efb_color_cache.texture = g_gfx->CreateTexture(color_config, "EFB color cache");
     if (!m_efb_color_cache.texture)
@@ -1354,7 +1358,7 @@ bool FramebufferManager::CreateReadbackFramebuffer()
   {
     const TextureConfig depth_config(IsUsingTiledEFBCache() ? m_efb_cache_tile_size : EFB_WIDTH,
                                      IsUsingTiledEFBCache() ? m_efb_cache_tile_size : EFB_HEIGHT, 1,
-                                     1, 1, GetEFBDepthCopyFormat(),
+                                     GetEFBLayers(), 1, GetEFBDepthCopyFormat(),
                                      AbstractTextureFlag_RenderTarget,
                                      AbstractTextureType::Texture_2DArray);
     m_efb_depth_cache.texture = g_gfx->CreateTexture(depth_config, "EFB depth cache");
