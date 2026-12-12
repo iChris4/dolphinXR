@@ -2412,6 +2412,7 @@ void OpenXRManager::ResetInputActionsStateUnlessPolling()
 
 void OpenXRManager::ResetMenuGate()
 {
+  HideOSDLayer();
   if (m_menu_gate.input.open)
     HideMenuLayer();
   // Keep the open serial counting up across resets so a stale SetMenuLayer can never match.
@@ -2593,6 +2594,28 @@ void OpenXRManager::SetMenuLayer(const MenuLayerDesc& layer, uint32_t open_seria
   m_menu_beams = layer.beams;
   m_menu_beam_count =
       std::min<uint32_t>(layer.beam_count, static_cast<uint32_t>(m_menu_beams.size()));
+}
+
+void OpenXRManager::SetOSDLayer(const MenuLayerDesc& layer)
+{
+  std::lock_guard lock(m_menu_layer_mutex);
+  m_osd_layer = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+  m_osd_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+  m_osd_layer.space = m_reference_space;
+  m_osd_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+  m_osd_layer.pose = layer.pose;
+  m_osd_layer.size = layer.size;
+  m_osd_layer.subImage.swapchain = layer.swapchain;
+  m_osd_layer.subImage.imageArrayIndex = 0;
+  m_osd_layer.subImage.imageRect.offset = {0, 0};
+  m_osd_layer.subImage.imageRect.extent = layer.image_size;
+  m_osd_layer_visible = layer.swapchain != XR_NULL_HANDLE;
+}
+
+void OpenXRManager::HideOSDLayer()
+{
+  std::lock_guard lock(m_menu_layer_mutex);
+  m_osd_layer_visible = false;
 }
 
 void OpenXRManager::HideMenuLayer()
@@ -3424,6 +3447,8 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
   // The in-game VR menu panel composites last, over the game. Copied under its lock: this runs
   // on the pacing thread, the video thread or the Android submit worker.
   XrCompositionLayerQuad menu_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  XrCompositionLayerQuad osd_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  bool show_osd_layer = false;
   std::optional<XrCompositionLayerQuad> menu_handle;
   std::array<XrCompositionLayerQuad, 2> menu_beams{};
   uint32_t menu_beam_count = 0;
@@ -3431,6 +3456,9 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
   {
     std::lock_guard lock(m_menu_layer_mutex);
     show_menu_layer = m_menu_layer_visible;
+    show_osd_layer = m_osd_layer_visible;
+    if (show_osd_layer)
+      osd_layer = m_osd_layer;
     if (show_menu_layer)
     {
       menu_layer = m_menu_layer;
@@ -3452,6 +3480,8 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
         reinterpret_cast<XrCompositionLayerBaseHeader*>(&m_fb_passthrough_composition_layer));
   }
   submit_layers.insert(submit_layers.end(), layers.begin(), layers.end());
+  if (show_osd_layer && !show_menu_layer)
+    submit_layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&osd_layer));
   if (show_menu_layer)
   {
     submit_layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&menu_layer));

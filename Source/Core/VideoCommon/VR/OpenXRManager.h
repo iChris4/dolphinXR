@@ -437,6 +437,9 @@ public:
   // Video thread, once a panel image was released: show it at this placement. Ignored when the
   // menu closed or reopened since `open_serial` was read from the input snapshot.
   void SetMenuLayer(const MenuLayerDesc& layer, uint32_t open_serial);
+  // A brief OSD overlay uses the menu swapchain while the menu is closed.
+  void SetOSDLayer(const MenuLayerDesc& layer);
+  void HideOSDLayer();
   // Removes the panel from the submitted frames. Any thread.
   void HideMenuLayer();
   // Open or close the menu from the UI (Close button) or debug hooks. Any thread; applied by
@@ -1093,6 +1096,8 @@ private:
   bool m_menu_layer_visible = false;
   uint32_t m_menu_layer_serial = 0;
   XrCompositionLayerQuad m_menu_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  bool m_osd_layer_visible = false;
+  XrCompositionLayerQuad m_osd_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
   std::optional<XrCompositionLayerQuad> m_menu_handle;
   std::array<XrCompositionLayerQuad, 2> m_menu_beams{};
   uint32_t m_menu_beam_count = 0;
