@@ -865,6 +865,7 @@ if(WIN32)
     videod3d12
     setupapi.lib
     iphlpapi.lib
+    winmm.lib
   )
   target_compile_definitions(core PRIVATE "-D_WINSOCK_DEPRECATED_NO_WARNINGS")
 elseif(APPLE)

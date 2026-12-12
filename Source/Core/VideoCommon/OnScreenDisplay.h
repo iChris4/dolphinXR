@@ -12,6 +12,8 @@
 
 #include "VideoCommon/Assets/CustomTextureData.h"
 
+class AbstractTexture;
+
 namespace OSD
 {
 enum class MessageType
@@ -49,6 +51,17 @@ void AddTypedMessage(MessageType type, std::string message, u32 ms = Duration::S
 // Draw the current messages on the screen. Only call once per frame.
 void DrawMessages();
 void ClearMessages();
+
+struct HeadsetMessage
+{
+  std::string text;
+  u32 color;
+  std::shared_ptr<AbstractTexture> texture;
+  u32 icon_width = 0;
+  u32 icon_height = 0;
+};
+// A text snapshot for the headset overlay; no graphics resources cross threads.
+std::vector<HeadsetMessage> GetHeadsetMessages();
 
 void SetObscuredPixelsLeft(int width);
 void SetObscuredPixelsTop(int height);

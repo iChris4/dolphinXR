@@ -41,6 +41,11 @@
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoEvents.h"
 
+#ifdef _WIN32
+#include <Windows.h>
+#include <mmsystem.h>
+#endif
+
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
 #include <libloaderapi.h>
 #include <rcheevos/include/rc_client_raintegration.h>
@@ -50,7 +55,12 @@
 #ifdef ANDROID
 static const Common::HttpRequest::Headers USER_AGENT_HEADER = {
     {"User-Agent", Common::GetUserAgentStr() + " (Android)"}};
-#else   // ANDROID
+#elif defined(_WIN32)
+// This v0.6 fork is based on Dolphin 2609-1224. A local Git build otherwise reports its
+// fork commit hash, which RetroAchievements rejects as an unsupported client version.
+static const Common::HttpRequest::Headers USER_AGENT_HEADER = {
+    {"User-Agent", "Dolphin/2609-1224"}};
+#else
 static const Common::HttpRequest::Headers USER_AGENT_HEADER = {
     {"User-Agent", Common::GetUserAgentStr()}};
 #endif  // ANDROID
@@ -1117,6 +1127,9 @@ void AchievementManager::DisplayWelcomeMessage()
     ERROR_LOG_FMT(ACHIEVEMENTS, "Attempting to welcome player to game not running.");
     return;
   }
+  if (const auto* user = rc_client_get_user_info(m_client))
+    OSD::AddMessage(fmt::format("RetroAchievements: signed in as {}", user->display_name),
+                    OSD::Duration::VERY_LONG, color);
   OSD::AddMessage(info->title, OSD::Duration::VERY_LONG, OSD::Color::GREEN);
   rc_client_user_game_summary_t summary;
   rc_client_get_user_game_summary(m_client, &summary);
@@ -1148,6 +1161,12 @@ void AchievementManager::HandleAchievementTriggeredEvent(const rc_client_event_t
                   (rc_client_get_hardcore_enabled(instance.m_client)) ? OSD::Color::YELLOW :
                                                                         OSD::Color::CYAN,
                   &instance.GetAchievementBadge(client_event->achievement->id, false));
+#ifdef _WIN32
+  const std::string sound_path = File::GetSysDirectory() + DIR_SEP + RESOURCES_DIR + DIR_SEP +
+                                 "RAUnlock.wav";
+  PlaySoundW(UTF8ToWString(sound_path).c_str(), nullptr,
+             SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+#endif
   instance.update_event.Trigger(UpdatedItems{.achievements = {client_event->achievement->id}});
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
   switch (rc_client_raintegration_get_achievement_state(instance.m_client,

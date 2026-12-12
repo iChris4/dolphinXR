@@ -87,6 +87,7 @@ private:
   uint32_t BuildBeams(const Common::VR::OpenXRInputSnapshot& snapshot, XrSwapchain swapchain,
                       std::array<XrCompositionLayerQuad, 2>* beams) const;
   void DrawMenu(VRMenuContext& context);
+  void DrawHeadsetOSD(VideoCommon::OnScreenUI* osd);
   void DrawAlerts();
   void DrawPointers() const;
 
