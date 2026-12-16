@@ -1443,6 +1443,27 @@ bool SameScale(const Affine& a, const Affine& b)
   return true;
 }
 
+// Whether two one-matrix transforms point each axis alike, within about 10 degrees (the axes'
+// directions; SameScale compares their lengths). An axis both flatten to nothing is skipped.
+// Sonic Adventure 2's Meteor Herd draws the wall around its arena as one mesh four times, a quarter
+// turn apart about one origin: each quarter is in place with all four by its translation.
+bool SameOrientation(const Affine& a, const Affine& b)
+{
+  constexpr float MIN_COS = 0.985f;
+  for (size_t c = 0; c < 3; ++c)
+  {
+    const float sa = std::hypot(a[c], a[4 + c], a[8 + c]);
+    const float sb = std::hypot(b[c], b[4 + c], b[8 + c]);
+    if (sa == 0.0f && sb == 0.0f)
+      continue;
+    const float dot = a[c] * b[c] + a[4 + c] * b[4 + c] + a[8 + c] * b[8 + c];
+    // NaN fails.
+    if (!(sa > 0.0f && sb > 0.0f && dot >= MIN_COS * sa * sb))
+      return false;
+  }
+  return true;
+}
+
 // How far apart two draws are, for pairing look-alike draws; infinity when they cannot pair.
 // same_scale: one-matrix draws pair only when their matrices scale each axis alike (SameScale):
 // the passes that pair another mesh or material. Chibi-Robo's drawer fronts and their knobs share
@@ -1465,6 +1486,8 @@ double EntryDistance(const MatchEntry& previous, const MatchEntry& current,
   if (!gate.Allows(Translation(from), Translation(current.transform)))
     return std::numeric_limits<double>::infinity();
   if (same_scale && !SameScale(previous.transform, current.transform))
+    return std::numeric_limits<double>::infinity();
+  if (gate.same_orientation && !SameOrientation(from, current.transform))
     return std::numeric_limits<double>::infinity();
   return AffineDistanceSquared(from, current.transform);
 }
@@ -1814,9 +1837,10 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
     Close,
     Full
   };
-  // In place: within float noise of the expected place.
+  // In place: within float noise of the expected place, its axes turned the same way (look-alikes
+  // drawn a quarter turn apart about one origin are each in place with all of them).
   constexpr float IN_PLACE = 1.0e-5f;
-  const TranslationGate in_place{gate.base * IN_PLACE, IN_PLACE};
+  const TranslationGate in_place{gate.base * IN_PLACE, IN_PLACE, true};
   const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
   // The one-matrix draws that have one of the other frame in place, the only ones in that phase
   // (the draws sorted by x, a few compared each): the passes over every draw cost a third more
@@ -1859,7 +1883,8 @@ std::vector<s32> MatchFrames(std::span<const MatchEntry> previous,
       for (auto it = first; it != last; ++it)
       {
         const MatchEntry& e = previous[it->second];
-        if (in_place.Allows(Translation(e.has_prediction ? e.predicted : e.transform), t))
+        const Affine& from = e.has_prediction ? e.predicted : e.transform;
+        if (in_place.Allows(Translation(from), t) && SameOrientation(from, current[c].transform))
         {
           current_in_place[c] = true;
           previous_in_place[it->second] = true;

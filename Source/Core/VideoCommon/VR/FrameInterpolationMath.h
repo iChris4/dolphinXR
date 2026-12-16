@@ -29,6 +29,9 @@ struct TranslationGate
 {
   float base = 1500.0f;
   float relative = 0.25f;
+  // MatchFrames' in-place phase: a one-matrix draw that turned an axis by more than about 10
+  // degrees is not in place either (SameOrientation).
+  bool same_orientation = false;
   bool Allows(const std::array<float, 3>& previous, const std::array<float, 3>& current) const;
 };
 
