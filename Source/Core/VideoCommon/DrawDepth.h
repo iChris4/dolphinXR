@@ -68,6 +68,19 @@ DrawDepthRange ComputeDrawDepthRange(const u8* vertices, u32 count, u32 stride,
                                      const float* pos_matrices, u32 shared_matrix_index,
                                      u32 max_samples = DRAW_DEPTH_MAX_SAMPLES);
 
+// Whether the vertices ComputeDrawDepthRange reads are all `min_depth` to `max_depth` from the
+// camera (a limit <= 0 is unset): the result of testing its range, but the vertices are read only
+// up to the first one outside. A level's draw tested against a HUD's few units costs one vertex,
+// not 256; a rule that matches a game's whole scene by its projection tests every draw of the
+// frame. A vertex whose depth is NaN is left out, as the range leaves it out; false when none has
+// a depth. `full_range` receives the range when every vertex was read, and is left alone
+// otherwise.
+bool DrawDepthIsWithin(const u8* vertices, u32 count, u32 stride,
+                       const PortableVertexDeclaration& decl, const float* pos_matrices,
+                       u32 shared_matrix_index, float min_depth, float max_depth,
+                       DrawDepthRange* full_range = nullptr,
+                       u32 max_samples = DRAW_DEPTH_MAX_SAMPLES);
+
 // The same vertices and sampling, for their distance from the camera.
 DrawDistanceRange ComputeDrawDistanceRange(const u8* vertices, u32 count, u32 stride,
                                            const PortableVertexDeclaration& decl,
@@ -104,6 +117,10 @@ public:
                   const float* pos_matrices, u32 shared_matrix_index);
 
   const DrawDepthRange& Get() const;
+  // Whether Get()'s range is within the limits (DrawDepthIsWithin): from the range when it is
+  // known, else from the vertices up to the first one outside. The range is kept when this read
+  // them all.
+  bool IsWithin(float min_depth, float max_depth) const;
   // The depth range from at most DRAW_DISTANCE_MAX_SAMPLES vertices (Get()'s when it was read
   // already), computed on first use too.
   const DrawDepthRange& GetFew() const;
@@ -146,7 +163,8 @@ private:
 
 // The min_depth / max_depth rule of the VR overrides (a value <= 0 is unset). True when neither
 // is set, without reading the vertices. When one is set, false unless the draw's depth is known
-// and every vertex is within it: a draw whose depth cannot be read does not match.
+// and every vertex is within it: a draw whose depth cannot be read does not match, nor does one
+// whose vertices all have a NaN depth (a position matrix the game left unset).
 bool DrawPassesDepthConstraints(const DrawDepthSource* depth, float min_depth, float max_depth);
 
 // Where a draw's sampled vertices land in its viewport: {left, top, right, bottom} as fractions

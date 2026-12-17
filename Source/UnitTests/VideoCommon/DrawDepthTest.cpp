@@ -305,6 +305,144 @@ TEST(DrawDepth, ConstraintRule)
   EXPECT_FALSE(DrawPassesDepthConstraints(&source, 2.0f, 6.0f));
 }
 
+TEST(DrawDepth, IsWithinStopsAtTheFirstVertexOutside)
+{
+  const PortableVertexDeclaration decl = MakeDecl(12, 0, 3);
+  const Matrices matrices = Identity();
+  // A level's draw against a HUD's limits: its first vertex is outside.
+  std::vector<u8> buffer = MakeBuffer(decl, {{0, 0, -300}, {0, 0, -1}, {0, 0, -2}});
+  DrawDepthRange range;
+  EXPECT_FALSE(
+      DrawDepthIsWithin(buffer.data(), 3, 12, decl, matrices.data(), 0, 0.5f, 5.0f, &range));
+  // The other vertices were not read: there is no range.
+  EXPECT_FALSE(range.valid);
+
+  // Nor does the source keep one: Get() reads the vertices as they are then.
+  const DrawDepthSource source(buffer.data(), 3, 12, &decl, matrices.data(), 0);
+  EXPECT_FALSE(DrawPassesDepthConstraints(&source, 0.5f, 5.0f));
+  const float z = -900.0f;
+  std::memcpy(buffer.data() + 2 * 12 + 8, &z, sizeof(z));
+  EXPECT_FLOAT_EQ(source.Get().max, 900.0f);
+  EXPECT_FLOAT_EQ(source.Get().min, 1.0f);
+  // With the range known, the rule uses it.
+  EXPECT_TRUE(DrawPassesDepthConstraints(&source, 1.0f, 900.0f));
+  EXPECT_FALSE(DrawPassesDepthConstraints(&source, 1.0f, 899.0f));
+}
+
+TEST(DrawDepth, IsWithinKeepsTheRangeItReadWhole)
+{
+  const PortableVertexDeclaration decl = MakeDecl(12, 0, 3);
+  const Matrices matrices = Identity();
+  std::vector<u8> buffer = MakeBuffer(decl, {{0, 0, -1}, {0, 0, -2}, {0, 0, -1.5f}});
+  DrawDepthRange range;
+  EXPECT_TRUE(
+      DrawDepthIsWithin(buffer.data(), 3, 12, decl, matrices.data(), 0, 0.5f, 5.0f, &range));
+  ASSERT_TRUE(range.valid);
+  EXPECT_FLOAT_EQ(range.min, 1.0f);
+  EXPECT_FLOAT_EQ(range.max, 2.0f);
+
+  const DrawDepthSource source(buffer.data(), 3, 12, &decl, matrices.data(), 0);
+  EXPECT_TRUE(DrawPassesDepthConstraints(&source, 0.5f, 5.0f));
+  // The vertices are not read again.
+  const float z = -900.0f;
+  std::memcpy(buffer.data() + 8, &z, sizeof(z));
+  EXPECT_FLOAT_EQ(source.Get().max, 2.0f);
+  EXPECT_TRUE(DrawPassesDepthConstraints(&source, 0.5f, 5.0f));
+}
+
+TEST(DrawDepth, IsWithinAgreesWithTheRange)
+{
+  const PortableVertexDeclaration decl = MakeDecl(16, 4, 3, 0);
+  Matrices matrices = Identity();
+  SetZRow(matrices, 3, 0, 0, 2, 0);
+  SetZRow(matrices, 6, 0, 0, 1, -3);
+  // A small generator: the test must not depend on the platform's.
+  u32 seed = 12345;
+  const auto next = [&seed] {
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) & 0xffff;
+  };
+  const float limits[] = {0.0f, 0.5f, 2.0f, 5.0f, 20.0f};
+  for (int draw = 0; draw < 400; ++draw)
+  {
+    const u32 count = 1 + next() % 40;
+    std::vector<Vertex> vertices(count);
+    const float centre = static_cast<float>(next() % 12);
+    for (Vertex& vertex : vertices)
+    {
+      vertex = {0.0f, 0.0f, -(centre + static_cast<float>(next() % 300) / 100.0f),
+                (next() % 3) * 3};
+    }
+    const std::vector<u8> buffer = MakeBuffer(decl, vertices);
+    // Small draws are read whole, big ones sampled.
+    const u32 max_samples = draw % 2 ? DRAW_DEPTH_MAX_SAMPLES : 8;
+    const DrawDepthRange range = Compute(decl, buffer, count, matrices, 0, max_samples);
+    ASSERT_TRUE(range.valid);
+    for (const float min_depth : limits)
+    {
+      for (const float max_depth : limits)
+      {
+        const bool expected = (max_depth <= 0.0f || range.max <= max_depth) &&
+                              (min_depth <= 0.0f || range.min >= min_depth);
+        DrawDepthRange full;
+        EXPECT_EQ(DrawDepthIsWithin(buffer.data(), count, decl.stride, decl, matrices.data(), 0,
+                                    min_depth, max_depth, &full, max_samples),
+                  expected)
+            << "draw " << draw << " limits " << min_depth << " " << max_depth;
+        if (expected)
+        {
+          ASSERT_TRUE(full.valid);
+          EXPECT_EQ(full.min, range.min);
+          EXPECT_EQ(full.max, range.max);
+          EXPECT_EQ(full.sampled, range.sampled);
+        }
+      }
+    }
+  }
+}
+
+TEST(DrawDepth, NaNDepthsDoNotMatch)
+{
+  const PortableVertexDeclaration decl = MakeDecl(12, 0, 3);
+  Matrices matrices = Identity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  // A position matrix the game left unset: every depth is NaN, and the range is +inf to -inf.
+  SetZRow(matrices, 0, 0, 0, 1, nan);
+  const std::vector<u8> buffer = MakeBuffer(decl, {{0, 0, -1}, {0, 0, -2}});
+  EXPECT_FALSE(DrawDepthIsWithin(buffer.data(), 2, 12, decl, matrices.data(), 0, 0.5f, 5.0f));
+  EXPECT_FALSE(DrawDepthIsWithin(buffer.data(), 2, 12, decl, matrices.data(), 0, 0.0f, 5.0f));
+  EXPECT_FALSE(DrawDepthIsWithin(buffer.data(), 2, 12, decl, matrices.data(), 0, 0.5f, 0.0f));
+  const DrawDepthSource fresh(buffer.data(), 2, 12, &decl, matrices.data(), 0);
+  EXPECT_FALSE(DrawPassesDepthConstraints(&fresh, 0.5f, 5.0f));
+  // The same from a range read before (the agent's capture reads it for every draw).
+  const DrawDepthSource read(buffer.data(), 2, 12, &decl, matrices.data(), 0);
+  EXPECT_TRUE(read.Get().valid);
+  EXPECT_FALSE(DrawPassesDepthConstraints(&read, 0.5f, 5.0f));
+
+  // One vertex without a depth among others: it is left out, as the range leaves it out.
+  matrices = Identity();
+  const std::vector<u8> mixed = MakeBuffer(decl, {{0, 0, -1}, {0, 0, nan}, {0, 0, -2}});
+  EXPECT_TRUE(DrawDepthIsWithin(mixed.data(), 3, 12, decl, matrices.data(), 0, 0.5f, 5.0f));
+  EXPECT_FALSE(DrawDepthIsWithin(mixed.data(), 3, 12, decl, matrices.data(), 0, 1.5f, 5.0f));
+  const DrawDepthSource mixed_read(mixed.data(), 3, 12, &decl, matrices.data(), 0);
+  EXPECT_FLOAT_EQ(mixed_read.Get().max, 2.0f);
+  EXPECT_TRUE(DrawPassesDepthConstraints(&mixed_read, 0.5f, 5.0f));
+}
+
+TEST(DrawDepth, IsWithinNeedsReadableVertices)
+{
+  const Matrices matrices = Identity();
+  PortableVertexDeclaration decl = MakeDecl(12, 0, 3);
+  const std::vector<u8> buffer = MakeBuffer(decl, {{0, 0, -1}});
+  EXPECT_FALSE(DrawDepthIsWithin(buffer.data(), 0, 12, decl, matrices.data(), 0, 0.5f, 5.0f));
+  EXPECT_FALSE(DrawDepthIsWithin(nullptr, 1, 12, decl, matrices.data(), 0, 0.5f, 5.0f));
+  decl.position.type = ComponentFormat::Short;
+  DrawDepthRange range;
+  EXPECT_FALSE(
+      DrawDepthIsWithin(buffer.data(), 1, 12, decl, matrices.data(), 0, 0.5f, 5.0f, &range));
+  EXPECT_FALSE(range.valid);
+}
+
 TEST(DrawDepth, ViewBounds)
 {
   const PortableVertexDeclaration decl = MakeDecl(12, 0, 3);

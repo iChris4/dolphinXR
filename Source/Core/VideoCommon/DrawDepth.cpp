@@ -9,15 +9,27 @@
 
 #include "VideoCommon/NativeVertexFormat.h"
 
+namespace
+{
+enum class VisitResult
+{
+  // The format has no usable position or matrix index: no vertex was visited.
+  Unreadable,
+  // visit returned false: the vertices after that one were not read.
+  Stopped,
+  Completed,
+};
+}  // namespace
+
 // Calls visit(position, matrix) for at most max_samples vertices (evenly spread, the last one
-// always included), with the vertex's float position and its 3x4 row-major position matrix.
-// Returns false, without visiting any, when the format has no usable position or matrix index;
-// `sampled` tells whether only some vertices were visited.
+// always included), with the vertex's float position and its 3x4 row-major position matrix, until
+// it returns false. `sampled` tells whether only some vertices are visited; it is set when the
+// visit completes.
 template <typename Visit>
-static bool VisitSampledVertices(const u8* vertices, u32 count, u32 stride,
-                                 const PortableVertexDeclaration& decl, const float* pos_matrices,
-                                 u32 shared_matrix_index, u32 max_samples, bool* sampled,
-                                 Visit&& visit)
+static VisitResult VisitSampledVerticesWhile(const u8* vertices, u32 count, u32 stride,
+                                             const PortableVertexDeclaration& decl,
+                                             const float* pos_matrices, u32 shared_matrix_index,
+                                             u32 max_samples, bool* sampled, Visit&& visit)
 {
   const AttributeFormat& position = decl.position;
   if (vertices == nullptr || pos_matrices == nullptr || count == 0 || stride == 0 ||
@@ -25,13 +37,13 @@ static bool VisitSampledVertices(const u8* vertices, u32 count, u32 stride,
       (position.components != 2 && position.components != 3) || position.offset < 0 ||
       static_cast<u32>(position.offset) + position.components * sizeof(float) > stride)
   {
-    return false;
+    return VisitResult::Unreadable;
   }
   const bool per_vertex_matrix = decl.posmtx.enable;
   if (per_vertex_matrix &&
       (decl.posmtx.offset < 0 || static_cast<u32>(decl.posmtx.offset) + sizeof(u32) > stride))
   {
-    return false;
+    return VisitResult::Unreadable;
   }
 
   const auto matrix = [pos_matrices](u32 matrix_index) {
@@ -49,15 +61,49 @@ static bool VisitSampledVertices(const u8* vertices, u32 count, u32 stride,
       std::memcpy(&matrix_index, vertex + decl.posmtx.offset, sizeof(matrix_index));
       m = matrix(matrix_index);
     }
-    visit(p, m);
+    return visit(p, m);
   };
 
   const u32 step = count <= max_samples ? 1 : (count + max_samples - 1) / max_samples;
   for (u32 i = 0; i < count; i += step)
-    visit_vertex(i);
-  if ((count - 1) % step != 0)
-    visit_vertex(count - 1);
+  {
+    if (!visit_vertex(i))
+      return VisitResult::Stopped;
+  }
+  if ((count - 1) % step != 0 && !visit_vertex(count - 1))
+    return VisitResult::Stopped;
   *sampled = step > 1;
+  return VisitResult::Completed;
+}
+
+// The same, for every sampled vertex. Returns false, without visiting any, when the format has no
+// usable position or matrix index.
+template <typename Visit>
+static bool VisitSampledVertices(const u8* vertices, u32 count, u32 stride,
+                                 const PortableVertexDeclaration& decl, const float* pos_matrices,
+                                 u32 shared_matrix_index, u32 max_samples, bool* sampled,
+                                 Visit&& visit)
+{
+  return VisitSampledVerticesWhile(vertices, count, stride, decl, pos_matrices, shared_matrix_index,
+                                   max_samples, sampled, [&visit](const float* p, const float* m) {
+                                     visit(p, m);
+                                     return true;
+                                   }) == VisitResult::Completed;
+}
+
+// The min_depth / max_depth rule on a known range (a limit <= 0 is unset).
+static bool DepthRangeIsWithin(const DrawDepthRange& range, float min_depth, float max_depth)
+{
+  if (!range.valid)
+    return false;
+  // No vertex had a depth (each one was NaN, which min and max leave out): min is still +inf and
+  // max -inf, and would pass any limit.
+  if (!(range.min <= range.max))
+    return false;
+  if (max_depth > 0.0f && !(range.max <= max_depth))
+    return false;
+  if (min_depth > 0.0f && !(range.min >= min_depth))
+    return false;
   return true;
 }
 
@@ -85,6 +131,37 @@ DrawDepthRange ComputeDrawDepthRange(const u8* vertices, u32 count, u32 stride,
   range.max = max;
   range.valid = true;
   return range;
+}
+
+bool DrawDepthIsWithin(const u8* vertices, u32 count, u32 stride,
+                       const PortableVertexDeclaration& decl, const float* pos_matrices,
+                       u32 shared_matrix_index, float min_depth, float max_depth,
+                       DrawDepthRange* full_range, u32 max_samples)
+{
+  const bool has_min = min_depth > 0.0f;
+  const bool has_max = max_depth > 0.0f;
+  DrawDepthRange range;
+  float min = std::numeric_limits<float>::infinity();
+  float max = -std::numeric_limits<float>::infinity();
+  // The same expression and the same min and max as ComputeDrawDepthRange. A NaN depth compares
+  // false with both limits and goes on, as min and max leave it out.
+  const auto visit = [&](const float* p, const float* m) {
+    const float depth = -(m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]);
+    min = std::min(min, depth);
+    max = std::max(max, depth);
+    return !((has_max && depth > max_depth) || (has_min && depth < min_depth));
+  };
+  if (VisitSampledVerticesWhile(vertices, count, stride, decl, pos_matrices, shared_matrix_index,
+                                max_samples, &range.sampled, visit) != VisitResult::Completed)
+  {
+    return false;
+  }
+  range.min = min;
+  range.max = max;
+  range.valid = true;
+  if (full_range)
+    *full_range = range;
+  return DepthRangeIsWithin(range, min_depth, max_depth);
 }
 
 DrawDistanceRange ComputeDrawDistanceRange(const u8* vertices, u32 count, u32 stride,
@@ -218,6 +295,24 @@ const DrawDepthRange& DrawDepthSource::Get() const
   return m_range;
 }
 
+bool DrawDepthSource::IsWithin(float min_depth, float max_depth) const
+{
+  if (m_computed)
+    return DepthRangeIsWithin(m_range, min_depth, max_depth);
+  if (m_decl == nullptr)
+    return false;
+  DrawDepthRange range;
+  const bool within = DrawDepthIsWithin(m_vertices, m_count, m_stride, *m_decl, m_pos_matrices,
+                                        m_shared_matrix_index, min_depth, max_depth, &range);
+  // Every vertex was read: this is Get()'s range.
+  if (range.valid)
+  {
+    m_range = range;
+    m_computed = true;
+  }
+  return within;
+}
+
 const DrawDepthRange& DrawDepthSource::GetFew() const
 {
   if (m_computed)
@@ -332,15 +427,7 @@ bool DrawPassesDepthConstraints(const DrawDepthSource* depth, float min_depth, f
     return true;
   if (depth == nullptr)
     return false;
-  const DrawDepthRange& range = depth->Get();
-  if (!range.valid)
-    return false;
-  // Written so that NaN fails.
-  if (has_max && !(range.max <= max_depth))
-    return false;
-  if (has_min && !(range.min >= min_depth))
-    return false;
-  return true;
+  return depth->IsWithin(min_depth, max_depth);
 }
 
 DrawViewportArea ComputeDrawViewportArea(const DrawViewBounds& bounds,
