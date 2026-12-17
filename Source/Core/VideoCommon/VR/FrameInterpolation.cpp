@@ -337,6 +337,8 @@ struct RetainedDraw
   // A mesh the game transforms itself (identity position matrix): a copy of its vertices, where
   // their float3 position and normal are (-1: none), and Frame::previous_vertices for its blend.
   std::vector<u8> cpu_vertices;
+  // The sum of their positions, kept as the draw's batches join it (UpdateVertexCentre).
+  std::array<float, 3> cpu_vertex_sum{};
   // A mesh under one matrix whose vertices the game rewrites (CopyRewrittenVertices): a copy of
   // them for a vertex blend in its model space. vertex_count and the offsets describe it too;
   // cpu_vertices, which marks the meshes the game transforms itself, stays empty. It is known by
@@ -5942,21 +5944,28 @@ float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input,
 // and shape: the columns of its 3x3 part are three of its vertices' offsets from the centre (they
 // turn with the camera as the matrix does). Two meshes of the same material and size can share a
 // centre (Sonic Adventure 2's bridge cables, left and right): the centre alone paired them crossed.
-void UpdateVertexCentre(RetainedDraw& draw)
+// The vertices from first_new_vertex on have just joined the draw: only they are read for the
+// centre (a mesh in hundreds of batches read all its vertices again at each one: Sonic Adventure
+// 2's characters, 6 % of the CPU-GPU thread).
+void UpdateVertexCentre(RetainedDraw& draw, u32 first_new_vertex)
 {
-  float centre[3] = {};
-  for (u32 v = 0; v < draw.vertex_count; ++v)
+  if (first_new_vertex == 0)
+    draw.cpu_vertex_sum = {};
+  for (u32 v = first_new_vertex; v < draw.vertex_count; ++v)
   {
     float p[3];
     std::memcpy(p,
                 draw.cpu_vertices.data() + static_cast<size_t>(v) * draw.vertex_stride +
                     draw.position_offset,
                 sizeof(p));
-    for (int c = 0; c < 3; ++c)
-      centre[c] += p[c];
+    for (size_t c = 0; c < 3; ++c)
+      draw.cpu_vertex_sum[c] += p[c];
   }
-  for (int c = 0; c < 3; ++c)
-    draw.match_transform[c * 4 + 3] = centre[c] / static_cast<float>(draw.vertex_count);
+  for (size_t c = 0; c < 3; ++c)
+  {
+    draw.match_transform[c * 4 + 3] =
+        draw.cpu_vertex_sum[c] / static_cast<float>(draw.vertex_count);
+  }
   for (u32 k = 0; k < 3; ++k)
   {
     float p[3];
@@ -5995,7 +6004,7 @@ void CopyViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInp
   draw.normal_offset =
       normal >= 0 && static_cast<u32>(normal) + 12 <= input.vertex_stride ? normal : -1;
   frame.copied_vertices += input.vertex_count;
-  UpdateVertexCentre(draw);
+  UpdateVertexCentre(draw, 0);
 }
 
 // A small mesh under a matrix of its own may be moved by the game rewriting its vertices instead
@@ -6096,9 +6105,10 @@ void AppendViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordI
   }
   AppendUploadMemory(draw.cpu_vertices, input.vertices,
                      static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  const u32 first_new_vertex = draw.vertex_count;
   draw.vertex_count += input.vertex_count;
   frame.copied_vertices += input.vertex_count;
-  UpdateVertexCentre(draw);
+  UpdateVertexCentre(draw, first_new_vertex);
 }
 
 // Appends a batch's vertices to a draw's copy of its rewritten mesh (the first batch starts it).
