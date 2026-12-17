@@ -5849,6 +5849,39 @@ void AppendUploadMemory(std::vector<u8>& out, const u8* source, size_t size)
   std::memcpy(out.data() + start, source, size);
 }
 
+// A batch's vertices in ordinary memory, for the tests of a recorded draw that read positions out
+// of it (CopyModelPositions, MeasureModelBox, NearCameraProxy: batches of at most
+// MAX_BOX_MESH_VERTICES). Copied from the stream buffer on first use, once for the three: a plain
+// load of one position there is uncached, and they read every draw of the frame (Sonic Adventure
+// 2's City Escape: 6 % of the CPU-GPU thread in single core).
+class BatchVertices final
+{
+public:
+  explicit BatchVertices(const DrawRecordInput& input) : m_input(input) {}
+
+  const u8* Get()
+  {
+    if (!m_data)
+    {
+      s_copy.clear();
+      AppendUploadMemory(s_copy, m_input.vertices,
+                         static_cast<size_t>(m_input.vertex_count) * m_input.vertex_stride);
+      m_data = s_copy.data();
+    }
+    return m_data;
+  }
+
+  // For a test that reads a few vertices: the copy when another test made one, the stream buffer
+  // otherwise (the whole batch costs more than three loads).
+  const u8* GetForFewReads() const { return m_data ? m_data : m_input.vertices; }
+
+private:
+  // One batch at a time (the video thread records one draw at a time).
+  static inline std::vector<u8> s_copy;
+  const DrawRecordInput& m_input;
+  const u8* m_data = nullptr;
+};
+
 s32 Float3Offset(const AttributeFormat& format)
 {
   return format.enable && format.type == ComponentFormat::Float && format.components == 3 ?
@@ -5861,11 +5894,13 @@ s32 Float3Offset(const AttributeFormat& format)
 // camera on a ship 560 away, so they scale down with the distance and its depth test still meets
 // the nozzle). A blended matrix moves such vertices by its change times their distance from the
 // origin: a few hundredths of a unit put the glows behind the nozzle in every replay.
-float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input)
+float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input,
+                      const BatchVertices& batch)
 {
-  // Small (quads, sprites): the test reads the stream buffer, write-combined memory.
+  // Small (quads, sprites): the test reads the batch's copy, or up to three vertices of the stream
+  // buffer (write-combined memory) when the batch has none.
   if (draw.rows_mask != 0 || !input.vertices || !input.vertex_declaration ||
-      input.vertex_count == 0 || input.vertex_count > 256)
+      input.vertex_count == 0 || input.vertex_count > MAX_BOX_MESH_VERTICES)
   {
     return 0.0f;
   }
@@ -5883,12 +5918,12 @@ float NearCameraProxy(const RetainedDraw& draw, const DrawRecordInput& input)
   // far too: Sonic Heroes' level chunks, the world origin 5000 to 20000 units away. Rogue Leader's
   // glows are not in their origin's direction either. MatchWithPrevious tells them apart by their
   // motion: such a mesh stays where it is in the world.)
+  const u8* vertices = batch.GetForFewReads();
   float distance_sum = 0.0f;
   for (const u32 v : {0u, input.vertex_count / 2, input.vertex_count - 1})
   {
     float p[3];
-    std::memcpy(p, input.vertices + static_cast<size_t>(v) * input.vertex_stride + position,
-                sizeof(p));
+    std::memcpy(p, vertices + static_cast<size_t>(v) * input.vertex_stride + position, sizeof(p));
     float view2 = 0.0f;
     for (int r = 0; r < 3; ++r)
     {
@@ -5968,7 +6003,7 @@ void CopyViewSpaceVertices(Frame& frame, RetainedDraw& draw, const DrawRecordInp
 // pieces. A batch that is not one (too large, no positions, over the budget) leaves the draw
 // without any.
 void CopyModelPositions(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
-                        bool first_piece)
+                        BatchVertices& batch, bool first_piece)
 {
   if (!first_piece && draw.model_positions.empty())
     return;
@@ -5987,24 +6022,25 @@ void CopyModelPositions(Frame& frame, RetainedDraw& draw, const DrawRecordInput&
     return;
   }
   draw.model_positions.resize(kept + static_cast<size_t>(input.vertex_count) * 3);
+  const u8* vertices = batch.Get();
   for (u32 v = 0; v < input.vertex_count; ++v)
   {
     std::memcpy(&draw.model_positions[kept + static_cast<size_t>(v) * 3],
-                input.vertices + static_cast<size_t>(v) * input.vertex_stride + position,
+                vertices + static_cast<size_t>(v) * input.vertex_stride + position,
                 3 * sizeof(float));
   }
   frame.copied_model_vertices += input.vertex_count;
 }
 
 // The box of a small mesh under one matrix, in its model space, and the point its blend turns it
-// about (MeshPivot): a batch's vertices are read from the stream buffer (write-combined memory,
-// streaming loads), and a piece's widen its draw's box. A draw without one (too large, no float
-// positions, over the frame's budget) keeps the origin. A near-camera proxy has one too, though its
-// blend scales its matrix's motion: a mesh crosses the proxy's distance ratio from one frame to
-// the next, and its pairing compares the same point in both (Crash Bandicoot's plane, rewritten in
-// the world under the view, lost its partner each time it did).
+// about (MeshPivot): a batch's vertices are read from its copy, and a piece's widen its draw's box.
+// A draw without one (too large, no float positions, over the frame's budget) keeps the origin. A
+// near-camera proxy has one too, though its blend scales its matrix's motion: a mesh crosses the
+// proxy's distance ratio from one frame to the next, and its pairing compares the same point in
+// both (Crash Bandicoot's plane, rewritten in the world under the view, lost its partner each time
+// it did).
 void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& input,
-                     bool first_piece)
+                     BatchVertices& batch, bool first_piece)
 {
   if (!first_piece && !draw.model_box)
     return;
@@ -6020,10 +6056,7 @@ void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& in
     draw.pivot = {};
     return;
   }
-  static std::vector<u8> s_vertices;
-  s_vertices.clear();
-  AppendUploadMemory(s_vertices, input.vertices,
-                     static_cast<size_t>(input.vertex_count) * input.vertex_stride);
+  const u8* vertices = batch.Get();
   frame.boxed_vertices += input.vertex_count;
   if (first_piece)
   {
@@ -6034,8 +6067,7 @@ void MeasureModelBox(Frame& frame, RetainedDraw& draw, const DrawRecordInput& in
   for (u32 v = 0; v < input.vertex_count; ++v)
   {
     float p[3];
-    std::memcpy(p, s_vertices.data() + static_cast<size_t>(v) * input.vertex_stride + position,
-                sizeof(p));
+    std::memcpy(p, vertices + static_cast<size_t>(v) * input.vertex_stride + position, sizeof(p));
     for (size_t k = 0; k < 3; ++k)
     {
       draw.model_low[k] = std::min(draw.model_low[k], p[k]);
@@ -6224,8 +6256,9 @@ bool ContinueLastDraw(Frame& frame, const DrawRecordInput& input)
   draw.form_id = input.continued->form;
   AppendViewSpaceVertices(frame, draw, input);
   CopyRewrittenVertices(frame, draw, input, false);
-  CopyModelPositions(frame, draw, input, false);
-  MeasureModelBox(frame, draw, input, false);
+  BatchVertices batch(input);
+  CopyModelPositions(frame, draw, input, batch, false);
+  MeasureModelBox(frame, draw, input, batch, false);
   ++frame.pieces;
   return true;
 }
@@ -6315,10 +6348,12 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   draw.match_transform = draw.transform;
   CopyViewSpaceVertices(frame, draw, input);
   CopyRewrittenVertices(frame, draw, input, true);
-  CopyModelPositions(frame, draw, input, true);
+  BatchVertices batch(input);
+  CopyModelPositions(frame, draw, input, batch, true);
+  MeasureModelBox(frame, draw, input, batch, true);
+  // After the two that copy the batch: it reads their copy.
   if (draw.interpolable)
-    draw.proxy_scale = NearCameraProxy(draw, input);
-  MeasureModelBox(frame, draw, input, true);
+    draw.proxy_scale = NearCameraProxy(draw, input, batch);
   draw.viewport = g_gfx->GetStoredViewportAndScissor();
   for (u32 stage = 0; stage < draw.textures.size(); ++stage)
   {
