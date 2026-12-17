@@ -1056,9 +1056,13 @@ std::string FormatDrawDetails(const DrawRecord& draw)
     if (draw.textures[i] == 0)
       continue;
     const DrawRecord::TextureSource& source = draw.texture_sources[i];
-    text += fmt::format("Texture {}: {:016x} ({}x{} {:n}{} at {:08x})\n", i, draw.textures[i],
+    const bool sampled = (draw.sampled_textures >> i) & 1;
+    text += fmt::format("Texture {}: {:016x} ({}x{} {:n}{} at {:08x}){}\n", i, draw.textures[i],
                         source.width, source.height, static_cast<TextureFormat>(source.format),
-                        source.efb_copy ? " EFB copy" : "", source.address);
+                        source.efb_copy ? " EFB copy" : "", source.address,
+                        sampled ? "" :
+                                  ", left bound by an earlier draw: its shader does not read it, "
+                                  "texture overrides ignore it here");
   }
   static constexpr std::array<const char*, 4> primitive_names = {"points", "lines", "triangles",
                                                                  "triangle strip"};

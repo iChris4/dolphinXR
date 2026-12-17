@@ -139,8 +139,11 @@ struct DrawRecord
   u64 vs_family = 0;
   u64 ps_family = 0;
   u64 gs_family = 0;
-  // Bound texture hashes per stage (0 = none), as Texture Element overrides match them.
+  // Bound texture hashes per stage (0 = none).
   std::array<u64, 8> textures{};
+  // The stages the draw's TEV reads (bit per stage). Texture Element overrides match only these:
+  // the others keep an earlier draw's texture.
+  u8 sampled_textures = 0;
   // Where each bound texture is in emulated RAM, its native size and TextureFormat, for patches
   // that change a texture in memory.
   struct TextureSource

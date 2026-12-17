@@ -1853,8 +1853,22 @@ void VertexManagerBase::Flush()
           if (hunter_enabled || hunter_needs_textures)
             hunter.SetCurrentDrawTextures(tex_hashes, tex_names);
 
+          // Texture overrides match the textures the draw samples. A texture unit that no TEV
+          // stage reads keeps an earlier draw's binding: Sonic Adventure 2's full-screen mask
+          // quad, drawn after the HUD's animal icons, kept their texture once a level had been
+          // played, and their skip removed it (the fill drawn after it then covered the loading
+          // card). Elements signatures keep every bound texture, as they were saved.
+          std::array<u64, 8> sampled_tex_hashes{};
+          for (const u32 i : used_textures)
+            sampled_tex_hashes[i] = tex_hashes[i];
+
           if (texmgr_hunter_active)
-            texmgr.CaptureDrawTextures(tex_hashes, tex_names);
+          {
+            std::array<std::string, 8> sampled_tex_names{};
+            for (const u32 i : used_textures)
+              sampled_tex_names[i] = tex_names[i];
+            texmgr.CaptureDrawTextures(sampled_tex_hashes, sampled_tex_names);
+          }
 
           u64 vs_family = 0;
           u64 ps_family = 0;
@@ -1932,6 +1946,7 @@ void VertexManagerBase::Flush()
             {
               agent_record->signature = draw_signature;
               agent_record->projection_load = static_cast<s32>(projection_load);
+              agent_record->sampled_textures = static_cast<u8>(used_textures.m_val & 0xff);
               for (u32 i = 0; i < 8; i++)
               {
                 const auto source =
@@ -2057,7 +2072,7 @@ void VertexManagerBase::Flush()
           if (elements_runtime_active)
             elements.RegisterFlagsForDraw(*element_draw);
           if (texmgr_has_overrides)
-            texmgr.RegisterFlagsForTextures(tex_hashes, &draw_depth);
+            texmgr.RegisterFlagsForTextures(sampled_tex_hashes, &draw_depth);
 
           // All Elements override decisions for this draw, under one lock. Resolved eagerly; each
           // result below is still only consumed under the conditions it always was.
@@ -2074,9 +2089,9 @@ void VertexManagerBase::Flush()
           if (!hunter_skip && !elements_skip && hunter_has_overrides)
             hunter_skip = hunter.ShouldSkipByOverride(vs_hash, ps_hash, gs_hash);
 
-          // Texture Element Override skip: match purely on bound texture hash (fallback).
+          // Texture Element Override skip: match purely on sampled texture hash (fallback).
           if (!hunter_skip && !elements_skip && texmgr_has_overrides)
-            texmgr_skip = texmgr.ShouldSkipByTexture(tex_hashes, &draw_depth);
+            texmgr_skip = texmgr.ShouldSkipByTexture(sampled_tex_hashes, &draw_depth);
 
 #ifdef ENABLE_VR
           // A VR patch's Camera Anchor hides the head the view is in: the draws centred in its
@@ -2114,7 +2129,7 @@ void VertexManagerBase::Flush()
 
           // Live preview while the Texture Hunter browser is open: skip or pink-highlight draws
           // binding a checked texture (Skip/Pink chosen in the browser's Preview mode toggle).
-          if (texmgr_hunter_active && texmgr.HasPreviewMatch(tex_hashes))
+          if (texmgr_hunter_active && texmgr.HasPreviewMatch(sampled_tex_hashes))
           {
             if (texmgr.IsPreviewPink())
               shader_hunter_force_pink = true;
@@ -2211,13 +2226,13 @@ void VertexManagerBase::Flush()
                                                    &controller_anchor_params);
               }
             }
-            // Texture Element Override (fallback): match purely on bound texture hash, applied
+            // Texture Element Override (fallback): match purely on sampled texture hash, applied
             // only when neither Elements nor Shader overrides produced a handling for this draw.
             if (handling == ShaderHunter::HandlingType::Skip && texmgr_has_overrides)
             {
-              handling = texmgr.GetHandlingForTextures(tex_hashes, &draw_depth, &element_depth,
-                                                       &units_per_meter, &passthrough_opacity,
-                                                       &anchor_params, &controller_anchor_params);
+              handling = texmgr.GetHandlingForTextures(
+                  sampled_tex_hashes, &draw_depth, &element_depth, &units_per_meter,
+                  &passthrough_opacity, &anchor_params, &controller_anchor_params);
               handling_source = 3;
             }
             if (handling == ShaderHunter::HandlingType::Skip && metroid_profile_active)

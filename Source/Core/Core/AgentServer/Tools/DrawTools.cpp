@@ -727,11 +727,12 @@ std::string DescribeDraw(const CapturedFrame* capture, const DrawRecord& draw,
   text += "Elements override (draws with the same projection type, viewport and scissor; set "
           "sig_use_render_state=1 to also match the render state):\n" +
           ElementsStub(draw) + "\n";
-  for (const u64 texture : draw.textures)
+  for (size_t i = 0; i < draw.textures.size(); ++i)
   {
-    if (texture == 0)
+    const u64 texture = draw.textures[i];
+    if (texture == 0 || !((draw.sampled_textures >> i) & 1))
       continue;
-    text += fmt::format("\nTexture override (every draw binding this texture):\n$Texture "
+    text += fmt::format("\nTexture override (every draw sampling this texture):\n$Texture "
                         "{:016x}\nhandling=screen\ntexture={:016x}\n",
                         texture, texture);
     break;
