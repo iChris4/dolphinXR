@@ -231,6 +231,26 @@ TEST(IssueReport, Index)
       << index;
 }
 
+TEST(IssueReport, ReportGameFolder)
+{
+  const std::string reports = "C:/User/Reports/";
+  EXPECT_EQ(GetReportGameFolder("C:/User/Reports/GSNE8P Sonic/2026-12-17 17-28 VR", reports),
+            "C:/User/Reports/GSNE8P Sonic");
+  EXPECT_EQ(GetReportGameFolder("C:/User/Reports\\GSNE8P Sonic\\2026-12-17 17-28 VR\\", reports),
+            "C:/User/Reports/GSNE8P Sonic");
+  // Not a report's folder: the reports or a game's folder, deeper, the pending captures',
+  // elsewhere.
+  for (const char* folder :
+       {"C:/User/Reports", "C:/User/Reports/", "C:/User/Reports/GSNE8P Sonic",
+        "C:/User/Reports/GSNE8P Sonic/report/recording", "C:/User/Reports/.pending/1-0",
+        "C:/User/Reports/GSNE8P Sonic/..", "C:/User/Reports/../Config", "C:/User/ReportsX/a/b",
+        "C:/User/Reports//b", "D:/Other/GSNE8P Sonic/report", ""})
+  {
+    EXPECT_EQ(GetReportGameFolder(folder, reports), "") << folder;
+  }
+  EXPECT_EQ(GetReportGameFolder("C:/User/Reports/a/b", ""), "");
+}
+
 TEST(IssueReport, MarkdownGroupsFiles)
 {
   Report report;

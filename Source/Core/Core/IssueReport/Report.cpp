@@ -663,6 +663,49 @@ bool WriteIndex(std::string* error)
   return true;
 }
 
+std::string GetReportGameFolder(std::string_view folder, std::string_view reports_directory)
+{
+  const auto is_separator = [](char c) { return c == '/' || c == '\\'; };
+  while (!reports_directory.empty() && is_separator(reports_directory.back()))
+    reports_directory.remove_suffix(1);
+  if (reports_directory.empty() || folder.size() <= reports_directory.size() ||
+      !folder.starts_with(reports_directory) || !is_separator(folder[reports_directory.size()]))
+  {
+    return {};
+  }
+  // Exactly <game>/<report> below it, without "." or ".." (or a hidden folder: the pending
+  // captures').
+  std::string_view rest = folder.substr(reports_directory.size() + 1);
+  while (!rest.empty() && is_separator(rest.back()))
+    rest.remove_suffix(1);
+  std::vector<std::string_view> parts;
+  while (!rest.empty())
+  {
+    const size_t end = std::ranges::find_if(rest, is_separator) - rest.begin();
+    parts.push_back(rest.substr(0, end));
+    rest = rest.substr(std::min(end + 1, rest.size()));
+  }
+  if (parts.size() != 2)
+    return {};
+  for (const std::string_view part : parts)
+  {
+    if (part.empty() || part.starts_with('.'))
+      return {};
+  }
+  return fmt::format("{}/{}", reports_directory, parts[0]);
+}
+
+bool ForgetReport(const std::string& folder, std::string* error)
+{
+  const std::string game_folder = GetReportGameFolder(folder, GetReportsDirectory());
+  if (!game_folder.empty() && File::IsDirectory(game_folder) &&
+      File::ScanDirectoryTree(game_folder, false).children.empty())
+  {
+    File::DeleteDir(game_folder, File::IfAbsentBehavior::NoConsoleWarning);
+  }
+  return WriteIndex(error);
+}
+
 bool SetStatus(Report& report, Status status, std::string note, std::string* error)
 {
   report.status = status;

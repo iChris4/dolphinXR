@@ -129,6 +129,9 @@ private:
   void PlayRecordingFrom(const std::string& folder, const QString& title);
   void UpdatePlaybackStatus();
   void SetSelectedStatus(IssueReport::Status status, const std::string& note);
+  // Delete (the list's context menu, the Del key): moves the selected report's folder to the
+  // trash, after a confirmation; the next report is selected.
+  void DeleteSelectedReport();
 
   QTabWidget* m_tabs = nullptr;
 

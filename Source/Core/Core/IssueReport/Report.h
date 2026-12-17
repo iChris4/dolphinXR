@@ -138,4 +138,11 @@ std::vector<Report> ListReports();
 bool WriteIndex(std::string* error);
 // Adds a status change (now, this build) and rewrites the report and the index.
 bool SetStatus(Report& report, Status status, std::string note, std::string* error);
+// The game folder of a report's folder ("<reports>/<game>"), or empty when folder is not a
+// report's: a folder in a game's folder of reports_directory (not the pending captures'). The only
+// folders a report's deletion removes.
+std::string GetReportGameFolder(std::string_view folder, std::string_view reports_directory);
+// After a report's folder was removed (the window moves it to the trash): removes its game's
+// folder when nothing is left in it, and writes the index again.
+bool ForgetReport(const std::string& folder, std::string* error);
 }  // namespace IssueReport

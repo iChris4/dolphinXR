@@ -11,14 +11,17 @@
 
 #include <fmt/format.h>
 
+#include <QAction>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QFile>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -101,6 +104,16 @@ enum ReportColumn
 
 // The filter's entries: every report, or one status.
 constexpr int FILTER_ALL = -1;
+
+// Where a deleted report's folder goes.
+QString GetTrashName()
+{
+#ifdef _WIN32
+  return QObject::tr("the Recycle Bin");
+#else
+  return QObject::tr("the trash");
+#endif
+}
 
 // A report's fact (report.json "facts"), or empty.
 std::string GetFact(const IssueReport::Report& report, std::string_view name)
@@ -337,6 +350,23 @@ void IssueReportWindow::CreateWidgets()
   m_report_table->horizontalHeader()->setMinimumSectionSize(
       m_report_table->horizontalHeader()->fontMetrics().horizontalAdvance(tr("Where")) + 24);
   list_splitter->addWidget(m_report_table);
+  // Delete: the list's context menu, or the Del key while the list has the focus.
+  auto* const delete_report = new QAction(tr("Delete..."), m_report_table);
+  delete_report->setShortcut(QKeySequence::Delete);
+  delete_report->setShortcutContext(Qt::WidgetShortcut);
+  m_report_table->addAction(delete_report);
+  m_report_table->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(m_report_table, &QWidget::customContextMenuRequested, this,
+          [this, delete_report](const QPoint& position) {
+            const QModelIndex index = m_report_table->indexAt(position);
+            if (!index.isValid())
+              return;
+            m_report_table->selectRow(index.row());
+            QMenu menu(this);
+            menu.addAction(delete_report);
+            menu.exec(m_report_table->viewport()->mapToGlobal(position));
+          });
+  connect(delete_report, &QAction::triggered, this, &IssueReportWindow::DeleteSelectedReport);
   m_report_details = new QPlainTextEdit;
   m_report_details->setReadOnly(true);
   m_report_details->setPlaceholderText(tr("Select a report: what is wrong, its history (the "
@@ -1683,6 +1713,108 @@ void IssueReportWindow::SetSelectedStatus(IssueReport::Status status, const std:
                              .arg(ToQString(report.title))
                              .arg(QString::fromUtf8(IssueReport::GetStatusName(status))));
   RefreshReports();
+}
+
+void IssueReportWindow::DeleteSelectedReport()
+{
+  const QModelIndexList rows = m_report_table->selectionModel()->selectedRows();
+  const IssueReport::Report* selected = GetSelectedReport();
+  if (!selected || rows.isEmpty())
+    return;
+  // A copy: the list is read again below.
+  const IssueReport::Report report = *selected;
+  if (IssueReport::GetReportGameFolder(report.folder, IssueReport::GetReportsDirectory()).empty())
+    return;
+  const IssueReport::PlaybackStatus playback = IssueReport::GetPlaybackStatus();
+  if (m_starting_playback || m_pending_playback || (playback.playing && !playback.finished))
+  {
+    m_list_status->setText(tr("A recording is playing: stop it before deleting a report."));
+    return;
+  }
+
+  const QString title = ToQString(report.title);
+  const QString made = tr("made %1").arg(ToQString(report.created.substr(0, 16)));
+  QMessageBox confirm(QMessageBox::Question, tr("Delete Report"),
+                      tr("Delete the report \"%1\" (%2)?")
+                          .arg(title)
+                          .arg(report.game_id.empty() ?
+                                   made :
+                                   QStringLiteral("%1, %2").arg(ToQString(report.game_id), made)),
+                      QMessageBox::Cancel, this);
+  confirm.setInformativeText(tr("Its folder, with its savestate, pictures and recording, goes to "
+                                "%1.")
+                                 .arg(GetTrashName()));
+  QPushButton* const delete_button = confirm.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+  confirm.setDefaultButton(delete_button);
+  confirm.exec();
+  if (confirm.clickedButton() != delete_button)
+    return;
+
+  // The report next to it takes its place in the list (Del again deletes that one).
+  std::string next;
+  const int row = rows.front().row();
+  for (const int r : {row + 1, row - 1})
+  {
+    if (r >= 0 && r < static_cast<int>(m_shown_reports.size()))
+    {
+      next = m_reports[m_shown_reports[r]].folder;
+      break;
+    }
+  }
+
+  // The report open in the first tab: it closes there (its frames stop being drawn into it).
+  if (m_saved && m_saved->folder == report.folder)
+  {
+    StopRenderingFrames();
+    SetCapture(nullptr);
+    m_status->setText(tr("The report \"%1\" was deleted.").arg(title));
+  }
+
+  bool permanently = false;
+  bool removed = QFile::moveToTrash(ToQString(report.folder));
+  if (!removed)
+  {
+    if (QMessageBox::warning(
+            this, tr("Delete Report"),
+            tr("The folder of \"%1\" could not be moved to %2: a file of it may be open in "
+               "another program (close it and try again), or its drive has no %2.\n\n"
+               "Delete it permanently?")
+                .arg(title)
+                .arg(GetTrashName()),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+    {
+      return;
+    }
+    removed = File::DeleteDirRecursively(report.folder);
+    permanently = true;
+  }
+
+  std::string error;
+  const bool indexed = IssueReport::ForgetReport(report.folder, &error);
+  m_selected_folder = removed ? next : report.folder;
+  RefreshReports();
+  if (!removed)
+  {
+    m_list_status->setText(tr("The folder of \"%1\" could not be deleted (a file of it may be "
+                              "open in another program): %2")
+                               .arg(title)
+                               .arg(ToQString(report.folder)));
+  }
+  else if (!indexed)
+  {
+    m_list_status->setText(tr("Deleted \"%1\", but the index could not be written: %2")
+                               .arg(title)
+                               .arg(ToQString(error)));
+  }
+  else if (permanently)
+  {
+    m_list_status->setText(tr("Deleted \"%1\" permanently.").arg(title));
+  }
+  else
+  {
+    m_list_status->setText(
+        tr("Deleted \"%1\": its folder is in %2.").arg(title).arg(GetTrashName()));
+  }
 }
 
 #endif
