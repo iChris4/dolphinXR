@@ -16,6 +16,7 @@
 
 #include <QImage>
 #include <QPixmap>
+#include <QStringList>
 #include <QWidget>
 
 #include "Core/IssueReport/InputRecorder.h"
@@ -26,6 +27,7 @@ class BootSessionData;
 class GameListModel;
 class QAction;
 class QComboBox;
+class QCompleter;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -147,6 +149,11 @@ private:
   void OnThumbnailLoaded(const std::string& folder, const std::string& key, const QImage& image);
   void OnThumbnailsDone();
   void StopThumbnails();
+  // What the saved reports of a game say in Where (every game's when it has none), newest first,
+  // once each: the Where fields suggest them as they are typed.
+  QStringList GetWhereSuggestions(const std::string& game_id) const;
+  // The Report tab's Where suggestions: the capture's game (or the running one).
+  void UpdateWhereSuggestions();
 
   QTabWidget* m_tabs = nullptr;
 
@@ -168,6 +175,7 @@ private:
   QPushButton* m_stop_frames = nullptr;
   QLineEdit* m_title = nullptr;
   QLineEdit* m_where = nullptr;
+  QCompleter* m_where_completer = nullptr;
   QPlainTextEdit* m_what_wrong = nullptr;
   QPlainTextEdit* m_expected = nullptr;
   QTableWidget* m_pin_table = nullptr;

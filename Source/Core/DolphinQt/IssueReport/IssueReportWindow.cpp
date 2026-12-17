@@ -12,8 +12,10 @@
 
 #include <fmt/format.h>
 
+#include <QAbstractItemView>
 #include <QAction>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
@@ -32,6 +34,8 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
+#include <QStringListModel>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -201,6 +205,57 @@ public:
   {
     model->setData(index, static_cast<QComboBox*>(editor)->currentText());
   }
+};
+
+// The Where fields' suggestions: anywhere in the text, whatever the case, in a list under it.
+void SetUpWhereCompleter(QCompleter* completer)
+{
+  completer->setCaseSensitivity(Qt::CaseInsensitive);
+  completer->setFilterMode(Qt::MatchContains);
+  completer->setCompletionMode(QCompleter::PopupCompletion);
+  completer->setMaxVisibleItems(12);
+}
+
+void SetWhereSuggestions(QCompleter* completer, const QStringList& suggestions)
+{
+  if (auto* const model = qobject_cast<QStringListModel*>(completer->model()))
+    model->setStringList(suggestions);
+  // The list is as wide as the field, and a Where cell is narrower than most places: make it as
+  // wide as the longest one (its frame, the item margins and a scroll bar besides).
+  QAbstractItemView* const popup = completer->popup();
+  const QFontMetrics metrics = popup->fontMetrics();
+  int width = 0;
+  for (const QString& suggestion : suggestions)
+    width = std::max(width, metrics.horizontalAdvance(suggestion));
+  width += popup->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, popup) +
+           2 * popup->frameWidth() + 2 * metrics.averageCharWidth() + 8;
+  popup->setMinimumWidth(std::min(width, 600));
+}
+
+// The Where cell's editor: a line edit with the suggestions of the row's game.
+class WhereDelegate final : public QStyledItemDelegate
+{
+public:
+  using SuggestionsFunction = std::function<QStringList(const QModelIndex&)>;
+
+  WhereDelegate(SuggestionsFunction suggestions, QObject* parent)
+      : QStyledItemDelegate(parent), m_suggestions(std::move(suggestions))
+  {
+  }
+
+  QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&,
+                        const QModelIndex& index) const override
+  {
+    auto* const editor = new QLineEdit(parent);
+    auto* const completer = new QCompleter(QStringList(), editor);
+    SetUpWhereCompleter(completer);
+    SetWhereSuggestions(completer, m_suggestions(index));
+    editor->setCompleter(completer);
+    return editor;
+  }
+
+private:
+  SuggestionsFunction m_suggestions;
 };
 
 // Where a deleted report's folder goes.
@@ -378,6 +433,9 @@ void IssueReportWindow::CreateWidgets()
   m_title->setPlaceholderText(tr("A short title (the folder's name)"));
   m_where = new QLineEdit;
   m_where->setPlaceholderText(tr("Level, area, menu..."));
+  m_where_completer = new QCompleter(QStringList(), m_where);
+  SetUpWhereCompleter(m_where_completer);
+  m_where->setCompleter(m_where_completer);
   m_what_wrong = new QPlainTextEdit;
   m_what_wrong->setPlaceholderText(tr("What is wrong, and when (moving, turning, in a menu...)"));
   m_expected = new QPlainTextEdit;
@@ -457,6 +515,15 @@ void IssueReportWindow::CreateWidgets()
                                   QAbstractItemView::SelectedClicked |
                                   QAbstractItemView::EditKeyPressed);
   m_report_table->setItemDelegateForColumn(REPORT_STATUS, new StatusDelegate(m_report_table));
+  m_report_table->setItemDelegateForColumn(
+      REPORT_WHERE, new WhereDelegate(
+                        [this](const QModelIndex& index) {
+                          const int row = index.row();
+                          if (row < 0 || row >= static_cast<int>(m_shown_reports.size()))
+                            return QStringList();
+                          return GetWhereSuggestions(m_reports[m_shown_reports[row]].game_id);
+                        },
+                        m_report_table));
   m_report_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
   m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_PICTURE, QHeaderView::Fixed);
   m_report_table->setColumnWidth(REPORT_PICTURE, THUMBNAIL_SIZE.width() + 10);
@@ -882,6 +949,7 @@ void IssueReportWindow::SetCapture(std::shared_ptr<IssueReport::Capture> capture
   m_eye = 0;
   m_position = -1;
   m_view->ResetZoom();
+  UpdateWhereSuggestions();
 
   RebuildTimeline();
   // The screenshot first.
@@ -1482,6 +1550,7 @@ void IssueReportWindow::RefreshReports()
   m_tabs->setTabText(1, to_confirm != 0 ? tr("Saved Reports (%1 to confirm)").arg(to_confirm) :
                                           tr("Saved Reports"));
   FillReportTable();
+  UpdateWhereSuggestions();
 }
 
 void IssueReportWindow::FillReportTable()
@@ -2067,6 +2136,8 @@ void IssueReportWindow::OnReportCellEdited(QTableWidgetItem* item)
     m_title->setText(ToQString(report.title));
     m_where->setText(ToQString(report.where));
   }
+  if (column == REPORT_WHERE)
+    UpdateWhereSuggestions();
   ShowReportDetails();
   m_list_status->setText(column == REPORT_TITLE ?
                              tr("Renamed \"%1\" to \"%2\" (its folder keeps its name).")
@@ -2160,6 +2231,34 @@ void IssueReportWindow::StopThumbnails()
       thread.join();
   }
   m_thumbnail_threads.clear();
+}
+
+QStringList IssueReportWindow::GetWhereSuggestions(const std::string& game_id) const
+{
+  QStringList suggestions;
+  for (const bool same_game : {true, false})
+  {
+    for (const IssueReport::Report& report : m_reports)
+    {
+      if (same_game && report.game_id != game_id)
+        continue;
+      const QString where = ToQString(report.where).trimmed();
+      if (!where.isEmpty() && !suggestions.contains(where, Qt::CaseInsensitive))
+        suggestions.push_back(where);
+    }
+    // Another game's places only when this one has none.
+    if (!suggestions.isEmpty())
+      break;
+  }
+  return suggestions;
+}
+
+void IssueReportWindow::UpdateWhereSuggestions()
+{
+  if (!m_where_completer)
+    return;
+  const std::string game_id = m_capture ? m_capture->game_id : SConfig::GetInstance().GetGameID();
+  SetWhereSuggestions(m_where_completer, GetWhereSuggestions(game_id));
 }
 
 #endif
