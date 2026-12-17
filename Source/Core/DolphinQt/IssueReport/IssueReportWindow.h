@@ -7,12 +7,15 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <QImage>
+#include <QPixmap>
 #include <QWidget>
 
 #include "Core/IssueReport/InputRecorder.h"
@@ -21,6 +24,7 @@
 
 class BootSessionData;
 class GameListModel;
+class QAction;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -29,6 +33,7 @@ class QPushButton;
 class QSlider;
 class QTabWidget;
 class QTableWidget;
+class QTableWidgetItem;
 class QTimer;
 class ReportImageView;
 
@@ -132,6 +137,16 @@ private:
   // Delete (the list's context menu, the Del key): moves the selected report's folder to the
   // trash, after a confirmation; the next report is selected.
   void DeleteSelectedReport();
+  // The list's context menu: the buttons' actions on the row under position, Edit, Delete.
+  void ShowReportMenu(const QPoint& position);
+  // A cell edited in the list (Title, Where, Status): written to the report.
+  void OnReportCellEdited(QTableWidgetItem* item);
+  // The list's small pictures: read on threads of their own for the rows without one (or with an
+  // older one), cached in User/Cache/IssueReportThumbnails.
+  void LoadThumbnails();
+  void OnThumbnailLoaded(const std::string& folder, const std::string& key, const QImage& image);
+  void OnThumbnailsDone();
+  void StopThumbnails();
 
   QTabWidget* m_tabs = nullptr;
 
@@ -176,6 +191,19 @@ private:
   QPushButton* m_open_report_folder = nullptr;
   QTimer* m_playback_timer = nullptr;
   std::vector<IssueReport::Report> m_reports;
+  QAction* m_delete_report = nullptr;
+  // The list's small pictures by report folder: the picture file's identity (path, size, time)
+  // and the picture (null: none).
+  struct Thumbnail
+  {
+    std::string key;
+    QPixmap pixmap;
+  };
+  std::map<std::string, Thumbnail> m_thumbnails;
+  std::vector<std::thread> m_thumbnail_threads;
+  std::atomic<bool> m_stop_thumbnails = false;
+  // More rows want a picture than the threads running were given: they start again after them.
+  bool m_thumbnails_wanted = false;
   // The selected report's folder: selected again after a refresh.
   std::string m_selected_folder;
   // The rows of the table: indices in m_reports that pass the filter.

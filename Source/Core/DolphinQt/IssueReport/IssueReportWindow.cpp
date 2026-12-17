@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <utility>
 
 #include <fmt/format.h>
@@ -15,9 +16,11 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFile>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -29,6 +32,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -93,6 +97,7 @@ enum PinColumn
 
 enum ReportColumn
 {
+  REPORT_PICTURE,
   REPORT_MADE,
   REPORT_STATUS,
   REPORT_GAME,
@@ -104,6 +109,99 @@ enum ReportColumn
 
 // The filter's entries: every report, or one status.
 constexpr int FILTER_ALL = -1;
+
+// The list's small pictures (the screenshot, scaled into this box).
+constexpr QSize THUMBNAIL_SIZE(96, 54);
+// Threads reading them (a screenshot is a PNG of the eye's resolution: a few MB).
+constexpr size_t THUMBNAIL_THREADS = 3;
+
+// The report's picture for the list: the screenshot with its pins, or without, and its identity
+// (path, size, time: a new one when it changes). Empty: none.
+std::pair<std::string, std::string> FindThumbnailSource(const IssueReport::Report& report)
+{
+  for (const char* name : {"screenshot-marked.png", "screenshot.png"})
+  {
+    const std::string path = report.folder + "/" + name;
+    const QFileInfo info(QString::fromStdString(path));
+    if (info.isFile())
+    {
+      return {path,
+              fmt::format("{}|{}|{}", path, info.size(), info.lastModified().toMSecsSinceEpoch())};
+    }
+  }
+  return {};
+}
+
+// The picture of the list (on a thread of its own): from the cache, or read and scaled, then
+// cached. Null: unreadable.
+QImage LoadThumbnail(const std::string& path, const std::string& key)
+{
+  const QString cached = QString::fromStdString(fmt::format("{}IssueReportThumbnails/{:016x}.png",
+                                                            File::GetUserPath(D_CACHE_IDX),
+                                                            std::hash<std::string>{}(key)));
+  QImage image;
+  if (image.load(cached))
+    return image;
+  QImageReader reader(QString::fromStdString(path));
+  image = reader.read();
+  if (image.isNull())
+    return {};
+  image = image.scaled(THUMBNAIL_SIZE, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  if (File::CreateFullPath(cached.toStdString()))
+    image.save(cached);
+  return image;
+}
+
+// The Status cell's editor: the statuses in a list, a choice is the edit.
+class StatusDelegate final : public QStyledItemDelegate
+{
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&,
+                        const QModelIndex&) const override
+  {
+    auto* const combo = new QComboBox(parent);
+    for (const IssueReport::Status status :
+         {IssueReport::Status::Open, IssueReport::Status::FixReady, IssueReport::Status::Confirmed,
+          IssueReport::Status::StillThere})
+    {
+      combo->addItem(QString::fromUtf8(IssueReport::GetStatusName(status)));
+    }
+    auto* const self = const_cast<StatusDelegate*>(this);
+    connect(combo, &QComboBox::activated, self, [self, combo] {
+      emit self->commitData(combo);
+      emit self->closeEditor(combo);
+    });
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    QTimer::singleShot(0, combo, &QComboBox::showPopup);
+    return combo;
+  }
+
+  void setEditorData(QWidget* editor, const QModelIndex& index) const override
+  {
+    static_cast<QComboBox*>(editor)->setCurrentText(index.data().toString());
+  }
+
+  // As wide as the longest status (it may cover the next column while it is open), in the
+  // middle of the row (as tall as a picture).
+  void updateEditorGeometry(QWidget* editor, const QStyleOptionViewItem& option,
+                            const QModelIndex&) const override
+  {
+    const QSize size = editor->sizeHint();
+    QRect rect = option.rect;
+    rect.setWidth(std::max(rect.width(), size.width()));
+    rect.setHeight(std::min(option.rect.height(), size.height()));
+    rect.moveTop(option.rect.top() + (option.rect.height() - rect.height()) / 2);
+    editor->setGeometry(rect);
+  }
+
+  void setModelData(QWidget* editor, QAbstractItemModel* model,
+                    const QModelIndex& index) const override
+  {
+    model->setData(index, static_cast<QComboBox*>(editor)->currentText());
+  }
+};
 
 // Where a deleted report's folder goes.
 QString GetTrashName()
@@ -148,6 +246,7 @@ bool IssueReportWindow::TimelineItem::operator==(const TimelineItem& other) cons
 
 IssueReportWindow::~IssueReportWindow()
 {
+  StopThumbnails();
   StopRenderingFrames();
   if (m_thread.joinable())
     m_thread.join();
@@ -264,7 +363,9 @@ void IssueReportWindow::CreateWidgets()
   auto* const hint = new QLabel(tr("Click to pin a point, drag to pin a box. Click a pin to "
                                    "select it (its draw turns pink), right click to remove it. "
                                    "Left/Right: the previous or next picture (Shift: game "
-                                   "frames)."));
+                                   "frames). Wheel: zoom (the zoom stays from picture to "
+                                   "picture), right or middle drag: move the zoomed picture, 0: "
+                                   "the whole picture."));
   hint->setWordWrap(true);
   picture_layout->addWidget(hint);
   splitter->addWidget(picture_side);
@@ -338,12 +439,27 @@ void IssueReportWindow::CreateWidgets()
   auto* const list_splitter = new QSplitter(Qt::Vertical);
   m_report_table = new QTableWidget(0, REPORT_COLUMNS);
   m_report_table->setHorizontalHeaderLabels(
-      {tr("Made"), tr("Status"), tr("Game"), tr("Where"), tr("Title"), tr("Build")});
+      {tr("Picture"), tr("Made"), tr("Status"), tr("Game"), tr("Where"), tr("Title"), tr("Build")});
+  m_report_table->horizontalHeaderItem(REPORT_PICTURE)
+      ->setToolTip(tr("The screenshot with its pins. Double-click: the picture itself."));
+  for (const int column : {REPORT_STATUS, REPORT_WHERE, REPORT_TITLE})
+  {
+    m_report_table->horizontalHeaderItem(column)->setToolTip(
+        tr("Click the selected report's cell (or double-click, or F2) to change it."));
+  }
   m_report_table->verticalHeader()->hide();
+  m_report_table->verticalHeader()->setDefaultSectionSize(THUMBNAIL_SIZE.height() + 6);
+  m_report_table->setIconSize(THUMBNAIL_SIZE);
   m_report_table->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_report_table->setSelectionMode(QAbstractItemView::SingleSelection);
-  m_report_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  // Title, Where and Status (FillReportTable makes only those editable).
+  m_report_table->setEditTriggers(QAbstractItemView::DoubleClicked |
+                                  QAbstractItemView::SelectedClicked |
+                                  QAbstractItemView::EditKeyPressed);
+  m_report_table->setItemDelegateForColumn(REPORT_STATUS, new StatusDelegate(m_report_table));
   m_report_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_PICTURE, QHeaderView::Fixed);
+  m_report_table->setColumnWidth(REPORT_PICTURE, THUMBNAIL_SIZE.width() + 10);
   m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_TITLE, QHeaderView::Stretch);
   // A column without text (no "Where" in the filtered rows) fits its header, which the theme's
   // header padding would otherwise cut ("Wher").
@@ -351,22 +467,15 @@ void IssueReportWindow::CreateWidgets()
       m_report_table->horizontalHeader()->fontMetrics().horizontalAdvance(tr("Where")) + 24);
   list_splitter->addWidget(m_report_table);
   // Delete: the list's context menu, or the Del key while the list has the focus.
-  auto* const delete_report = new QAction(tr("Delete..."), m_report_table);
-  delete_report->setShortcut(QKeySequence::Delete);
-  delete_report->setShortcutContext(Qt::WidgetShortcut);
-  m_report_table->addAction(delete_report);
+  m_delete_report = new QAction(tr("Delete..."), m_report_table);
+  m_delete_report->setShortcut(QKeySequence::Delete);
+  m_delete_report->setShortcutContext(Qt::WidgetShortcut);
+  m_report_table->addAction(m_delete_report);
   m_report_table->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_report_table, &QWidget::customContextMenuRequested, this,
-          [this, delete_report](const QPoint& position) {
-            const QModelIndex index = m_report_table->indexAt(position);
-            if (!index.isValid())
-              return;
-            m_report_table->selectRow(index.row());
-            QMenu menu(this);
-            menu.addAction(delete_report);
-            menu.exec(m_report_table->viewport()->mapToGlobal(position));
-          });
-  connect(delete_report, &QAction::triggered, this, &IssueReportWindow::DeleteSelectedReport);
+          &IssueReportWindow::ShowReportMenu);
+  connect(m_delete_report, &QAction::triggered, this, &IssueReportWindow::DeleteSelectedReport);
+  connect(m_report_table, &QTableWidget::itemChanged, this, &IssueReportWindow::OnReportCellEdited);
   m_report_details = new QPlainTextEdit;
   m_report_details->setReadOnly(true);
   m_report_details->setPlaceholderText(tr("Select a report: what is wrong, its history (the "
@@ -426,9 +535,22 @@ void IssueReportWindow::CreateWidgets()
     if (const IssueReport::Report* report = GetSelectedReport())
       QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(report->folder + "/report.md")));
   });
-  connect(m_report_table, &QTableWidget::cellDoubleClicked, this, [this] {
-    if (const IssueReport::Report* report = GetSelectedReport())
-      QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(report->folder + "/report.md")));
+  // A double-click on a cell that can be changed edits it; on the picture it opens the picture,
+  // elsewhere report.md.
+  connect(m_report_table, &QTableWidget::cellDoubleClicked, this, [this](int, int column) {
+    const IssueReport::Report* report = GetSelectedReport();
+    if (!report || column == REPORT_TITLE || column == REPORT_WHERE || column == REPORT_STATUS)
+      return;
+    if (column == REPORT_PICTURE)
+    {
+      const std::string picture = FindThumbnailSource(*report).first;
+      if (!picture.empty())
+      {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(picture)));
+        return;
+      }
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(ToQString(report->folder + "/report.md")));
   });
   connect(m_open_report_folder, &QPushButton::clicked, this, [this] {
     if (const IssueReport::Report* report = GetSelectedReport())
@@ -759,6 +881,7 @@ void IssueReportWindow::SetCapture(std::shared_ptr<IssueReport::Capture> capture
   m_last_recording_item.reset();
   m_eye = 0;
   m_position = -1;
+  m_view->ResetZoom();
 
   RebuildTimeline();
   // The screenshot first.
@@ -1280,6 +1403,13 @@ void IssueReportWindow::Save(bool resume)
   if (!m_capture)
     return;
   IssueReport::Report report = m_saved ? *m_saved : IssueReport::Report{};
+  // As saved now: its status may have changed in the Saved Reports tab since.
+  if (m_saved)
+  {
+    if (std::optional<IssueReport::Report> current =
+            IssueReport::LoadReport(m_saved->folder, nullptr))
+      report = std::move(*current);
+  }
   report.title = m_title->text().trimmed().toStdString();
   report.where = m_where->text().trimmed().toStdString();
   report.what_wrong = m_what_wrong->toPlainText().toStdString();
@@ -1374,6 +1504,11 @@ void IssueReportWindow::FillReportTable()
     {
       const IssueReport::Report& report = m_reports[m_shown_reports[i]];
       const int row = static_cast<int>(i);
+      auto* const picture = new QTableWidgetItem;
+      const auto thumbnail = m_thumbnails.find(report.folder);
+      if (thumbnail != m_thumbnails.end() && !thumbnail->second.pixmap.isNull())
+        picture->setData(Qt::DecorationRole, thumbnail->second.pixmap);
+      m_report_table->setItem(row, REPORT_PICTURE, picture);
       m_report_table->setItem(row, REPORT_MADE,
                               new QTableWidgetItem(ToQString(report.created.substr(0, 16))));
       auto* const status =
@@ -1398,6 +1533,14 @@ void IssueReportWindow::FillReportTable()
       m_report_table->setItem(row, REPORT_WHERE, new QTableWidgetItem(ToQString(report.where)));
       m_report_table->setItem(row, REPORT_TITLE, new QTableWidgetItem(ToQString(report.title)));
       m_report_table->setItem(row, REPORT_BUILD, new QTableWidgetItem(ToQString(report.build)));
+      for (int column = 0; column < REPORT_COLUMNS; ++column)
+      {
+        QTableWidgetItem* const item = m_report_table->item(row, column);
+        const bool editable =
+            column == REPORT_TITLE || column == REPORT_WHERE || column == REPORT_STATUS;
+        item->setFlags(editable ? item->flags() | Qt::ItemIsEditable :
+                                  item->flags() & ~Qt::ItemIsEditable);
+      }
       if (!m_selected_folder.empty() && report.folder == m_selected_folder)
         selected_row = row;
     }
@@ -1408,6 +1551,7 @@ void IssueReportWindow::FillReportTable()
     m_selected_folder.clear();
   ShowReportDetails();
   UpdateReportButtons();
+  LoadThumbnails();
 }
 
 const IssueReport::Report* IssueReportWindow::GetSelectedReport() const
@@ -1815,6 +1959,207 @@ void IssueReportWindow::DeleteSelectedReport()
     m_list_status->setText(
         tr("Deleted \"%1\": its folder is in %2.").arg(title).arg(GetTrashName()));
   }
+}
+
+void IssueReportWindow::ShowReportMenu(const QPoint& position)
+{
+  const QModelIndex index = m_report_table->indexAt(position);
+  if (!index.isValid())
+    return;
+  const int row = index.row();
+  m_report_table->selectRow(row);
+  QMenu menu(this);
+  // The buttons under the list, as they are for this report.
+  const auto add_button = [&menu](QPushButton* button) {
+    QAction* const action = menu.addAction(button->text(), button, &QPushButton::click);
+    action->setEnabled(button->isEnabled());
+  };
+  add_button(m_load_state);
+  add_button(m_play_recording);
+  menu.addSeparator();
+  add_button(m_fixed);
+  add_button(m_still_there);
+  menu.addSeparator();
+  const std::array<std::pair<int, QString>, 3> edits{{{REPORT_TITLE, tr("Edit Title")},
+                                                      {REPORT_WHERE, tr("Edit Where")},
+                                                      {REPORT_STATUS, tr("Change Status")}}};
+  for (const auto& edit : edits)
+  {
+    const int column = edit.first;
+    menu.addAction(edit.second, this, [this, row, column] {
+      if (QTableWidgetItem* const item = m_report_table->item(row, column))
+        m_report_table->editItem(item);
+    });
+  }
+  menu.addSeparator();
+  add_button(m_open_report);
+  add_button(m_open_report_folder);
+  menu.addSeparator();
+  menu.addAction(m_delete_report);
+  menu.exec(m_report_table->viewport()->mapToGlobal(position));
+}
+
+void IssueReportWindow::OnReportCellEdited(QTableWidgetItem* item)
+{
+  const int row = item->row();
+  const int column = item->column();
+  if (row < 0 || row >= static_cast<int>(m_shown_reports.size()))
+    return;
+  IssueReport::Report report = m_reports[m_shown_reports[row]];
+  const std::string text = item->text().trimmed().toStdString();
+  const auto show = [this, item](const std::string& value) {
+    const QSignalBlocker blocker(m_report_table);
+    item->setText(ToQString(value));
+  };
+  const QString title = ToQString(report.title);
+  std::string error;
+
+  if (column == REPORT_STATUS)
+  {
+    const std::optional<IssueReport::Status> status = IssueReport::ParseStatus(text);
+    if (!status || *status == report.status)
+    {
+      show(IssueReport::GetStatusName(report.status));
+      return;
+    }
+    if (!IssueReport::SetStatus(report, *status, {}, &error))
+    {
+      show(IssueReport::GetStatusName(report.status));
+      QMessageBox::critical(this, tr("Issue Report"),
+                            tr("The status could not be saved: %1").arg(ToQString(error)));
+      return;
+    }
+    m_list_status->setText(tr("\"%1\" is now %2.")
+                               .arg(title)
+                               .arg(QString::fromUtf8(IssueReport::GetStatusName(*status))));
+    // The counts, the filter and the row's style follow, once the editor has closed.
+    QTimer::singleShot(0, this, &IssueReportWindow::RefreshReports);
+    return;
+  }
+
+  if (column != REPORT_TITLE && column != REPORT_WHERE)
+    return;
+  std::string& field = column == REPORT_TITLE ? report.title : report.where;
+  // A report keeps a title (its folder keeps the first one).
+  if (text == field || (column == REPORT_TITLE && text.empty()))
+  {
+    show(field);
+    return;
+  }
+  const std::string before = field;
+  field = text;
+  if (!IssueReport::WriteReport(report, &error))
+  {
+    show(before);
+    QMessageBox::critical(this, tr("Issue Report"),
+                          tr("The report could not be saved: %1").arg(ToQString(error)));
+    return;
+  }
+  show(text);
+  m_reports[m_shown_reports[row]] = report;
+  // The report open in the Report tab: its fields follow (its Save Changes writes them).
+  if (m_saved && m_saved->folder == report.folder)
+  {
+    m_saved->title = report.title;
+    m_saved->where = report.where;
+    const QSignalBlocker title_blocker(m_title);
+    const QSignalBlocker where_blocker(m_where);
+    m_title->setText(ToQString(report.title));
+    m_where->setText(ToQString(report.where));
+  }
+  ShowReportDetails();
+  m_list_status->setText(column == REPORT_TITLE ?
+                             tr("Renamed \"%1\" to \"%2\" (its folder keeps its name).")
+                                 .arg(title)
+                                 .arg(ToQString(report.title)) :
+                             tr("Saved where \"%1\" happens.").arg(ToQString(report.title)));
+}
+
+void IssueReportWindow::LoadThumbnails()
+{
+  if (!m_thumbnail_threads.empty())
+  {
+    m_thumbnails_wanted = true;
+    return;
+  }
+  struct Job
+  {
+    std::string folder;
+    std::string path;
+    std::string key;
+  };
+  auto jobs = std::make_shared<std::vector<Job>>();
+  for (const size_t index : m_shown_reports)
+  {
+    const IssueReport::Report& report = m_reports[index];
+    auto [path, key] = FindThumbnailSource(report);
+    const auto known = m_thumbnails.find(report.folder);
+    if (known != m_thumbnails.end() && known->second.key == key)
+      continue;
+    if (path.empty())
+    {
+      m_thumbnails[report.folder] = {};
+      continue;
+    }
+    jobs->push_back({report.folder, std::move(path), std::move(key)});
+  }
+  if (jobs->empty())
+    return;
+  m_stop_thumbnails = false;
+  const size_t thread_count = std::min(THUMBNAIL_THREADS, jobs->size());
+  auto next = std::make_shared<std::atomic<size_t>>(0);
+  auto running = std::make_shared<std::atomic<size_t>>(thread_count);
+  for (size_t t = 0; t < thread_count; ++t)
+  {
+    m_thumbnail_threads.emplace_back([this, jobs, next, running] {
+      for (size_t i = (*next)++; i < jobs->size() && !m_stop_thumbnails; i = (*next)++)
+      {
+        const Job& job = (*jobs)[i];
+        QImage image = LoadThumbnail(job.path, job.key);
+        QueueOnObject(this, [this, folder = job.folder, key = job.key, image = std::move(image)] {
+          OnThumbnailLoaded(folder, key, image);
+        });
+      }
+      if (--*running == 0)
+        QueueOnObject(this, [this] { OnThumbnailsDone(); });
+    });
+  }
+}
+
+void IssueReportWindow::OnThumbnailLoaded(const std::string& folder, const std::string& key,
+                                          const QImage& image)
+{
+  Thumbnail& thumbnail = m_thumbnails[folder];
+  thumbnail.key = key;
+  thumbnail.pixmap = image.isNull() ? QPixmap() : QPixmap::fromImage(image);
+  if (thumbnail.pixmap.isNull())
+    return;
+  const QSignalBlocker blocker(m_report_table);
+  for (size_t row = 0; row < m_shown_reports.size(); ++row)
+  {
+    if (m_reports[m_shown_reports[row]].folder != folder)
+      continue;
+    if (QTableWidgetItem* const item = m_report_table->item(static_cast<int>(row), REPORT_PICTURE))
+      item->setData(Qt::DecorationRole, thumbnail.pixmap);
+  }
+}
+
+void IssueReportWindow::OnThumbnailsDone()
+{
+  StopThumbnails();
+  if (std::exchange(m_thumbnails_wanted, false))
+    LoadThumbnails();
+}
+
+void IssueReportWindow::StopThumbnails()
+{
+  m_stop_thumbnails = true;
+  for (std::thread& thread : m_thumbnail_threads)
+  {
+    if (thread.joinable())
+      thread.join();
+  }
+  m_thumbnail_threads.clear();
 }
 
 #endif
