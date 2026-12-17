@@ -2324,6 +2324,39 @@ TEST(FrameInterpolationStillJumps, OffASteadyCourse)
   EXPECT_TRUE(JumpedOffCourse(at(0, 0, -300), at(10, 0, -300), at(-70, 0, -300), 40.0f));
 }
 
+// Sonic Adventure 2's Meteor Herd draws its arena's wall as one mesh four times, a quarter turn
+// apart about the arena's centre, the matrices' origin. A quarter paired with its neighbour turned
+// a quarter turn about the origin, which stayed where it was: the mesh (its centre 420 units from
+// the origin, 40 units a meter) swung 600 units across the arena.
+TEST(FrameInterpolationStillJumps, SwungAboutThePointItStaysAt)
+{
+  const std::array<float, 3> origin{693, 67, 11};
+  const std::array<float, 3> arc{300, 150, 300};
+  const Affine before = MakeRotY(0, origin);
+  EXPECT_TRUE(SwungOffCourse(before, before, MakeRotY(90, origin), arc, 40.0f));
+  EXPECT_TRUE(SwungOffCourse(before, before, MakeRotY(-90, origin), arc, 40.0f));
+  // Turned 30 degrees: a motion.
+  EXPECT_FALSE(SwungOffCourse(before, before, MakeRotY(30, origin), arc, 40.0f));
+  // Spinning 60 degrees a frame, on its course or 50 degrees past it.
+  EXPECT_FALSE(SwungOffCourse(before, MakeRotY(60, origin), MakeRotY(120, origin), arc, 40.0f));
+  EXPECT_FALSE(SwungOffCourse(before, MakeRotY(60, origin), MakeRotY(170, origin), arc, 40.0f));
+  // A mesh centred on its origin turns without a swing (a wheel that starts to spin).
+  EXPECT_FALSE(SwungOffCourse(before, before, MakeRotY(90, origin), {}, 40.0f));
+  // A sword a meter long swinging 50 degrees about its hilt: its centre moves 17 units, under half
+  // a meter.
+  EXPECT_FALSE(SwungOffCourse(before, before, MakeRotY(50, origin), {0, 0, 20}, 40.0f));
+  // A slide that stays straight is JumpedOffCourse's.
+  EXPECT_FALSE(SwungOffCourse(before, before, MakeRotY(0, {693, 67, 211}), arc, 40.0f));
+  // A character that turns around (a 180 degree turn about its body's axis at x = 0): its arm's
+  // shoulder, 8 units to the side, turned around the body too, 16 units, while the arm's centre,
+  // 12 units further out, moved 40.
+  EXPECT_FALSE(SwungOffCourse(MakeRotY(0, {8, 0, 0}), MakeRotY(0, {8, 0, 0}),
+                              MakeRotY(180, {-8, 0, 0}), {12, 0, 0}, 40.0f));
+  // About a point that stayed, it swung.
+  EXPECT_TRUE(SwungOffCourse(MakeRotY(0, {8, 0, 0}), MakeRotY(0, {8, 0, 0}),
+                             MakeRotY(180, {8, 0, 0}), {12, 0, 0}, 40.0f));
+}
+
 // Sonic Adventure 2's Security Hall draws each laser every other frame: in between, the pairing
 // gave each beam another beam of the other half (14.7 units long, turned 90 degrees, 145 units
 // away). Two frames ago the beam was where it is (to a tenth of a unit, it moves).

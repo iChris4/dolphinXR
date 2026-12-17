@@ -113,6 +113,24 @@ bool Decompose(const Affine& m, Decomposed* out)
   out->u = {u00, u01, u02, u11, u12, u22};
   return std::ranges::all_of(out->q, [](float v) { return std::isfinite(v); });
 }
+
+// Whether each axis of b points within the angle whose cosine is min_cos of a's (their directions,
+// not their lengths). An axis both flatten to nothing is skipped; an axis only one flattens, and
+// NaN, fail.
+bool AxesWithin(const Affine& a, const Affine& b, float min_cos)
+{
+  for (size_t c = 0; c < 3; ++c)
+  {
+    const float sa = std::hypot(a[c], a[4 + c], a[8 + c]);
+    const float sb = std::hypot(b[c], b[4 + c], b[8 + c]);
+    if (sa == 0.0f && sb == 0.0f)
+      continue;
+    const float dot = a[c] * b[c] + a[4 + c] * b[4 + c] + a[8 + c] * b[8 + c];
+    if (!(sa > 0.0f && sb > 0.0f && dot >= min_cos * sa * sb))
+      return false;
+  }
+  return true;
+}
 }  // namespace
 
 bool TranslationGate::Allows(const std::array<float, 3>& previous,
@@ -1444,24 +1462,12 @@ bool SameScale(const Affine& a, const Affine& b)
 }
 
 // Whether two one-matrix transforms point each axis alike, within about 10 degrees (the axes'
-// directions; SameScale compares their lengths). An axis both flatten to nothing is skipped.
-// Sonic Adventure 2's Meteor Herd draws the wall around its arena as one mesh four times, a quarter
-// turn apart about one origin: each quarter is in place with all four by its translation.
+// directions; SameScale compares their lengths). Sonic Adventure 2's Meteor Herd draws the wall
+// around its arena as one mesh four times, a quarter turn apart about one origin: each quarter is
+// in place with all four by its translation.
 bool SameOrientation(const Affine& a, const Affine& b)
 {
-  constexpr float MIN_COS = 0.985f;
-  for (size_t c = 0; c < 3; ++c)
-  {
-    const float sa = std::hypot(a[c], a[4 + c], a[8 + c]);
-    const float sb = std::hypot(b[c], b[4 + c], b[8 + c]);
-    if (sa == 0.0f && sb == 0.0f)
-      continue;
-    const float dot = a[c] * b[c] + a[4 + c] * b[4 + c] + a[8 + c] * b[8 + c];
-    // NaN fails.
-    if (!(sa > 0.0f && sb > 0.0f && dot >= MIN_COS * sa * sb))
-      return false;
-  }
-  return true;
+  return AxesWithin(a, b, 0.985f);
 }
 
 // How far apart two draws are, for pairing look-alike draws; infinity when they cannot pair.
@@ -2565,6 +2571,33 @@ bool JumpedOffCourse(const Affine& previous, const Affine& predicted, const Affi
                                 0.02f * std::sqrt(distance2), 4.0f * std::sqrt(speed2)});
   // NaN jumps.
   return !(error2 < limit * limit);
+}
+
+bool SwungOffCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                    const std::array<float, 3>& centre, float units_per_meter)
+{
+  // cos 2 and 45 degrees.
+  if (!AxesWithin(previous, predicted, 0.99939f) || AxesWithin(predicted, current, 0.70711f))
+    return false;
+  const Affine centre_predicted = AtPivot(predicted, centre);
+  const Affine centre_current = AtPivot(current, centre);
+  if (!JumpedOffCourse(AtPivot(previous, centre), centre_predicted, centre_current,
+                       units_per_meter))
+  {
+    return false;
+  }
+  // About the point it stays at: off its course a tenth as far as the centre at most. A character
+  // that turns around swings its arm about its shoulder, which turns around the body too. NaN
+  // fails.
+  const std::array<float, 3> a = Translation(predicted), b = Translation(current),
+                             ca = Translation(centre_predicted), cb = Translation(centre_current);
+  float pivot2 = 0.0f, centre2 = 0.0f;
+  for (size_t r = 0; r < 3; ++r)
+  {
+    pivot2 += (b[r] - a[r]) * (b[r] - a[r]);
+    centre2 += (cb[r] - ca[r]) * (cb[r] - ca[r]);
+  }
+  return pivot2 * 100.0f <= centre2;
 }
 
 bool BackWhereItWas(const Affine& previous, const Affine& earlier, const Affine& current,

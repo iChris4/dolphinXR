@@ -507,6 +507,19 @@ bool IsSpriteMesh(const u8* positions, size_t count, size_t stride);
 bool JumpedOffCourse(const Affine& previous, const Affine& predicted, const Affine& current,
                      float units_per_meter);
 
+// Whether a draw swung off the course its pair predicted about the point it stays at: the
+// predicted step does not turn it (within 2 degrees: it stood still, or slid), the draw points an
+// axis more than 45 degrees off it, and its mesh's centre (centre, from the point the matrices are
+// at) jumped off course (JumpedOffCourse), ten times as far as that point at least. The pair is
+// another piece that looks the same, turned about the same point: Sonic Adventure 2's Meteor Herd
+// draws its arena's wall as one mesh four times, a quarter turn apart about the arena's centre, and
+// a quarter paired with its neighbour swung across the arena. Its origin, about which it turned,
+// did not move. A draw that spins keeps turning by its predicted step, a quick swing of a limb or a
+// sword moves its centre less than half a meter, and a character that turns around turns its arms'
+// joints around too.
+bool SwungOffCourse(const Affine& previous, const Affine& predicted, const Affine& current,
+                    const std::array<float, 3>& centre, float units_per_meter);
+
 // Whether a draw is back where a draw that looks the same was two frames ago (earlier), while its
 // pair in the previous frame (previous) is another one, at least 4 times further away: the game
 // draws it every other frame (Sonic Adventure 2's Security Hall lasers, half of them a frame). All

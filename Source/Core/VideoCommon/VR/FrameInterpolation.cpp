@@ -4765,10 +4765,24 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       // frames, not refused (a fast swing; the spin-dash ball charging in place, back where it was
       // two frames ago).
       const bool part = current_entries[i].named && character_of(draw) != nullptr;
-      const bool off_course = draw.camera >= 0 &&
-                              JumpedOffCourse(partner_at, partner_course, current_at, upm) &&
-                              (partner_predicted || partner.camera_locked ||
-                               JumpedOffCourse(view_course, view_course, current_at, upm));
+      const bool jumped = draw.camera >= 0 &&
+                          JumpedOffCourse(partner_at, partner_course, current_at, upm) &&
+                          (partner_predicted || partner.camera_locked ||
+                           JumpedOffCourse(view_course, view_course, current_at, upm));
+      // Nor does a draw that did not turn swing its mesh about the point it stays at (Sonic
+      // Adventure 2's Meteor Herd: its arena's wall is four quarters of one mesh, a quarter turn
+      // apart about the arena's centre, each lit by the lights near it; with the camera moving, a
+      // quarter whose lighting changed paired with its neighbour that had that lighting, and swung
+      // across the arena, a hole in the wall where it had been). The pivot, its origin, did not
+      // move.
+      std::array<float, 3> centre{};
+      for (size_t k = 0; k < 3; ++k)
+        centre[k] = 0.5f * (draw.model_low[k] + draw.model_high[k]) - pivot[k];
+      const bool swung = !jumped && draw.camera >= 0 && draw.model_box &&
+                         SwungOffCourse(partner_at, partner_course, current_at, centre, upm) &&
+                         (partner_predicted || partner.camera_locked ||
+                          SwungOffCourse(view_course, view_course, current_at, centre, upm));
+      const bool off_course = jumped || swung;
       frame.character_pairs += off_course && part ? 1 : 0;
       if (off_course && !part)
       {
