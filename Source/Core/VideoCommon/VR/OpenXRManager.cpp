@@ -2772,11 +2772,38 @@ void OpenXRManager::UpdateInputActions()
   XrActionsSyncInfo sync_info{XR_TYPE_ACTIONS_SYNC_INFO};
   sync_info.countActiveActionSets = 1;
   sync_info.activeActionSets = &active_action_set;
+
+  // Rendering-coupled consumers (Controller Anchor) need poses at the predicted display
+  // time so anchored elements stay glued to the rendered frame; pure input consumers (the
+  // Wii pointer, motion) want measured poses at "now" — prediction extrapolates fast
+  // controller motion several frames ahead and sprays the aim ray.
+  // The input thread polls between frames and wants the measured pose of each poll. The
+  // per-frame fallback never samples later than the frame's display time.
+  const auto get_input_time = [this] {
+    if (IsInputThreadActive())
+    {
+      if (const XrTime now = GetNowTime(); now > 0)
+        return now;
+    }
+    return GetInputSampleTime();
+  };
+
   const XrResult sync_result = xrSyncActions(m_session, &sync_info);
   if (sync_result == XR_SESSION_NOT_FOCUSED)
   {
-    // XR_SESSION_NOT_FOCUSED is a success code but means input is inactive.
-    // Don't reset state — keep previous connected status to avoid flicker in UI.
+    // XR_SESSION_NOT_FOCUSED is a success code: the runtime has the input (its system menu,
+    // another app) and every action reads inactive. Keep the controllers connected at their last
+    // poses, so that the UI does not flicker, but at rest: a button or stick held as focus left
+    // must not stay held in the game until focus returns. The sample time still advances, so
+    // the Wii Remote's motion reads the frozen poses as still.
+    Common::VR::OpenXRInputSnapshot snapshot = Common::VR::OpenXRInputState::GetSnapshot();
+    for (Common::VR::OpenXRControllerState& controller : snapshot.controllers)
+      controller.ReleaseControls();
+    UpdateMenuGate(snapshot.controllers);
+    Common::VR::OpenXRInputState::SetControllers(
+        snapshot.controllers, snapshot.runtime_active, snapshot.head_pose, snapshot.head_view_pose,
+        snapshot.interaction_profiles, false, get_input_time(), m_menu_gate.input,
+        snapshot.view_units_per_meter, snapshot.head_rig_pose, snapshot.eye_views);
     return;
   }
   if (XR_FAILED(sync_result))
@@ -2787,18 +2814,7 @@ void OpenXRManager::UpdateInputActions()
 
   std::array<Common::VR::OpenXRControllerState, 2> controllers{};
 
-  // Rendering-coupled consumers (Controller Anchor) need poses at the predicted display
-  // time so anchored elements stay glued to the rendered frame; pure input consumers (the
-  // Wii pointer, motion) want measured poses at "now" — prediction extrapolates fast
-  // controller motion several frames ahead and sprays the aim ray.
-  // The input thread polls between frames and wants the measured pose of each poll. The
-  // per-frame fallback never samples later than the frame's display time.
-  XrTime input_time = GetInputSampleTime();
-  if (IsInputThreadActive())
-  {
-    if (const XrTime now = GetNowTime(); now > 0)
-      input_time = now;
-  }
+  const XrTime input_time = get_input_time();
   const XrTime predicted_display_time = GetPredictedDisplayTime();
   const XrTime display_time = predicted_display_time > 0 ? predicted_display_time : input_time;
 
