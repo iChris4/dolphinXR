@@ -680,6 +680,12 @@ if(ENABLE_VR)
   set(BUILD_SDK_TESTS OFF CACHE BOOL "" FORCE)
   set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
   add_subdirectory(Externals/OpenXR "${CMAKE_BINARY_DIR}/Externals/OpenXR" EXCLUDE_FROM_ALL)
+  if(NOT MSVC)
+    # Dolphin builds with -fno-exceptions, but the loader catches exceptions
+    # (BUILD_LOADER_WITH_EXCEPTION_HANDLING is on by default), and jnipp, its Android JNI helper,
+    # throws them.
+    target_compile_options(openxr_loader PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+  endif()
 endif()
 
 if(NOT (WIN32 AND _M_ARM_64))
