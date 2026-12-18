@@ -77,6 +77,21 @@ DXContext::DXContext() = default;
 
 DXContext::~DXContext()
 {
+  // The backend's shutdown destroys the EFB, the texture cache and the rest after its last
+  // submitted command list, so their deferred destruction keeps a reference in the command lists
+  // until a fence nothing signals any more. Wait for the GPU and release them: otherwise every
+  // stopped game keeps all its GPU memory (several GB at a high internal resolution in VR), and
+  // the device with it, for as long as Dolphin runs.
+  if (m_command_queue && m_fence && m_fence_event &&
+      SUCCEEDED(m_command_queue->Signal(m_fence.Get(), m_current_fence_value)) &&
+      m_fence->GetCompletedValue() < m_current_fence_value &&
+      SUCCEEDED(m_fence->SetEventOnCompletion(m_current_fence_value, m_fence_event)))
+  {
+    WaitForSingleObject(m_fence_event, INFINITE);
+  }
+  for (CommandListResources& res : m_command_lists)
+    DestroyPendingResources(res);
+
   if (m_fence_event)
     CloseHandle(m_fence_event);
 }
