@@ -3794,6 +3794,15 @@ XrQuaternionf AgentRotation(const OpenXRManager::AgentPose& pose)
   const XrQuaternionf roll = {0.0f, 0.0f, std::sin(r), std::cos(r)};
   return MultiplyQuaternions(MultiplyQuaternions(yaw, pitch), roll);
 }
+
+// The Lean Back Angle in radians, 0 when off. The eyes turn down by it (ComputeEyeRigsFrom), so
+// the game's forward, the virtual screen and the flat panel stand that much higher in the room.
+float LeanBackRadians()
+{
+  constexpr float DEG_TO_RAD = 0.01745329252f;
+  return g_ActiveConfig.vr_enable_lean_back_angle ? g_ActiveConfig.vr_lean_back_angle * DEG_TO_RAD :
+                                                    0.0f;
+}
 }  // namespace
 
 void OpenXRManager::ApplyAgentHeadPose()
@@ -3873,20 +3882,33 @@ void OpenXRManager::ResetFlatScreenAnchor()
 
 XrPosef OpenXRManager::GetVirtualScreenPose() const
 {
-  // The virtual screen's view space has its origin at the home position and the reference
-  // space's axes, without the game camera's Height and Forward (ComputeEyeRigsFrom's tracked
-  // rows); a tracking mode that pins the head moves the view with it. The virtual screen is
-  // centred vr_screen_distance in front, facing back (GeometryShaderManager's vr_screen).
+  // The virtual screen is centred vr_screen_distance in front of the origin of its view space,
+  // facing back (GeometryShaderManager's vr_screen). That space has its origin at the home
+  // position and the reference space's axes, without the game camera's Height and Forward, and
+  // the eyes are turned down in it by the Lean Back Angle (ComputeEyeRigsFrom): a point V of it
+  // shows at eye + Rx(lean) (V - eye_in_view), where eye_in_view is the eye relative to the home
+  // position, after a tracking mode that pins the head.
   const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
-  XrVector3f position = m_home_position;
-  for (u32 eye = 0; eye < 2; ++eye)
+  XrVector3f eye{};
+  XrVector3f eye_in_view{};
+  for (u32 i = 0; i < 2; ++i)
   {
-    position.x += 0.5f * (m_eye_views[eye].pose.position.x - adjusted[eye].pose.position.x);
-    position.y += 0.5f * (m_eye_views[eye].pose.position.y - adjusted[eye].pose.position.y);
-    position.z += 0.5f * (m_eye_views[eye].pose.position.z - adjusted[eye].pose.position.z);
+    eye.x += 0.5f * m_eye_views[i].pose.position.x;
+    eye.y += 0.5f * m_eye_views[i].pose.position.y;
+    eye.z += 0.5f * m_eye_views[i].pose.position.z;
+    eye_in_view.x += 0.5f * (adjusted[i].pose.position.x - m_home_position.x);
+    eye_in_view.y += 0.5f * (adjusted[i].pose.position.y - m_home_position.y);
+    eye_in_view.z += 0.5f * (adjusted[i].pose.position.z - m_home_position.z);
   }
-  position.z -= g_ActiveConfig.vr_screen_distance;
-  return {{0.0f, 0.0f, 0.0f, 1.0f}, position};
+  const float lean = LeanBackRadians();
+  const float cos_lean = std::cos(lean), sin_lean = std::sin(lean);
+  const float to_y = -eye_in_view.y;
+  const float to_z = -g_ActiveConfig.vr_screen_distance - eye_in_view.z;
+  XrPosef pose;
+  pose.orientation = {std::sin(0.5f * lean), 0.0f, 0.0f, std::cos(0.5f * lean)};
+  pose.position = {eye.x - eye_in_view.x, eye.y + cos_lean * to_y - sin_lean * to_z,
+                   eye.z + sin_lean * to_y + cos_lean * to_z};
+  return pose;
 }
 
 XrPosef OpenXRManager::GetFlatScreenPose() const
@@ -3898,9 +3920,10 @@ XrPosef OpenXRManager::GetFlatScreenPose() const
 
   const float distance = g_ActiveConfig.vr_screen_distance;
 
-  // Head center and yaw-only heading, so the panel sits in front of the user, upright and
-  // level (no pitch/roll), matching PPSSPP's flat-screen placement. Only the anchor is cached:
-  // the distance is applied on every call so the setting changes live.
+  // Head center and yaw-only heading, so the panel sits in front of the user, upright (no roll)
+  // and level, matching PPSSPP's flat-screen placement; the Lean Back Angle raises it around the
+  // head and tilts it to face the head, as it does the virtual screen. Only the anchor is cached:
+  // the distance and the lean apply on every call so the settings change live.
   std::lock_guard lock(m_flat_screen_anchor_mutex);
   if (!m_flat_screen_anchor)
   {
@@ -3911,15 +3934,16 @@ XrPosef OpenXRManager::GetFlatScreenPose() const
     if (!m_flat_screen_anchor)
       return {{0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, -distance}};
   }
-  return PanelMath::PoseInFront(*m_flat_screen_anchor, distance);
+  return PanelMath::PoseInFront(*m_flat_screen_anchor, distance, 0.0f, LeanBackRadians());
 }
 
-std::optional<XrPosef> OpenXRManager::GetAnchoredFlatScreenPose() const
+std::optional<XrPosef> OpenXRManager::GetAnchoredFlatScreenPose(float distance,
+                                                                float lean_back) const
 {
   std::lock_guard lock(m_flat_screen_anchor_mutex);
   if (!m_flat_screen_anchor)
     return std::nullopt;
-  return PanelMath::PoseInFront(*m_flat_screen_anchor, g_ActiveConfig.vr_screen_distance);
+  return PanelMath::PoseInFront(*m_flat_screen_anchor, distance, 0.0f, lean_back);
 }
 
 void OpenXRManager::SetFlatScreenAspect(float aspect)
@@ -4533,7 +4557,6 @@ bool OpenXRManager::GetControllerAnchorViewPose(int hand, float units_per_meter,
 
 OpenXRManager::AimMapping OpenXRManager::CaptureAimMapping() const
 {
-  constexpr float DEG_TO_RAD = 0.01745329252f;
   AimMapping mapping;
   mapping.valid = m_views_located;
   // GetTrackingAdjustedEyeViews first: it may set the home position the rig snapshot reads.
@@ -4554,9 +4577,7 @@ OpenXRManager::AimMapping OpenXRManager::CaptureAimMapping() const
       g_ActiveConfig.vr_enable_camera_height ? g_ActiveConfig.vr_camera_height : 0.0f;
   mapping.camera_forward =
       g_ActiveConfig.vr_enable_camera_forward ? g_ActiveConfig.vr_camera_forward : 0.0f;
-  mapping.lean_back = g_ActiveConfig.vr_enable_lean_back_angle ?
-                          g_ActiveConfig.vr_lean_back_angle * DEG_TO_RAD :
-                          0.0f;
+  mapping.lean_back = LeanBackRadians();
   mapping.screen_distance = g_ActiveConfig.vr_screen_distance;
   mapping.screen_size = g_ActiveConfig.vr_screen_size;
   return mapping;
@@ -4587,7 +4608,7 @@ XrPosef OpenXRManager::RigAimPose(const AimMapping& mapping, const Common::VR::O
                        aim.position[2] - mapping.raw_center.z};
   XrQuaternionf orientation = {aim.orientation[0], aim.orientation[1], aim.orientation[2],
                                aim.orientation[3]};
-  const float lean_back = apply_game_camera ? mapping.lean_back : 0.0f;
+  const float lean_back = mapping.lean_back;
   if (lean_back != 0.0f)
   {
     // The Lean Back Angle turns the eyes down about X (ComputeEyeRigsFrom): the hand turns with
@@ -4808,8 +4829,9 @@ void OpenXRManager::ComputeVirtualScreenHit(const AimMapping& mapping,
 
   if (mapping.flat_screen)
   {
-    // Flat panel: a world-locked quad in reference space (meters), yaw-only orientation.
-    const std::optional<XrPosef> quad = GetAnchoredFlatScreenPose();
+    // Flat panel: a world-locked quad in reference space (meters), heading and lean only.
+    const std::optional<XrPosef> quad =
+        GetAnchoredFlatScreenPose(mapping.screen_distance, mapping.lean_back);
     if (!quad)
       return;
     const std::optional<PanelMath::QuadHit> hit =
@@ -4905,10 +4927,9 @@ OpenXRManager::ComputeEyeRigsFrom(const std::array<XREyeView, 2>& eye_views, con
 {
   const float s = std::max(units_per_meter, 0.0001f);
   constexpr float DEG_TO_RAD = 0.01745329252f;
-  const float lean_back_rad =
-      apply_game_camera && g_ActiveConfig.vr_enable_lean_back_angle ?
-          g_ActiveConfig.vr_lean_back_angle * DEG_TO_RAD :
-          0.0f;
+  // The Lean Back Angle turns the eyes down for both rows, the game camera's and the virtual
+  // screen's: a reclined player sees the screen and the HUD with the scene.
+  const float lean_back_rad = LeanBackRadians();
   // Positive UI values should move the camera forward.
   // In this projection path, decreasing eye-space Z corresponds to moving forward.
   const float camera_forward_units =

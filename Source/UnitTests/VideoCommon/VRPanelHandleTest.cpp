@@ -81,6 +81,38 @@ TEST(VRPanelMath, HeadingsHaveNoRoll)
   EXPECT_NEAR(in_front.w, heading.w, 1e-6f);
 }
 
+TEST(VRPanelMath, PoseInFrontPitchTurnsThePanelAroundTheAnchor)
+{
+  const PanelMath::YawAnchor anchor{{0.2f, 1.6f, 0.1f}, 0.8f};
+  constexpr float DISTANCE = 2.0f;
+  constexpr float Y_OFFSET = 0.1f;
+
+  // No pitch: level, the distance ahead along the heading.
+  const XrPosef level = PanelMath::PoseInFront(anchor, DISTANCE, Y_OFFSET);
+  ExpectNear(level.position,
+             {0.2f - std::sin(0.8f) * DISTANCE, 1.7f, 0.1f - std::cos(0.8f) * DISTANCE});
+  ExpectNear(PanelMath::RotateVector(level.orientation, {0.0f, 0.0f, 1.0f}),
+             {std::sin(0.8f), 0.0f, std::cos(0.8f)});
+
+  for (const float pitch : {0.5f, -0.785f})
+  {
+    const XrPosef pose = PanelMath::PoseInFront(anchor, DISTANCE, Y_OFFSET, pitch);
+    const XrVector3f pivot{anchor.center.x, anchor.center.y + Y_OFFSET, anchor.center.z};
+    // Still the distance from the (raised) anchor, raised by the pitch.
+    EXPECT_NEAR(Distance(pose.position, pivot), DISTANCE, 1e-4f);
+    EXPECT_NEAR(pose.position.y - pivot.y, DISTANCE * std::sin(pitch), 1e-4f);
+    // Facing the anchor, its right edge level: the heading turned the other way.
+    const XrVector3f normal = PanelMath::RotateVector(pose.orientation, {0.0f, 0.0f, 1.0f});
+    ExpectNear(normal,
+               {(pivot.x - pose.position.x) / DISTANCE, (pivot.y - pose.position.y) / DISTANCE,
+                (pivot.z - pose.position.z) / DISTANCE});
+    EXPECT_NEAR(PanelMath::RotateVector(pose.orientation, {1.0f, 0.0f, 0.0f}).y, 0.0f, 1e-5f);
+    const PanelMath::Heading heading = PanelMath::HeadingOf(pose.orientation);
+    EXPECT_NEAR(heading.yaw, 0.8f, 1e-4f);
+    EXPECT_NEAR(heading.pitch, -pitch, 1e-4f);
+  }
+}
+
 TEST(VRPanelMath, HeadingTowardAPoint)
 {
   // From a panel 1 m ahead and 1 m below the head: facing back (+Z), leaning back 45 degrees.

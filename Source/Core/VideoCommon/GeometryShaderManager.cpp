@@ -653,7 +653,7 @@ void GeometryShaderManager::SetConstants(PrimitiveType prim)
           // Only the normal immersive-perspective route represents the game camera (and the draws
           // placed over its scene).  Virtual screens (including orthographic HUD and perspective
           // Screen Pane draws) stay tied to the tracked room pose and therefore do not inherit
-          // Free Look or camera offsets.
+          // Free Look or camera offsets (the Lean Back Angle turns both rows).
           const bool use_game_camera =
               (constants.stereoparams[3] > 0.5f && constants.stereoparams[3] < 1.5f) ||
               constants.stereoparams[3] == VR_STEREO_SCENE_SCREEN;

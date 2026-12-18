@@ -846,7 +846,7 @@ private:
   // `remove_camera_pitch` false: relative to the game camera's level frame (no
   // LatchGameCameraPitch).
   // apply_camera_anchor false: as the virtual screen is drawn (the tracked eye rows), in front of
-  // the head whatever the Camera Anchor, Camera Height, Forward and Lean Back Angle do.
+  // the head whatever the Camera Anchor, Camera Height and Forward do.
   bool MapAimPoseToGameView(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                             float units_per_meter, std::array<float, 3>* out_position,
                             std::array<float, 9>* out_rotation, bool remove_camera_pitch = true,
@@ -863,8 +863,8 @@ private:
                        bool remove_camera_pitch = true) const;
   // MapAimPoseToGameView's first step: the aim pose relative to the camera rig, its position in
   // meters (from the eyes' home position, with the tracking mode), before the Camera Anchor's
-  // rotation and position. apply_game_camera: as the eyes are rendered from the game camera, with
-  // Camera Height and Forward, and the Lean Back Angle that turns the eyes down.
+  // rotation and position, turned with the eyes by the Lean Back Angle. apply_game_camera: as the
+  // eyes are rendered from the game camera, with Camera Height and Forward.
   static XrPosef RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                             bool apply_game_camera);
   // LatchCameraAnchorSource: the frames latched, those the CPU thread had already published a
@@ -890,15 +890,18 @@ private:
   // Records and tells the end of the session, unless Dolphin asked for it (ShutdownSession).
   void NoteSessionEnd(SessionEnd end);
   // World-locked quad pose for the flat panel, in reference space. Anchored lazily to the
-  // current head pose (video thread) and re-anchored after a recenter. In a VR stereo session
-  // (the frames a game composes in RAM), the virtual screen's pose instead.
+  // current head pose (video thread) and re-anchored after a recenter; raised around the head by
+  // the Lean Back Angle. In a VR stereo session (the frames a game composes in RAM), the virtual
+  // screen's pose instead.
   XrPosef GetFlatScreenPose() const;
   // Where the virtual screen is, in reference space: vr_screen_distance in front of the home
-  // position, as GeometryShaderManager places it in the game's view (video thread).
+  // position, raised by the Lean Back Angle, as GeometryShaderManager places it in the game's view
+  // (video thread).
   XrPosef GetVirtualScreenPose() const;
-  // Same pose for the input thread, which must not capture the anchor (eye views belong to
-  // the video thread). Returns nullopt until the video thread has anchored the panel.
-  std::optional<XrPosef> GetAnchoredFlatScreenPose() const;
+  // The flat panel's pose for the input thread, which must not capture the anchor (eye views
+  // belong to the video thread), with the distance and lean (radians) of its aim mapping. Returns
+  // nullopt until the video thread has anchored the panel.
+  std::optional<XrPosef> GetAnchoredFlatScreenPose(float distance, float lean_back) const;
   void CaptureStartupDisplayRefreshRateFromExtension();
   // XR pacing thread: logs the GPU FIFO state when the game stops sending frames.
   void LogGameStall(bool no_fresh_frame);

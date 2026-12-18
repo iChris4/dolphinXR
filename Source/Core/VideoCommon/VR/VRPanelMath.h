@@ -85,14 +85,21 @@ inline std::optional<YawAnchor> HeadYawAnchor(const XrPosef& left_eye, const XrP
                    YawOf(left_eye.orientation)};
 }
 
-// Upright, level panel `distance` meters in front of the anchor along its heading, facing the
-// anchor, raised by `y_offset` meters.
-inline XrPosef PoseInFront(const YawAnchor& anchor, float distance, float y_offset = 0.0f)
+// Upright panel `distance` meters in front of the anchor along its heading, facing the anchor,
+// raised by `y_offset` meters. `pitch` radians turns it up around the anchor (down when
+// negative), tilted to keep facing it; level at 0.
+inline XrPosef PoseInFront(const YawAnchor& anchor, float distance, float y_offset = 0.0f,
+                           float pitch = 0.0f)
 {
+  // The heading's yaw about +Y after the pitch about +X.
+  const float sy = std::sin(anchor.yaw * 0.5f), cy = std::cos(anchor.yaw * 0.5f);
+  const float sx = std::sin(pitch * 0.5f), cx = std::cos(pitch * 0.5f);
+  const float forward = distance * std::cos(pitch);
   XrPosef pose{};
-  pose.orientation = {0.0f, std::sin(anchor.yaw * 0.5f), 0.0f, std::cos(anchor.yaw * 0.5f)};
-  pose.position = {anchor.center.x - std::sin(anchor.yaw) * distance, anchor.center.y + y_offset,
-                   anchor.center.z - std::cos(anchor.yaw) * distance};
+  pose.orientation = {cy * sx, sy * cx, -sy * sx, cy * cx};
+  pose.position = {anchor.center.x - std::sin(anchor.yaw) * forward,
+                   anchor.center.y + y_offset + distance * std::sin(pitch),
+                   anchor.center.z - std::cos(anchor.yaw) * forward};
   return pose;
 }
 
