@@ -440,6 +440,52 @@ void VulkanOpenXR::FinalizePendingXRFrame(PendingXRFrame frame)
   m_async_frame_finalization_in_flight.store(false, std::memory_order_release);
 }
 
+// Reads one of the runtime's required Vulkan extension lists (xrGetVulkanInstanceExtensionsKHR or
+// xrGetVulkanDeviceExtensionsKHR, which share a signature). False when the runtime does not answer:
+// a device created without the extensions it requires crashes xrCreateSession.
+static bool QueryRuntimeVulkanExtensions(XrInstance instance, XrSystemId system,
+                                         const char* function_name, std::vector<std::string>* out)
+{
+  out->clear();
+  PFN_xrGetVulkanInstanceExtensionsKHR query = nullptr;
+  XrResult result =
+      xrGetInstanceProcAddr(instance, function_name, reinterpret_cast<PFN_xrVoidFunction*>(&query));
+  if (XR_FAILED(result) || !query)
+  {
+    ERROR_LOG_FMT(VIDEO, "OpenXR: Could not load {} ({}).", function_name,
+                  static_cast<int>(result));
+    return false;
+  }
+
+  uint32_t length = 0;
+  result = query(instance, system, 0, &length, nullptr);
+  if (XR_FAILED(result))
+  {
+    ERROR_LOG_FMT(VIDEO, "OpenXR: {} failed ({}).", function_name, static_cast<int>(result));
+    return false;
+  }
+  if (length == 0)
+    return true;
+
+  std::string list(length, '\0');
+  result = query(instance, system, length, &length, list.data());
+  if (XR_FAILED(result))
+  {
+    ERROR_LOG_FMT(VIDEO, "OpenXR: {} failed ({}).", function_name, static_cast<int>(result));
+    return false;
+  }
+  // The count includes the terminator.
+  if (const size_t end = list.find('\0'); end != std::string::npos)
+    list.resize(end);
+
+  INFO_LOG_FMT(VIDEO, "OpenXR: {}: {}", function_name, list);
+  std::istringstream stream(list);
+  std::string extension;
+  while (stream >> extension)
+    out->push_back(extension);
+  return true;
+}
+
 // static
 bool VulkanOpenXR::PreQueryVulkanExtensions(VulkanExtensionRequirements& out)
 {
@@ -518,45 +564,16 @@ bool VulkanOpenXR::PreQueryVulkanExtensions(VulkanExtensionRequirements& out)
     }
   }
 
-  // Query required Vulkan instance extensions.
-  PFN_xrGetVulkanInstanceExtensionsKHR pfnGetInstanceExts = nullptr;
-  xrGetInstanceProcAddr(xr_instance, "xrGetVulkanInstanceExtensionsKHR",
-                        reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetInstanceExts));
-  if (pfnGetInstanceExts)
+  // The Vulkan instance and device must be created with the extensions the runtime requires.
+  // Without the lists, VR stays off rather than binding a session to a device that lacks them; mgr,
+  // still local, destroys the XrInstance.
+  if (!QueryRuntimeVulkanExtensions(xr_instance, xr_system, "xrGetVulkanInstanceExtensionsKHR",
+                                    &out.instance_extensions) ||
+      !QueryRuntimeVulkanExtensions(xr_instance, xr_system, "xrGetVulkanDeviceExtensionsKHR",
+                                    &out.device_extensions))
   {
-    uint32_t ext_len = 0;
-    pfnGetInstanceExts(xr_instance, xr_system, 0, &ext_len, nullptr);
-    if (ext_len > 0)
-    {
-      std::string ext_str(ext_len, '\0');
-      pfnGetInstanceExts(xr_instance, xr_system, ext_len, &ext_len, ext_str.data());
-      INFO_LOG_FMT(VIDEO, "OpenXR: Required Vulkan instance extensions: {}", ext_str);
-      // Parse space-separated extension list.
-      std::istringstream iss(ext_str);
-      std::string ext;
-      while (iss >> ext)
-        out.instance_extensions.push_back(ext);
-    }
-  }
-
-  // Query required Vulkan device extensions.
-  PFN_xrGetVulkanDeviceExtensionsKHR pfnGetDeviceExts = nullptr;
-  xrGetInstanceProcAddr(xr_instance, "xrGetVulkanDeviceExtensionsKHR",
-                        reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetDeviceExts));
-  if (pfnGetDeviceExts)
-  {
-    uint32_t ext_len = 0;
-    pfnGetDeviceExts(xr_instance, xr_system, 0, &ext_len, nullptr);
-    if (ext_len > 0)
-    {
-      std::string ext_str(ext_len, '\0');
-      pfnGetDeviceExts(xr_instance, xr_system, ext_len, &ext_len, ext_str.data());
-      INFO_LOG_FMT(VIDEO, "OpenXR: Required Vulkan device extensions: {}", ext_str);
-      std::istringstream iss(ext_str);
-      std::string ext;
-      while (iss >> ext)
-        out.device_extensions.push_back(ext);
-    }
+    out = {};
+    return false;
   }
 
   // Keep the OpenXRManager alive — Initialize() will reuse it.
@@ -571,34 +588,14 @@ bool VulkanOpenXR::Initialize()
 {
   INFO_LOG_FMT(VIDEO, "OpenXR Vulkan: Starting initialization...");
 
-  // If PreQueryVulkanExtensions() was called, VR::g_openxr already exists.
+  // The XrInstance comes from PreQueryVulkanExtensions(), which ran before the Vulkan device was
+  // created so that the device has the runtime's extensions. Without it, the device lacks them and
+  // xrCreateSession would crash: VR stays off.
   if (!VR::g_openxr)
   {
-    auto mgr = std::make_unique<VR::OpenXRManager>();
-
-    std::vector<const char*> extensions = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
-    AppendOptionalOpenXRExtensions(&extensions);
-#if defined(ANDROID)
-    extensions.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
-    AppendOptionalAndroidOpenXRExtensions(&extensions);
-#endif
-    if (VR::OpenXRManager::IsRuntimeExtensionSupported(
-            XR_KHR_VULKAN_SWAPCHAIN_FORMAT_LIST_EXTENSION_NAME))
-    {
-      extensions.push_back(XR_KHR_VULKAN_SWAPCHAIN_FORMAT_LIST_EXTENSION_NAME);
-    }
-    const auto controller_exts = VR::OpenXRManager::GetAvailableControllerExtensions();
-    extensions.insert(extensions.end(), controller_exts.begin(), controller_exts.end());
-    if (!mgr->CreateInstance(extensions))
-      return false;
-
-    if (!mgr->InitializeSystem())
-      return false;
-
-    if (!mgr->EnumerateViewConfigurations())
-      return false;
-
-    VR::g_openxr = std::move(mgr);
+    ERROR_LOG_FMT(VIDEO, "OpenXR Vulkan: No OpenXR instance from the extension pre-query — "
+                         "disabling VR.");
+    return false;
   }
 
 #if defined(_WIN32) || defined(ANDROID)

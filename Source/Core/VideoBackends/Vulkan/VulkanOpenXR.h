@@ -105,8 +105,8 @@ public:
   static bool PreQueryVulkanExtensions(VulkanExtensionRequirements& out_requirements);
 
   // Full initialization: creates Vulkan-bound XrSession, reference space, and
-  // per-eye swapchains. If PreQueryVulkanExtensions() was called, reuses the
-  // existing VR::g_openxr; otherwise creates a new one.
+  // per-eye swapchains on the VR::g_openxr that PreQueryVulkanExtensions() published.
+  // Fails without it, and on failure leaves no VR::g_openxr behind.
   bool Initialize();
 
   // Tears down swapchains and resets g_openxr.

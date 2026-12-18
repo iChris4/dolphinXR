@@ -394,7 +394,9 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
                static_cast<int>(g_ActiveConfig.stereo_mode),
                g_ActiveConfig.VRSessionActive() ? "YES" : "NO",
                g_ActiveConfig.vr_flat_screen ? "YES" : "NO");
-  if (g_ActiveConfig.VRSessionActive())
+  // Only on the instance and device made with the runtime's extensions: a session on a device
+  // that lacks them crashes the runtime.
+  if (g_ActiveConfig.VRSessionActive() && vr_extensions_queried)
   {
     auto openxr = std::make_unique<Vulkan::VulkanOpenXR>();
     if (!openxr->Initialize())
