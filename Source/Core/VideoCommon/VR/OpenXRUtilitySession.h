@@ -80,6 +80,14 @@ public:
   void RequestStop();
   void Stop();
 
+  // Ends the running session, if there is one, and waits for its thread. A game starting next to
+  // it is not safe: the session replaces the backend info and the process-wide Vulkan function
+  // pointers while it runs and puts them back or unloads them at its end, and OpenXR runtimes take
+  // one session at a time. The dialog that owns the session stops it only once the game's state
+  // change reaches the GUI thread, after the game's video backend began to start, so Core::Init
+  // calls this first. Called on the GUI thread, as Start() and Stop().
+  static void StopRunningSession();
+
   OpenXRUtilitySessionState GetState() const;
   OpenXRUtilitySessionFailure GetFailureReason() const;
   std::string GetFailureMessage() const;
@@ -89,6 +97,9 @@ public:
 
 private:
   struct Impl;
+
+  void StopThread();
+
   std::unique_ptr<Impl> m_impl;
 
   std::atomic<OpenXRUtilitySessionState> m_state{OpenXRUtilitySessionState::Idle};

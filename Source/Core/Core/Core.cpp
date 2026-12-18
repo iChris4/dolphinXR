@@ -100,6 +100,9 @@
 #if defined(ANDROID) && defined(ENABLE_VR)
 #include "VideoCommon/VR/OpenXRManager.h"
 #endif
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+#include "VideoCommon/VR/OpenXRUtilitySession.h"
+#endif
 
 namespace Core
 {
@@ -273,6 +276,11 @@ bool Init(Core::System& system, std::unique_ptr<BootParameters> boot, const Wind
 
   INFO_LOG_FMT(BOOT, "Starting core = {} mode", system.IsWii() ? "Wii" : "GameCube");
   INFO_LOG_FMT(BOOT, "CPU Thread separate = {}", system.IsDualCoreMode() ? "Yes" : "No");
+
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+  // The VR controller mapper's OpenXR session ends before the game's video backend is chosen.
+  VR::OpenXRUtilitySession::StopRunningSession();
+#endif
 
   // Manually reactivate the video backend in case a GameINI overrides the video backend setting.
   VideoBackendBase::PopulateBackendInfo(wsi);

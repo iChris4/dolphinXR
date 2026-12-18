@@ -90,6 +90,11 @@ constexpr float UI_VERTICAL_OFFSET_METERS = 0.12f;
 constexpr float INPUT_NEUTRAL_THRESHOLD = 0.20f;
 
 std::atomic<bool> s_utility_session_active{false};
+// The session whose thread was started and not yet joined. The mutex also orders the joins of
+// Stop() and StopRunningSession(), and keeps the session alive while StopRunningSession() uses it:
+// the destructor's Stop() waits for it.
+std::mutex s_running_session_mutex;
+OpenXRUtilitySession* s_running_session = nullptr;
 thread_local VkResult s_imgui_vulkan_error = VK_SUCCESS;
 
 void RecordImGuiVulkanResult(VkResult result)
@@ -1404,7 +1409,9 @@ bool OpenXRUtilitySession::Start(OpenXRUtilitySessionTarget target)
 
   m_impl->target = target;
   m_impl->stop_requested.store(false, std::memory_order_release);
+  std::lock_guard lock(s_running_session_mutex);
   m_impl->thread = std::thread(&Impl::ThreadMain, m_impl.get());
+  s_running_session = this;
   return true;
 }
 
@@ -1420,9 +1427,26 @@ void OpenXRUtilitySession::RequestStop()
 
 void OpenXRUtilitySession::Stop()
 {
+  std::lock_guard lock(s_running_session_mutex);
+  StopThread();
+}
+
+void OpenXRUtilitySession::StopRunningSession()
+{
+  std::lock_guard lock(s_running_session_mutex);
+  if (!s_running_session)
+    return;
+  INFO_LOG_FMT(OPENXR, "OpenXR controller mapper: closed, a game starts.");
+  s_running_session->StopThread();
+}
+
+void OpenXRUtilitySession::StopThread()
+{
   RequestStop();
   if (m_impl->thread.joinable())
     m_impl->thread.join();
+  if (s_running_session == this)
+    s_running_session = nullptr;
   if (m_state.load(std::memory_order_acquire) == OpenXRUtilitySessionState::Starting)
     m_state.store(OpenXRUtilitySessionState::Idle, std::memory_order_release);
 }
