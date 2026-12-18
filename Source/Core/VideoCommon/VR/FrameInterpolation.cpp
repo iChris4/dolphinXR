@@ -127,6 +127,9 @@ enum class Note : u8
   // Particles (RetainedDraw::sprites), and meshes of a family whose vertex count keeps changing.
   Sprites,
   UnstableFamily,
+  // Lines or points the game moved by their vertices (RetainedDraw::lines_or_points): the game's
+  // frame.
+  LineParticles,
   // Vertex blends (PrepareVertexBlend): another vertex layout than its partner's, still, listed
   // anew in place, vertices further than the mesh is wide, vertices that jumped, another shape.
   VertexLayout,
@@ -189,6 +192,7 @@ constexpr std::array<const char*, static_cast<size_t>(Note::Count)> NOTE_NAMES =
     "camera cut",
     "particles",
     "unstable family",
+    "lines or points (sparks: the game's frame)",
     "vertex layout differs",
     "vertices still",
     "reordered in place",
@@ -328,6 +332,14 @@ struct RetainedDraw
   // A mesh the game moved itself made of sprites facing the camera (IsSpriteMesh): particles. Which
   // sprite is which is not known from one frame to the next, so they keep the game's frame.
   bool sprites = false;
+  // Drawn as lines or points (DrawRecordInput::lines_or_points): sparks, arcs, rain. A mesh of
+  // them the game moved itself keeps the game's frame too: no vertex blend, no motions of its
+  // pieces. Metroid Prime's Space Pirate Frigate draws its sparks a few lines to a draw, many draws
+  // under their emitter's matrix, rewritten every frame; a draw's lines are other sparks in the
+  // next frame (or dead ones, collapsed at the emitter). Blended vertex by vertex, they swept
+  // across the headset's view as long lines, fanned out from the emitter, and a line, drawn as a
+  // quad a few pixels wide, whose end came near the eye covered the view with a quad of its colour.
+  bool lines_or_points = false;
   // Locked to the camera (the same matrix in both frames' view space): the next frame expects it
   // where it is in view space, not in the world.
   bool camera_locked = false;
@@ -2634,9 +2646,11 @@ void PrepareOwnMotions(Frame& frame, RetainedDraw& draw, const RetainedDraw& par
 {
   // Another texture or state is another picture, not a mesh the game moved by its vertices: a
   // sprite's next pose has its own quad (Paper Mario's X-Nauts, 33 or 34 units wide, slid by half
-  // the difference through the in-between frames).
+  // the difference through the in-between frames). Lines and points are sparks: another spark's
+  // piece is not this one's step (RetainedDraw::lines_or_points).
   if (draw.model_positions.empty() || partner.model_positions.empty() ||
-      draw.model_positions == partner.model_positions || draw.family_id != partner.family_id)
+      draw.model_positions == partner.model_positions || draw.family_id != partner.family_id ||
+      draw.lines_or_points)
   {
     return;
   }
@@ -3531,6 +3545,12 @@ bool IsQuadParticles(const RetainedDraw& d)
 void BlendRewrittenMesh(Frame& frame, const Frame& previous, RetainedDraw& draw,
                         const RetainedDraw& partner, bool vertex_blends, float upm)
 {
+  // Lines and points keep the game's frame (RetainedDraw::lines_or_points).
+  if (draw.lines_or_points && draw.geometry_id != partner.geometry_id)
+  {
+    draw.note = Note::LineParticles;
+    return;
+  }
   // Quad particles keep the motions of their pieces (PrepareOwnMotions), as a mesh the game moved
   // by its vertices.
   if (draw.geometry_id == 0 || partner.geometry_id == 0 ||
@@ -3616,8 +3636,8 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
     for (u32 i = 0; i < frame.draws.size(); ++i)
     {
       const RetainedDraw& d = frame.draws[i];
-      if (!d.interpolable || d.sprites || d.proxy_scale > 0.0f || d.shape_id == 0 ||
-          d.vertex_count < 8 || !IsViewSpaceMesh(d) || !HasPositions(d))
+      if (!d.interpolable || d.sprites || d.lines_or_points || d.proxy_scale > 0.0f ||
+          d.shape_id == 0 || d.vertex_count < 8 || !IsViewSpaceMesh(d) || !HasPositions(d))
       {
         continue;
       }
@@ -3701,7 +3721,7 @@ void FollowBlendedMeshes(Frame& frame, const std::vector<bool>& placed, float up
                            d.previous_vertices < frame.previous_vertices.size();
     if (!own_blend &&
         (!d.interpolable || placed[i] || d.blend != Blend::None || d.proxy_scale > 0.0f ||
-         d.sprites || !IsViewSpaceMesh(d) || !HasPositions(d)))
+         d.sprites || d.lines_or_points || !IsViewSpaceMesh(d) || !HasPositions(d)))
     {
       continue;
     }
@@ -4611,6 +4631,11 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
       if (draw.sprites)
       {
         draw.note = Note::Sprites;
+        continue;
+      }
+      if (draw.lines_or_points)
+      {
+        draw.note = Note::LineParticles;
         continue;
       }
       if (!options.vertex_blends || draw.cpu_vertices.empty())
@@ -6309,6 +6334,7 @@ RecordedDraw RecordDraw(const DrawRecordInput& input)
   frame.scoped_draws += draw.scope.kind != InterpolationScopes::Kind::None ? 1 : 0;
   draw.pipeline = input.pipeline;
   draw.draw_index = input.draw_index;
+  draw.lines_or_points = input.lines_or_points;
   draw.tex_gens = static_cast<u8>(std::min<u32>(xfmem.numTexGen.numTexGens, 8));
   draw.base_vertex = input.base_vertex;
   draw.base_index = input.base_index;
@@ -6709,6 +6735,8 @@ std::string DescribeDraw(const Frame& frame, const RetainedDraw& d)
   }
   if (d.sprites)
     text += " | particles";
+  if (d.lines_or_points)
+    text += " | lines or points";
   if (d.texture_pass)
     text += " | texture pass";
   if (d.pass != 0)

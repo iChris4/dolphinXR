@@ -3825,6 +3825,8 @@ void VertexManagerBase::RenderDrawCall(PixelShaderManager& pixel_shader_manager,
           .vertex_declaration =
               &VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration(),
           .draw_index = m_draw_counter,
+          .lines_or_points =
+              primitive_type == PrimitiveType::Lines || primitive_type == PrimitiveType::Points,
       });
       if (recorded == VR::FrameInterpolation::RecordedDraw::Continued)
       {

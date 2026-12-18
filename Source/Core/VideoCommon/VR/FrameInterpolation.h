@@ -100,6 +100,9 @@ struct DrawRecordInput
   // Its number in the frame (VertexManagerBase's draw counter: VR_DRAW #n, the agent capture's
   // index), for the diagnostics.
   u32 draw_index = 0;
+  // Drawn as lines or points (the game's primitive: the pipeline has triangles once the vertex
+  // shader expands them). Sparks and arcs that keep the game's frame (RetainedDraw).
+  bool lines_or_points = false;
 };
 enum class RecordedDraw : u8
 {
