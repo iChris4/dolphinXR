@@ -304,10 +304,7 @@ void EmulatePoint(MotionState* state, ControllerEmu::Cursor* ir_group,
 
   // An elevation of the sensor bar is a height at this distance.
   if (vertical_angle)
-  {
-    height =
-        distance * static_cast<float>(std::tan(*vertical_angle)) * (sensor_bar_on_top ? 1 : -1);
-  }
+    height = distance * static_cast<float>(std::tan(*vertical_angle));
 
   // Just jump to the target position.
   state->position = {0, distance, -height};

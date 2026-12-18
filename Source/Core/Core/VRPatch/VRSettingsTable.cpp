@@ -56,12 +56,22 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_VIRTUAL_SCREEN, "2D content on a world-locked screen"),
       Entry(Config::GFX_VR_SCREEN_DISTANCE, "meters"),
       Entry(Config::GFX_VR_SCREEN_SIZE, "meters"),
-      Entry(Config::GFX_VR_POINTER_YAW_RANGE,
-            "degrees of the emulated remote's yaw across the screen's width: lower when the "
-            "game's cursor moves further than the aim"),
-      Entry(Config::GFX_VR_POINTER_PITCH_RANGE, "degrees, across the screen's height"),
-      Entry(Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE,
-            "degrees: the sensor bar's elevation the game corrects its cursor for (0: none)"),
+      Entry(Config::GFX_VR_POINTER_TOP_YAW_RANGE,
+            "degrees of the emulated remote's yaw across the screen's width, with the Wii's "
+            "sensor bar on top: lower when the game's cursor moves further than the aim"),
+      Entry(Config::GFX_VR_POINTER_TOP_PITCH_RANGE,
+            "degrees, across the screen's height, with the sensor bar on top"),
+      Entry(Config::GFX_VR_POINTER_TOP_BAR_ELEVATION,
+            "degrees, with the sensor bar on top: where the game assumes the bar is, seen from a "
+            "remote aimed at the screen's centre (positive above: raise it when the cursor sits "
+            "above the aim)"),
+      Entry(Config::GFX_VR_POINTER_BOTTOM_YAW_RANGE,
+            "degrees of yaw across the screen's width, with the sensor bar at the bottom"),
+      Entry(Config::GFX_VR_POINTER_BOTTOM_PITCH_RANGE,
+            "degrees, across the screen's height, with the sensor bar at the bottom"),
+      Entry(Config::GFX_VR_POINTER_BOTTOM_BAR_ELEVATION,
+            "degrees, with the sensor bar at the bottom: where the game assumes the bar is "
+            "(positive above)"),
       Entry(Config::GFX_VR_HEAD_LOCKED_CURVATURE),
       Entry(Config::GFX_VR_DONT_CLEAR_SCREEN),
       Entry(Config::GFX_VR_LOAD_CUSTOM_SHADERS),

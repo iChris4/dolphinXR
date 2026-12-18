@@ -20,6 +20,7 @@
 #include "Common/VR/OpenXRInputState.h"
 #include "Core/AgentServer/AgentInput.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/SYSCONFSettings.h"
 #endif
 
 #include "Core/Config/WiimoteSettings.h"
@@ -124,18 +125,25 @@ struct OpenXRPointerCalibration
 {
   double total_yaw = 0.0;
   double total_pitch = 0.0;
-  double sensor_bar_angle = 0.0;
+  double bar_elevation = 0.0;
 };
 
 OpenXRPointerCalibration GetOpenXRPointerCalibration()
 {
   constexpr double DEG_TO_RAD = MathUtil::TAU / 360;
+  // The set for the Wii's sensor bar position, which the game read as it booted (a savestate
+  // keeps the one of the session that saved it).
+  const bool bar_on_top = Config::Get(Config::SYSCONF_SENSOR_BAR_POSITION) != 0;
+  const float yaw = Config::Get(bar_on_top ? Config::GFX_VR_POINTER_TOP_YAW_RANGE :
+                                             Config::GFX_VR_POINTER_BOTTOM_YAW_RANGE);
+  const float pitch = Config::Get(bar_on_top ? Config::GFX_VR_POINTER_TOP_PITCH_RANGE :
+                                               Config::GFX_VR_POINTER_BOTTOM_PITCH_RANGE);
+  const float elevation = Config::Get(bar_on_top ? Config::GFX_VR_POINTER_TOP_BAR_ELEVATION :
+                                                   Config::GFX_VR_POINTER_BOTTOM_BAR_ELEVATION);
   // The ranges an emulated remote can turn through with the sensor bar in its camera's view.
-  return {std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_YAW_RANGE), 5.0, 40.0) * DEG_TO_RAD,
-          std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_PITCH_RANGE), 5.0, 30.0) *
-              DEG_TO_RAD,
-          std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE), -15.0, 15.0) *
-              DEG_TO_RAD};
+  return {std::clamp<double>(yaw, 5.0, 40.0) * DEG_TO_RAD,
+          std::clamp<double>(pitch, 5.0, 30.0) * DEG_TO_RAD,
+          std::clamp<double>(elevation, -15.0, 15.0) * DEG_TO_RAD};
 }
 // How far past the screen edge (in screen half-extents) the pointer stays tracked before
 // the emulated IR camera "loses" it, matching real hardware: the wiimote camera FOV
@@ -516,15 +524,15 @@ ControllerEmu::InputOverrideFunction CreateOpenXRInputOverrideFunction(unsigned 
       // The aim maps the game's screen 1:1 with the game's calibration: the yaw and pitch that
       // span its screen, and the sensor bar where the game expects it. Each game turns the
       // remote's angle to the sensor bar into a cursor position its own way. Metroid Prime 3
-      // (the defaults) spans the screen in 25.6 and 26.3 degrees and ignores the sensor bar
-      // position: no vertical offset, which keeps the cursor in place whatever that setting
-      // (live in Dolphin, but the one the game booted with in a savestate). Mario Kart Wii spans
-      // it in 19 degrees and shifts the cursor by 4.3 degrees for the sensor bar. The profile's
-      // own geometry (10 cm, 25 and 20 degrees) fits neither.
+      // (the defaults) spans the screen in 25.6 and 26.3 degrees and assumes the sensor bar at
+      // the remote's height whatever its position. Mario Kart Wii spans it in 19 degrees and
+      // assumes the bar 4.3 degrees above or below, as the Wii's setting says; Wii Sports
+      // Resort 4.6 degrees above in both; Wii Sports and Wii Play change their scale too. The
+      // profile's own geometry (10 cm, 25 and 20 degrees) fits none of them.
       if (control_name == ControllerEmu::Cursor::VERTICAL_OFFSET_OVERRIDE)
         return 0.0;
       if (control_name == ControllerEmu::Cursor::VERTICAL_ANGLE_OVERRIDE)
-        return calibration.sensor_bar_angle;
+        return calibration.bar_elevation;
       if (control_name == ControllerEmu::Cursor::TOTAL_YAW_OVERRIDE)
         return calibration.total_yaw;
       if (control_name == ControllerEmu::Cursor::TOTAL_PITCH_OVERRIDE)
