@@ -3874,8 +3874,8 @@ void OpenXRManager::ResetFlatScreenAnchor()
 XrPosef OpenXRManager::GetVirtualScreenPose() const
 {
   // The game's view space has its origin at the home position, raised by the camera height and
-  // moved back by the camera forward setting (RigAimPosition), with the reference space's axes; a
-  // tracking mode that pins the head moves the view with it. The virtual screen is centred
+  // moved back by the camera forward setting (ComputeEyeRigsFrom), with the reference space's
+  // axes; a tracking mode that pins the head moves the view with it. The virtual screen is centred
   // vr_screen_distance in front, facing back (GeometryShaderManager's vr_screen).
   const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
   XrVector3f position = m_home_position;
@@ -4537,6 +4537,7 @@ bool OpenXRManager::GetControllerAnchorViewPose(int hand, float units_per_meter,
 
 OpenXRManager::AimMapping OpenXRManager::CaptureAimMapping() const
 {
+  constexpr float DEG_TO_RAD = 0.01745329252f;
   AimMapping mapping;
   mapping.valid = m_views_located;
   // GetTrackingAdjustedEyeViews first: it may set the home position the rig snapshot reads.
@@ -4557,6 +4558,9 @@ OpenXRManager::AimMapping OpenXRManager::CaptureAimMapping() const
       g_ActiveConfig.vr_enable_camera_height ? g_ActiveConfig.vr_camera_height : 0.0f;
   mapping.camera_forward =
       g_ActiveConfig.vr_enable_camera_forward ? g_ActiveConfig.vr_camera_forward : 0.0f;
+  mapping.lean_back = g_ActiveConfig.vr_enable_lean_back_angle ?
+                          g_ActiveConfig.vr_lean_back_angle * DEG_TO_RAD :
+                          0.0f;
   mapping.screen_distance = g_ActiveConfig.vr_screen_distance;
   mapping.screen_size = g_ActiveConfig.vr_screen_size;
   return mapping;
@@ -4575,23 +4579,38 @@ OpenXRManager::AimMapping OpenXRManager::GetPublishedAimMapping() const
   return m_published_aim_mapping;
 }
 
-XrPosef OpenXRManager::RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim)
+XrPosef OpenXRManager::RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
+                                  bool apply_game_camera)
 {
   // Tracking-mode adjustment via the eye-center delta: adjusted_center + (raw − raw_center)
   // reproduces GetTrackingAdjustedEyeViews() for every tracking mode without duplicating
   // its switch (exact identity in Full6DoF) and keeps the hand attached to a pinned head
   // in the 3DoF/no-tracking modes.
-  const XrVector3f offset = {aim.position[0] - mapping.raw_center.x,
-                             aim.position[1] - mapping.raw_center.y,
-                             aim.position[2] - mapping.raw_center.z};
+  XrVector3f offset = {aim.position[0] - mapping.raw_center.x,
+                       aim.position[1] - mapping.raw_center.y,
+                       aim.position[2] - mapping.raw_center.z};
+  XrQuaternionf orientation = {aim.orientation[0], aim.orientation[1], aim.orientation[2],
+                               aim.orientation[3]};
+  const float lean_back = apply_game_camera ? mapping.lean_back : 0.0f;
+  if (lean_back != 0.0f)
+  {
+    // The Lean Back Angle turns the eyes down about X (ComputeEyeRigsFrom): the hand turns with
+    // them around the eyes' centre, so that it stays where it is seen.
+    const XrQuaternionf turn = {std::sin(-0.5f * lean_back), 0.0f, 0.0f,
+                                std::cos(-0.5f * lean_back)};
+    offset = RotateVector(turn, offset);
+    orientation = MultiplyQuaternions(turn, orientation);
+  }
   XrPosef pose;
-  pose.orientation = {aim.orientation[0], aim.orientation[1], aim.orientation[2],
-                      aim.orientation[3]};
+  pose.orientation = orientation;
   pose.position = {mapping.adjusted_center.x + offset.x - mapping.rig.home_position.x,
                    mapping.adjusted_center.y + offset.y - mapping.rig.home_position.y,
                    mapping.adjusted_center.z + offset.z - mapping.rig.home_position.z};
-  pose.position.y += mapping.camera_height;
-  pose.position.z -= mapping.camera_forward;
+  if (apply_game_camera)
+  {
+    pose.position.y += mapping.camera_height;
+    pose.position.z -= mapping.camera_forward;
+  }
   return pose;
 }
 
@@ -4602,7 +4621,7 @@ void OpenXRManager::ComputeRigPose(const AimMapping& mapping,
   *out_pose = {};
   if (!aim.valid || !mapping.valid || mapping.flat_screen)
     return;
-  const XrPosef pose = RigAimPose(mapping, aim);
+  const XrPosef pose = RigAimPose(mapping, aim, true);
   out_pose->valid = true;
   out_pose->position = {pose.position.x, pose.position.y, pose.position.z};
   out_pose->orientation = {pose.orientation.x, pose.orientation.y, pose.orientation.z,
@@ -4620,11 +4639,11 @@ bool OpenXRManager::MapAimPoseToGameView(const AimMapping& mapping,
   const bool anchor_rotation = apply_camera_anchor && mapping.rig.anchor_rotation_active;
 
   // Replay of the GetEyeProjectionRows eye-position chain (home offset, camera
-  // height/forward, anchor rotation, anchor position) with the controller
+  // height/forward, lean back, anchor rotation, anchor position) with the controller
   // substituted for the eye. Any divergence between the two shows up as the element swimming
   // against the hand under head motion — keep them in lockstep.
   const float s = std::max(units_per_meter, 0.0001f);
-  const XrPosef rig = RigAimPose(mapping, aim);
+  const XrPosef rig = RigAimPose(mapping, aim, apply_camera_anchor);
   float px = rig.position.x * s;
   float py = rig.position.y * s;
   float pz = rig.position.z * s;

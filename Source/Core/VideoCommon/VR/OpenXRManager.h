@@ -598,9 +598,10 @@ public:
     float units_per_meter = 0.0f;
     bool flat_screen = false;
     bool tracking_none = false;
-    // Camera Height and Camera Forward in meters: 0 when off.
+    // Camera Height and Camera Forward in meters, Lean Back Angle in radians: 0 when off.
     float camera_height = 0.0f;
     float camera_forward = 0.0f;
+    float lean_back = 0.0f;
     float screen_distance = 0.0f;
     float screen_size = 0.0f;
   };
@@ -845,7 +846,7 @@ private:
   // `remove_camera_pitch` false: relative to the game camera's level frame (no
   // LatchGameCameraPitch).
   // apply_camera_anchor false: as the virtual screen is drawn (the tracked eye rows), in front of
-  // the head whatever the Camera Anchor does.
+  // the head whatever the Camera Anchor, Camera Height, Forward and Lean Back Angle do.
   bool MapAimPoseToGameView(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                             float units_per_meter, std::array<float, 3>* out_position,
                             std::array<float, 9>* out_rotation, bool remove_camera_pitch = true,
@@ -861,16 +862,19 @@ private:
                        Common::VR::OpenXRPoseState* out_pose,
                        bool remove_camera_pitch = true) const;
   // MapAimPoseToGameView's first step: the aim pose relative to the camera rig, its position in
-  // meters (from the eyes' home position, with the tracking mode, camera height and forward),
-  // before the Camera Anchor's rotation and position.
-  static XrPosef RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim);
+  // meters (from the eyes' home position, with the tracking mode), before the Camera Anchor's
+  // rotation and position. apply_game_camera: as the eyes are rendered from the game camera, with
+  // Camera Height and Forward, and the Lean Back Angle that turns the eyes down.
+  static XrPosef RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
+                            bool apply_game_camera);
   // LatchCameraAnchorSource: the frames latched, those the CPU thread had already published a
   // newer field's anchor for (the GPU thread's lag), and those moved onto their own frame's camera
   // (a patch's frame pairs), logged every 600 frames.
   int m_camera_anchor_latches = 0;
   int m_camera_anchor_latches_behind = 0;
   int m_camera_anchor_latches_rebased = 0;
-  // OpenXRControllerState::rig_pose: RigAimPose. Invalid in flat-screen mode.
+  // OpenXRControllerState::rig_pose: RigAimPose as the eyes are rendered from the game camera.
+  // Invalid in flat-screen mode.
   static void ComputeRigPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                              Common::VR::OpenXRPoseState* out_pose);
   // XrTime of "now" via the platform time-conversion extension, 0 when unavailable.
