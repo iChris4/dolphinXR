@@ -2560,10 +2560,8 @@ void OpenXRManager::UpdateMenuGate(
     bool any_held = false;
     for (const Common::VR::OpenXRControllerState& controller : controllers)
     {
-      any_held |= controller.primary_button || controller.secondary_button ||
-                  controller.menu_button || controller.thumbstick_button ||
-                  controller.trigger_button || controller.squeeze_button ||
-                  controller.trigger_value > 0.2f || controller.squeeze_value > 0.2f;
+      any_held |= controller.AnyButtonPressed() || controller.trigger_value > 0.2f ||
+                  controller.squeeze_value > 0.2f;
     }
     gate.release_pending = any_held;
   }

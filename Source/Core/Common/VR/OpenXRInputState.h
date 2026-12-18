@@ -92,6 +92,36 @@ struct OpenXRControllerState
   // That pitch (radians, + up), 0 without a source: the virtual screen and the pointer are turned
   // up by it about the reference space's X axis.
   float screen_pitch = 0.0f;
+
+  // Whether a button is pressed, the analog trigger, squeeze and stick values aside. Every
+  // button is listed here and in ReleaseControls, so that a check of the controller at rest
+  // cannot miss one.
+  bool AnyButtonPressed() const
+  {
+    return primary_button || secondary_button || button_3 || button_4 || menu_button ||
+           shoulder_button || trigger_button || squeeze_button || thumbstick_button;
+  }
+
+  // What a controller at rest reads: buttons released, trigger and squeeze let go, the stick
+  // centred and no motion. The poses are kept.
+  void ReleaseControls()
+  {
+    primary_button = false;
+    secondary_button = false;
+    button_3 = false;
+    button_4 = false;
+    menu_button = false;
+    shoulder_button = false;
+    trigger_button = false;
+    squeeze_button = false;
+    thumbstick_button = false;
+    trigger_value = 0.0f;
+    squeeze_value = 0.0f;
+    squeeze_force = 0.0f;
+    thumbstick_x = 0.0f;
+    thumbstick_y = 0.0f;
+    grip_velocity = {};
+  }
 };
 
 // In-game VR menu state, decided on the input thread from the raw controller state.
@@ -172,24 +202,14 @@ public:
     {
       OpenXRControllerState& controller = snapshot.controllers[hand];
       const OpenXRControllerState& frozen = s_frozen_controllers[hand];
-      controller.primary_button = false;
-      controller.secondary_button = false;
-      controller.menu_button = false;
-      controller.trigger_button = false;
-      controller.squeeze_button = false;
-      controller.thumbstick_button = false;
-      controller.trigger_value = 0.0f;
-      controller.squeeze_value = 0.0f;
-      controller.squeeze_force = 0.0f;
-      controller.thumbstick_x = 0.0f;
-      controller.thumbstick_y = 0.0f;
+      controller.ReleaseControls();
       controller.aim_pose = frozen.aim_pose;
       controller.view_pose = frozen.view_pose;
       controller.level_view_pose = frozen.level_view_pose;
+      controller.rig_pose = frozen.rig_pose;
       controller.screen_pitch = frozen.screen_pitch;
       controller.pointer_pose = frozen.pointer_pose;
       controller.grip_pose = frozen.grip_pose;
-      controller.grip_velocity = {};
       controller.screen_hit = frozen.screen_hit;
     }
     return snapshot;

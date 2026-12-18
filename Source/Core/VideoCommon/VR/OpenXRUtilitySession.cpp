@@ -198,9 +198,7 @@ bool InputsAreNeutral(const Common::VR::OpenXRInputSnapshot& snapshot)
 {
   for (const auto& controller : snapshot.controllers)
   {
-    if (controller.primary_button || controller.secondary_button || controller.menu_button ||
-        controller.trigger_button || controller.squeeze_button || controller.thumbstick_button ||
-        controller.trigger_value > INPUT_NEUTRAL_THRESHOLD ||
+    if (controller.AnyButtonPressed() || controller.trigger_value > INPUT_NEUTRAL_THRESHOLD ||
         controller.squeeze_value > INPUT_NEUTRAL_THRESHOLD ||
         std::abs(controller.thumbstick_x) > INPUT_NEUTRAL_THRESHOLD ||
         std::abs(controller.thumbstick_y) > INPUT_NEUTRAL_THRESHOLD)
