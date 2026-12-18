@@ -122,6 +122,8 @@ private:
   // Reads the reports again; the report selected stays selected.
   void RefreshReports();
   void FillReportTable();
+  // The text columns as wide as their longest cell (all of them, or one).
+  void ResizeReportColumns(std::optional<int> column = std::nullopt);
   const IssueReport::Report* GetSelectedReport() const;
   void ShowReportDetails();
   void UpdateReportButtons();

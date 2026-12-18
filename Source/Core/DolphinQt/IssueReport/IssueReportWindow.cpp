@@ -524,7 +524,9 @@ void IssueReportWindow::CreateWidgets()
                           return GetWhereSuggestions(m_reports[m_shown_reports[row]].game_id);
                         },
                         m_report_table));
-  m_report_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  // Not ResizeToContents: such a column measures all its rows again at every change of a cell,
+  // and a fill changes every cell (2 s for 50 reports). ResizeReportColumns measures them once.
+  m_report_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
   m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_PICTURE, QHeaderView::Fixed);
   m_report_table->setColumnWidth(REPORT_PICTURE, THUMBNAIL_SIZE.width() + 10);
   m_report_table->horizontalHeader()->setSectionResizeMode(REPORT_TITLE, QHeaderView::Stretch);
@@ -1573,13 +1575,20 @@ void IssueReportWindow::FillReportTable()
     {
       const IssueReport::Report& report = m_reports[m_shown_reports[i]];
       const int row = static_cast<int>(i);
+      // Ready before it is in the table (a change after that is one more update of the view).
+      const auto set_item = [this, row](int column, QTableWidgetItem* item) {
+        const bool editable =
+            column == REPORT_TITLE || column == REPORT_WHERE || column == REPORT_STATUS;
+        item->setFlags(editable ? item->flags() | Qt::ItemIsEditable :
+                                  item->flags() & ~Qt::ItemIsEditable);
+        m_report_table->setItem(row, column, item);
+      };
       auto* const picture = new QTableWidgetItem;
       const auto thumbnail = m_thumbnails.find(report.folder);
       if (thumbnail != m_thumbnails.end() && !thumbnail->second.pixmap.isNull())
         picture->setData(Qt::DecorationRole, thumbnail->second.pixmap);
-      m_report_table->setItem(row, REPORT_PICTURE, picture);
-      m_report_table->setItem(row, REPORT_MADE,
-                              new QTableWidgetItem(ToQString(report.created.substr(0, 16))));
+      set_item(REPORT_PICTURE, picture);
+      set_item(REPORT_MADE, new QTableWidgetItem(ToQString(report.created.substr(0, 16))));
       auto* const status =
           new QTableWidgetItem(QString::fromUtf8(IssueReport::GetStatusName(report.status)));
       if (!report.history.empty())
@@ -1595,21 +1604,12 @@ void IssueReportWindow::FillReportTable()
         font.setBold(true);
         status->setFont(font);
       }
-      m_report_table->setItem(row, REPORT_STATUS, status);
-      m_report_table->setItem(
-          row, REPORT_GAME,
-          new QTableWidgetItem(ToQString(report.game_id + " " + report.game_title)));
-      m_report_table->setItem(row, REPORT_WHERE, new QTableWidgetItem(ToQString(report.where)));
-      m_report_table->setItem(row, REPORT_TITLE, new QTableWidgetItem(ToQString(report.title)));
-      m_report_table->setItem(row, REPORT_BUILD, new QTableWidgetItem(ToQString(report.build)));
-      for (int column = 0; column < REPORT_COLUMNS; ++column)
-      {
-        QTableWidgetItem* const item = m_report_table->item(row, column);
-        const bool editable =
-            column == REPORT_TITLE || column == REPORT_WHERE || column == REPORT_STATUS;
-        item->setFlags(editable ? item->flags() | Qt::ItemIsEditable :
-                                  item->flags() & ~Qt::ItemIsEditable);
-      }
+      set_item(REPORT_STATUS, status);
+      set_item(REPORT_GAME,
+               new QTableWidgetItem(ToQString(report.game_id + " " + report.game_title)));
+      set_item(REPORT_WHERE, new QTableWidgetItem(ToQString(report.where)));
+      set_item(REPORT_TITLE, new QTableWidgetItem(ToQString(report.title)));
+      set_item(REPORT_BUILD, new QTableWidgetItem(ToQString(report.build)));
       if (!m_selected_folder.empty() && report.folder == m_selected_folder)
         selected_row = row;
     }
@@ -1618,9 +1618,21 @@ void IssueReportWindow::FillReportTable()
   }
   if (selected_row < 0)
     m_selected_folder.clear();
+  ResizeReportColumns();
   ShowReportDetails();
   UpdateReportButtons();
   LoadThumbnails();
+}
+
+void IssueReportWindow::ResizeReportColumns(std::optional<int> column)
+{
+  // The picture's width is fixed, the title takes the rest.
+  for (const int text_column :
+       {REPORT_MADE, REPORT_STATUS, REPORT_GAME, REPORT_WHERE, REPORT_BUILD})
+  {
+    if (!column || *column == text_column)
+      m_report_table->resizeColumnToContents(text_column);
+  }
 }
 
 const IssueReport::Report* IssueReportWindow::GetSelectedReport() const
@@ -2137,7 +2149,10 @@ void IssueReportWindow::OnReportCellEdited(QTableWidgetItem* item)
     m_where->setText(ToQString(report.where));
   }
   if (column == REPORT_WHERE)
+  {
+    ResizeReportColumns(REPORT_WHERE);
     UpdateWhereSuggestions();
+  }
   ShowReportDetails();
   m_list_status->setText(column == REPORT_TITLE ?
                              tr("Renamed \"%1\" to \"%2\" (its folder keeps its name).")
