@@ -268,6 +268,16 @@ extern const Info<int> GFX_VR_INPUT_POLL_HZ;
 // Sword (a horizontal swing is then yaw, as on the real remote, not yaw and roll). The IR
 // pointer always follows the aim ray. INI-only.
 extern const Info<float> GFX_VR_WIIMOTE_MOTION_PITCH;
+// The VR pointer's calibration for a game (per game, in GameSettingsVR): what puts the game's
+// cursor where the controller's aim meets the screen. A game turns the angle between the remote
+// and the sensor bar into a cursor position with its own scale: the yaw and the pitch of the
+// emulated remote, in degrees, that carry the cursor from one edge of the screen to the other
+// (the defaults are Metroid Prime 3's). Most games also shift the cursor for the sensor bar
+// standing above or below the screen, as the Wii's setting says: the elevation they assume for
+// it, in degrees (0: the game does not, as Metroid Prime 3). INI-only.
+extern const Info<float> GFX_VR_POINTER_YAW_RANGE;
+extern const Info<float> GFX_VR_POINTER_PITCH_RANGE;
+extern const Info<float> GFX_VR_POINTER_SENSOR_BAR_ANGLE;
 // Samples per-draw CPU timing into the Vulkan VKPERF counters. Off by default: the timer
 // reads alone cost about 3% of the video thread on Quest. Counts are always accumulated.
 extern const Info<bool> GFX_VR_PERF_COUNTERS;

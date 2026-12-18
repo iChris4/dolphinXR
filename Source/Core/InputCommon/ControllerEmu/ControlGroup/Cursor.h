@@ -45,6 +45,10 @@ public:
   static constexpr const char* VERTICAL_OFFSET_OVERRIDE = "Vertical Offset";
   static constexpr const char* TOTAL_YAW_OVERRIDE = "Total Yaw";
   static constexpr const char* TOTAL_PITCH_OVERRIDE = "Total Pitch";
+  // In place of the vertical offset: the sensor bar's elevation seen from a remote aimed at the
+  // screen's centre, in radians, the same at any distance (above the remote with the sensor bar
+  // on top of the screen, below it otherwise).
+  static constexpr const char* VERTICAL_ANGLE_OVERRIDE = "Vertical Angle";
 
   // Gain applied to forward/backward pointing distance. 1.0 is a 1:1 physical mapping.
   ControlState GetDistanceSensitivity() const;

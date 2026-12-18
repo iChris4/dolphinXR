@@ -118,10 +118,25 @@ void PublishOpenXRInput(unsigned int index, const OpenXRWiimoteState* state,
   s_openxr_inputs[index].input = input;
 }
 
-// The emulated pointer's yaw and pitch ranges that put the game's cursor where the aim meets
-// the virtual screen (1:1, with no vertical offset; see the IR group override below).
-constexpr double OPENXR_IR_TOTAL_YAW_DEG = 25.6;
-constexpr double OPENXR_IR_TOTAL_PITCH_DEG = 26.3;
+// The emulated pointer's geometry that puts the game's cursor where the aim meets the virtual
+// screen (GFX_VR_POINTER_*, per game; see the IR group override below), in radians.
+struct OpenXRPointerCalibration
+{
+  double total_yaw = 0.0;
+  double total_pitch = 0.0;
+  double sensor_bar_angle = 0.0;
+};
+
+OpenXRPointerCalibration GetOpenXRPointerCalibration()
+{
+  constexpr double DEG_TO_RAD = MathUtil::TAU / 360;
+  // The ranges an emulated remote can turn through with the sensor bar in its camera's view.
+  return {std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_YAW_RANGE), 5.0, 40.0) * DEG_TO_RAD,
+          std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_PITCH_RANGE), 5.0, 30.0) *
+              DEG_TO_RAD,
+          std::clamp<double>(Config::Get(Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE), -15.0, 15.0) *
+              DEG_TO_RAD};
+}
 // How far past the screen edge (in screen half-extents) the pointer stays tracked before
 // the emulated IR camera "loses" it, matching real hardware: the wiimote camera FOV
 // (42°x31.5°) extends well past the cursor's yaw and pitch range, so real dots survive to
@@ -347,12 +362,14 @@ ControllerEmu::InputOverrideFunction CreateOpenXRInputOverrideFunction(unsigned 
   Wiimote::OpenXRGyroSteering gyro_steering;
   u64 gyro_ticks = 0;
   Common::Vec3 gyro{};
+  // Read with each controller sample: the settings change live (a game's profile, the agent).
+  OpenXRPointerCalibration calibration = GetOpenXRPointerCalibration();
 
   return [wiimote_index, prefer_left_hand, attachment, cached_state, left_velocity_history,
           right_velocity_history, offscreen_since_ns, held_ir_x, held_ir_y, held_ir_z,
-          gyro_steering, gyro_ticks,
-          gyro](std::string_view group_name, std::string_view control_name,
-                ControlState) mutable -> std::optional<ControlState> {
+          gyro_steering, gyro_ticks, gyro,
+          calibration](std::string_view group_name, std::string_view control_name,
+                       ControlState) mutable -> std::optional<ControlState> {
     // Input the agent server holds wins; this override owns the remote, so it reads it here.
     if (const std::optional<ControlState> agent = AgentServer::AgentInput::Lookup(
             attachment ? AgentServer::AgentInput::Device::Attachment :
@@ -380,6 +397,7 @@ ControllerEmu::InputOverrideFunction CreateOpenXRInputOverrideFunction(unsigned 
 
       const s64 sample_time_ns = OpenXRSampleTimeNs(snapshot);
       const float motion_pitch = MotionPitchDegrees();
+      calibration = GetOpenXRPointerCalibration();
       if (!prefer_left_hand && right_valid)
       {
         cached_state =
@@ -495,18 +513,22 @@ ControllerEmu::InputOverrideFunction CreateOpenXRInputOverrideFunction(unsigned 
       // reference to reset, so EmulatePoint's "Recenter" signal is a no-op.
       if (control_name == "Recenter")
         return std::nullopt;
-      // The aim maps the game's screen 1:1 (measured on Metroid Prime 3, whose pointer comes
-      // from the Wii's pointing library like other games'): no vertical offset, which also
-      // keeps the cursor in place whatever the sensor bar position (live in Dolphin, but the one
-      // the game booted with in a savestate), and the yaw and pitch that span the screen. The
-      // profile's defaults (10 cm, 25 and 20 degrees) put the cursor a quarter of the screen
-      // below the aim and three quarters of the way to the top and bottom edges.
+      // The aim maps the game's screen 1:1 with the game's calibration: the yaw and pitch that
+      // span its screen, and the sensor bar where the game expects it. Each game turns the
+      // remote's angle to the sensor bar into a cursor position its own way. Metroid Prime 3
+      // (the defaults) spans the screen in 25.6 and 26.3 degrees and ignores the sensor bar
+      // position: no vertical offset, which keeps the cursor in place whatever that setting
+      // (live in Dolphin, but the one the game booted with in a savestate). Mario Kart Wii spans
+      // it in 19 degrees and shifts the cursor by 4.3 degrees for the sensor bar. The profile's
+      // own geometry (10 cm, 25 and 20 degrees) fits neither.
       if (control_name == ControllerEmu::Cursor::VERTICAL_OFFSET_OVERRIDE)
         return 0.0;
+      if (control_name == ControllerEmu::Cursor::VERTICAL_ANGLE_OVERRIDE)
+        return calibration.sensor_bar_angle;
       if (control_name == ControllerEmu::Cursor::TOTAL_YAW_OVERRIDE)
-        return OPENXR_IR_TOTAL_YAW_DEG * MathUtil::TAU / 360;
+        return calibration.total_yaw;
       if (control_name == ControllerEmu::Cursor::TOTAL_PITCH_OVERRIDE)
-        return OPENXR_IR_TOTAL_PITCH_DEG * MathUtil::TAU / 360;
+        return calibration.total_pitch;
       // NaN = pointer not on screen; the cursor hides like a real wiimote losing the bar.
       if (control_name == ControllerEmu::ReshapableInput::X_INPUT_OVERRIDE)
         return static_cast<double>(cached_state.ir_x);

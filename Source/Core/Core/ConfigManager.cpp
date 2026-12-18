@@ -173,6 +173,9 @@ static void ClearAppliedVRSettings(bool emulation_started)
   ClearAppliedVRSetting("VirtualScreen", Config::GFX_VR_VIRTUAL_SCREEN);
   ClearAppliedVRSetting("ScreenDistance", Config::GFX_VR_SCREEN_DISTANCE);
   ClearAppliedVRSetting("ScreenSize", Config::GFX_VR_SCREEN_SIZE);
+  ClearAppliedVRSetting("PointerYawRange", Config::GFX_VR_POINTER_YAW_RANGE);
+  ClearAppliedVRSetting("PointerPitchRange", Config::GFX_VR_POINTER_PITCH_RANGE);
+  ClearAppliedVRSetting("PointerSensorBarAngle", Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE);
   ClearAppliedVRSetting("HeadLockedCurvature", Config::GFX_VR_HEAD_LOCKED_CURVATURE);
   ClearAppliedVRSetting("DontClearScreen", Config::GFX_VR_DONT_CLEAR_SCREEN);
   ClearAppliedVRSetting("LoadCustomShaders", Config::GFX_VR_LOAD_CUSTOM_SHADERS);
@@ -280,6 +283,9 @@ static void ApplyGameVRConfigOverrides(std::string_view game_id, std::optional<u
   ApplyVRSetting(values, "VirtualScreen", Config::GFX_VR_VIRTUAL_SCREEN);
   ApplyVRSetting(values, "ScreenDistance", Config::GFX_VR_SCREEN_DISTANCE);
   ApplyVRSetting(values, "ScreenSize", Config::GFX_VR_SCREEN_SIZE);
+  ApplyVRSetting(values, "PointerYawRange", Config::GFX_VR_POINTER_YAW_RANGE);
+  ApplyVRSetting(values, "PointerPitchRange", Config::GFX_VR_POINTER_PITCH_RANGE);
+  ApplyVRSetting(values, "PointerSensorBarAngle", Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE);
   ApplyVRSetting(values, "HeadLockedCurvature", Config::GFX_VR_HEAD_LOCKED_CURVATURE);
   ApplyVRSetting(values, "DontClearScreen", Config::GFX_VR_DONT_CLEAR_SCREEN);
   ApplyVRSetting(values, "LoadCustomShaders", Config::GFX_VR_LOAD_CUSTOM_SHADERS);

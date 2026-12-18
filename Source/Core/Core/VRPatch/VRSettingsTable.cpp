@@ -56,6 +56,12 @@ const std::vector<VRSetting>& GetVRSettings()
       Entry(Config::GFX_VR_VIRTUAL_SCREEN, "2D content on a world-locked screen"),
       Entry(Config::GFX_VR_SCREEN_DISTANCE, "meters"),
       Entry(Config::GFX_VR_SCREEN_SIZE, "meters"),
+      Entry(Config::GFX_VR_POINTER_YAW_RANGE,
+            "degrees of the emulated remote's yaw across the screen's width: lower when the "
+            "game's cursor moves less than the aim"),
+      Entry(Config::GFX_VR_POINTER_PITCH_RANGE, "degrees, across the screen's height"),
+      Entry(Config::GFX_VR_POINTER_SENSOR_BAR_ANGLE,
+            "degrees: the sensor bar's elevation the game corrects its cursor for (0: none)"),
       Entry(Config::GFX_VR_HEAD_LOCKED_CURVATURE),
       Entry(Config::GFX_VR_DONT_CLEAR_SCREEN),
       Entry(Config::GFX_VR_LOAD_CUSTOM_SHADERS),
