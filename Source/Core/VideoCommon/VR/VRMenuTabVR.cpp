@@ -105,7 +105,7 @@ private:
     // OpenGL picks its depth setup for VR stereo or the flat screen when the game starts.
     const bool locked = g_backend_info.api_type == APIType::OpenGL;
     ImGui::BeginDisabled(locked);
-    const bool flat_changed = MenuWidgets::Checkbox(
+    MenuWidgets::Checkbox(
         "Flat Screen",
         locked ? "Shows the game on a flat screen in front of you instead of all around you. "
                  "OpenGL cannot switch while a game runs: change it in the settings before "
@@ -114,15 +114,6 @@ private:
                  "Switches right away; the screen's 3D settings appear below it.",
         Config::GFX_VR_FLAT_SCREEN, touched);
     ImGui::EndDisabled();
-    // Passthrough is on by default on the flat screen. A choice made there lasts until the flat
-    // screen is turned off: the next one starts with passthrough on again, and VR stereo keeps
-    // following the Passthrough setting.
-    if (flat_changed && !Config::Get(Config::GFX_VR_FLAT_SCREEN) &&
-        Config::GetLayer(Config::LayerType::CurrentRun)
-            ->DeleteKey(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH.GetLocation()))
-    {
-      Config::OnConfigChanged();
-    }
 
     // The flat screen's 3D, under its toggle (VR stereo renders each eye itself).
     if (Config::Get(Config::GFX_VR_FLAT_SCREEN))
@@ -507,15 +498,13 @@ private:
     MenuWidgets::SectionHeader("Passthrough");
     if (flat_screen)
     {
-      // Its own setting, on by default: changed here for this session only (see DrawMode).
-      bool passthrough = Config::Get(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH);
-      if (MenuWidgets::Checkbox("Passthrough",
-                                "Show your surroundings around the screen. On by default with "
-                                "the flat screen; VR keeps its own Passthrough setting.",
-                                &passthrough))
-      {
-        Config::SetCurrent(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH, passthrough);
-      }
+      // The flat screen's own setting, on by default and saved for every game (game files do
+      // not apply it): turned off, it stays off when the flat screen comes back. VR stereo
+      // follows the Passthrough setting.
+      MenuWidgets::Checkbox("Passthrough",
+                            "Show your surroundings around the screen. On by default with the "
+                            "flat screen; VR keeps its own Passthrough setting.",
+                            Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH, nullptr);
       return;
     }
 
