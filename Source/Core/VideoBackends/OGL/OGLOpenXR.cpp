@@ -147,21 +147,11 @@ bool OGLOpenXR::Initialize(GLContext* context)
   // Publish the manager globally so CreateSessionGL can access instance/system IDs.
   VR::g_openxr = std::move(mgr);
 
-  if (!CreateSessionGL())
+  // A failure below tears down with Shutdown(), which destroys the swapchains already made before
+  // the session and instance they belong to.
+  if (!CreateSessionGL() || !VR::g_openxr->CreateReferenceSpace() || !CreateSwapchains())
   {
-    VR::g_openxr.reset();
-    return false;
-  }
-
-  if (!VR::g_openxr->CreateReferenceSpace())
-  {
-    VR::g_openxr.reset();
-    return false;
-  }
-
-  if (!CreateSwapchains())
-  {
-    VR::g_openxr.reset();
+    Shutdown();
     return false;
   }
 

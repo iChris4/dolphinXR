@@ -9,6 +9,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/Logging/LogManager.h"
 #include "Common/MsgHandler.h"
+#include "Common/ScopeGuard.h"
 
 #include "VideoBackends/Vulkan/CommandBufferManager.h"
 #include "VideoBackends/Vulkan/ObjectCache.h"
@@ -156,6 +157,11 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
     if (!vr_extensions_queried)
       WARN_LOG_FMT(VIDEO, "OpenXR: Pre-query of Vulkan extensions failed; VR will not work.");
   }
+
+  // The pre-query published VR::g_openxr with a live XrInstance. A failed start must not leave it
+  // behind: the loader allows one XrInstance per process, so the next VR start could not create
+  // its own. The failures that call Shutdown() drop it there; this catches the earlier ones.
+  Common::ScopeGuard openxr_guard{[] { VR::g_openxr.reset(); }};
 
   // Reuse the device kept alive by the previous VR game. Only do so when it already has every
   // device extension this runtime requires: the OpenXR runtime can differ from the one the device
@@ -415,8 +421,16 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   auto perf_query = std::make_unique<PerfQuery>();
   auto bounding_box = std::make_unique<VKBoundingBox>();
 
-  return InitializeShared(std::move(gfx), std::move(vertex_manager), std::move(perf_query),
-                          std::move(bounding_box));
+  if (!InitializeShared(std::move(gfx), std::move(vertex_manager), std::move(perf_query),
+                        std::move(bounding_box)))
+  {
+    return false;
+  }
+
+#ifdef ENABLE_VR
+  openxr_guard.Dismiss();
+#endif
+  return true;
 }
 
 void VideoBackend::Shutdown()

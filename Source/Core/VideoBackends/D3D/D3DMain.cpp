@@ -178,6 +178,12 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   if (wsi.render_surface && !(swap_chain = SwapChain::Create(wsi)))
   {
     PanicAlertFmtT("Failed to create D3D swap chain");
+#ifdef ENABLE_VR
+    // As in Shutdown(): the OpenXR objects go before the device. A leftover XrInstance would also
+    // make the next VR start fail, as the loader allows one per process.
+    DX11::g_openxr_d3d.reset();
+    VR::g_openxr.reset();
+#endif
     ShutdownShared();
     D3D::Destroy();
     return false;

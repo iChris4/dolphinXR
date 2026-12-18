@@ -619,11 +619,13 @@ bool VulkanOpenXR::Initialize()
   g_backend_info.bSupportsVRPassthroughCoverage = false;
 #endif
 
+  // A failure below tears down with Shutdown(), which destroys the swapchains already made before
+  // the session and instance they belong to.
   INFO_LOG_FMT(VIDEO, "OpenXR Vulkan: Creating session...");
   if (!CreateSessionVulkan())
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR Vulkan: Session creation failed — disabling VR.");
-    VR::g_openxr.reset();
+    Shutdown();
     return false;
   }
 
@@ -631,7 +633,7 @@ bool VulkanOpenXR::Initialize()
   if (!VR::g_openxr->CreateReferenceSpace())
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR Vulkan: Reference space creation failed — disabling VR.");
-    VR::g_openxr.reset();
+    Shutdown();
     return false;
   }
 
@@ -639,7 +641,7 @@ bool VulkanOpenXR::Initialize()
   if (!CreateSwapchains())
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR Vulkan: Swapchain creation failed — disabling VR.");
-    VR::g_openxr.reset();
+    Shutdown();
     return false;
   }
 

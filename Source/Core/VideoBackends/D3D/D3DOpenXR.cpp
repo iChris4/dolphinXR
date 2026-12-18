@@ -62,21 +62,11 @@ bool D3DOpenXR::Initialize()
   // Publish the manager globally so CreateSessionD3D11 can access instance/system IDs.
   VR::g_openxr = std::move(mgr);
 
-  if (!CreateSessionD3D11())
+  // A failure below tears down with Shutdown(), which destroys the swapchains already made before
+  // the session and instance they belong to.
+  if (!CreateSessionD3D11() || !VR::g_openxr->CreateReferenceSpace() || !CreateSwapchains())
   {
-    VR::g_openxr.reset();
-    return false;
-  }
-
-  if (!VR::g_openxr->CreateReferenceSpace())
-  {
-    VR::g_openxr.reset();
-    return false;
-  }
-
-  if (!CreateSwapchains())
-  {
-    VR::g_openxr.reset();
+    Shutdown();
     return false;
   }
 
