@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -30,8 +31,15 @@ void ReportVRStartFailure();
 // The reason the last start failed, as one line; empty when it did not fail.
 std::string GetVRStartFailure();
 
-// The OSD message for a cause and fix, on two lines (the OSD does not wrap).
+// The OSD message for a cause and fix: the fix starts a new line, and long lines are wrapped
+// (WrapForOSD).
 std::string FormatVRStartFailure(std::string_view cause, std::string_view fix);
+
+// The OSD does not wrap: a line wider than the window is cut at its edge, and a small window lost
+// the end of the VR messages. Breaks `text` at spaces so that no line exceeds `columns` characters
+// (a longer word stays whole), and keeps its own line breaks. 48 columns fit a 640 pixel window.
+constexpr std::size_t OSD_COLUMNS = 48;
+std::string WrapForOSD(std::string_view text, std::size_t columns = OSD_COLUMNS);
 
 // Causes shared by the backends.
 // The runtime lacks the extension that binds a graphics API (XR_KHR_D3D11_enable, ...).

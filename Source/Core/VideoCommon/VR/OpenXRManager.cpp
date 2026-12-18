@@ -3275,9 +3275,9 @@ void OpenXRManager::NoteSessionEnd(SessionEnd end)
   {
     // Rendered as without VR from the next frame: without a session the frames were black.
     SetVRStopped(true);
-    OSD::AddMessage(fmt::format("VR ended: {}.\nThe game goes on in this window: stop it and "
-                                "start it again to return to VR.",
-                                DescribeSessionEnd(end)),
+    OSD::AddMessage(WrapForOSD(fmt::format("VR ended: {}.\nThe game goes on in this window: stop "
+                                           "it and start it again to return to VR.",
+                                           DescribeSessionEnd(end))),
                     60000, OSD::Color::RED);
   }
 }

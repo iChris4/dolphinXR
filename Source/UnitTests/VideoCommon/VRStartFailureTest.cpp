@@ -97,6 +97,24 @@ TEST_F(VRStartFailure, PutsTheFixOnItsOwnLine)
   EXPECT_EQ(VR::FormatVRStartFailure("a", "b"), "VR could not start: a.\nb.");
 }
 
+TEST_F(VRStartFailure, WrapsLongLinesForTheOSD)
+{
+  // A small window cut the end of the line, the instruction to return to VR.
+  EXPECT_EQ(VR::WrapForOSD("VR ended: the OpenXR runtime closed the session.\nThe game goes on in "
+                           "this window: stop it and start it again to return to VR."),
+            "VR ended: the OpenXR runtime closed the session.\nThe game goes on in this window: "
+            "stop it and\nstart it again to return to VR.");
+  EXPECT_EQ(VR::WrapForOSD("aa bb  cc\n\ndd", 5), "aa bb\ncc\n\ndd");
+  // A word longer than a line stays whole.
+  EXPECT_EQ(VR::WrapForOSD("a abcdefgh b", 4), "a\nabcdefgh\nb");
+  EXPECT_EQ(VR::FormatVRStartFailure("no OpenXR runtime was found (error -51)",
+                                     "Install your headset's OpenXR runtime (SteamVR, Meta Horizon "
+                                     "Link...) and make it the active one"),
+            "VR could not start: no OpenXR runtime was found\n(error -51).\nInstall your "
+            "headset's OpenXR runtime (SteamVR,\nMeta Horizon Link...) and make it the active\n"
+            "one.");
+}
+
 TEST_F(VRStartFailure, AFailedStartRendersWithoutVR)
 {
   g_Config.stereo_mode = StereoMode::OpenXR;

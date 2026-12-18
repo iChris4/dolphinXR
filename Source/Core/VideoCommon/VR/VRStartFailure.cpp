@@ -94,8 +94,51 @@ std::string GetVRStartFailure()
 
 std::string FormatVRStartFailure(std::string_view cause, std::string_view fix)
 {
-  return fix.empty() ? fmt::format("VR could not start: {}.", cause) :
-                       fmt::format("VR could not start: {}.\n{}.", cause, fix);
+  return WrapForOSD(fix.empty() ? fmt::format("VR could not start: {}.", cause) :
+                                  fmt::format("VR could not start: {}.\n{}.", cause, fix));
+}
+
+std::string WrapForOSD(std::string_view text, std::size_t columns)
+{
+  std::string wrapped;
+  std::size_t line_length = 0;
+  std::size_t pos = 0;
+  while (pos < text.size())
+  {
+    if (text[pos] == '\n')
+    {
+      wrapped += '\n';
+      line_length = 0;
+      ++pos;
+      continue;
+    }
+    if (text[pos] == ' ')
+    {
+      ++pos;
+      continue;
+    }
+    std::size_t end = text.find_first_of(" \n", pos);
+    if (end == std::string_view::npos)
+      end = text.size();
+    const std::string_view word = text.substr(pos, end - pos);
+    if (line_length != 0)
+    {
+      if (line_length + 1 + word.size() > columns)
+      {
+        wrapped += '\n';
+        line_length = 0;
+      }
+      else
+      {
+        wrapped += ' ';
+        ++line_length;
+      }
+    }
+    wrapped += word;
+    line_length += word.size();
+    pos = end;
+  }
+  return wrapped;
 }
 
 void SetMissingExtensionFailure(std::string_view extension)
