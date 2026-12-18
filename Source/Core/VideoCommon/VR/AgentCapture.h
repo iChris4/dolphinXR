@@ -165,6 +165,10 @@ struct DrawRecord
   u8 blend_src = 0;
   u8 blend_dst = 0;
   bool blend_subtract = false;
+  // GenMode's CullMode (none, back, front, all) and the logic op, when it is on and blend is off.
+  u8 cull_mode = 0;
+  bool logic_op = false;
+  u8 logic_mode = 0;
   // Sky as Passthrough: a 2D tint over the whole frame, whose faint parts leave the passthrough
   // coverage (PixelShaderConstants::vr_coverage_tint).
   bool coverage_tint = false;

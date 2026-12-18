@@ -1155,6 +1155,9 @@ static VR::AgentCapture::DrawRecord* BeginAgentDrawRecord(u32 index, u32 sequenc
   record->blend_src = static_cast<u8>(bpmem.blendmode.src_factor.Value());
   record->blend_dst = static_cast<u8>(bpmem.blendmode.dst_factor.Value());
   record->blend_subtract = bpmem.blendmode.subtract != 0;
+  record->cull_mode = static_cast<u8>(bpmem.genMode.cull_mode.Value());
+  record->logic_op = !record->blend && bpmem.blendmode.logic_op_enable;
+  record->logic_mode = static_cast<u8>(bpmem.blendmode.logic_mode.Value());
   record->alpha_test = bpmem.alpha_test.hex;
   return record;
 }

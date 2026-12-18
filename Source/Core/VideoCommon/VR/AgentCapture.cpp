@@ -1184,13 +1184,15 @@ std::string FormatDrawDetails(const DrawRecord& draw)
     blend += fmt::format(" (src {}, dst {})", static_cast<SrcBlendFactor>(draw.blend_src),
                          static_cast<DstBlendFactor>(draw.blend_dst));
   }
+  if (draw.logic_op)
+    blend += fmt::format(", logic op {}", static_cast<LogicOp>(draw.logic_mode));
   text += fmt::format("Render state: color write {}, alpha write {}, z test {} (func {}), z write "
-                      "{}{}, blend {}, alpha test {:08x}\n",
+                      "{}{}, blend {}, alpha test {:08x}, cull {}\n",
                       draw.color_update, draw.alpha_update, draw.ztest, draw.zfunc, draw.zupdate,
                       draw.ztex_op == 1 ? " (a Z texture adds to the depth)" :
                       draw.ztex_op == 2 ? " (the depth from a Z texture)" :
                                           "",
-                      blend, draw.alpha_test);
+                      blend, draw.alpha_test, static_cast<CullMode>(draw.cull_mode));
   if (draw.coverage_tint)
   {
     text += "Passthrough coverage: a tint over the whole frame (where its alpha is below 0.25 the "
