@@ -384,6 +384,22 @@ void GenerateMultiviewStereoOffset(ShaderCode& out)
             "}}\n");
 }
 
+// The 2D branches of GenerateVRMultiviewVSProjection spread content by its depth (HUD thickness)
+// and, when the PS does not export the game's exact depth (Exact Screen Depth off), order it by a
+// small depth term. The GS path reads that depth after the VS's trailing viewport remap: the
+// backend convention, near = 1 and far = 0 (then 2z - 1 without clip control). ndc_z here is still
+// the console's (-1 at the near plane, 0 at the far plane): convert it the same way, or nearer
+// content sorts behind farther content (Super Mario Sunshine's episode screen hid its Shine Sprites
+// behind its background on the screen).
+static void WriteVRScreenBackendDepth(ShaderCode& out, const ShaderHostConfig& host_config)
+{
+  out.Write("\t\tfloat vr_backend_ndc_z = " I_PIXELCENTERCORRECTION
+            ".w - ndc_z * " I_PIXELCENTERCORRECTION ".z;\n");
+  if (!host_config.backend_clip_control)
+    out.Write("\t\tvr_backend_ndc_z = vr_backend_ndc_z * 2.0 - 1.0;\n");
+  out.Write("\t\tfloat vr_backend_ndc_z_clamped = clamp(vr_backend_ndc_z, -1.0, 1.0);\n");
+}
+
 // Multiview VR path: replace the projected o.pos with a per-eye HMD projection selected
 // by gl_ViewIndex (0 = left, 1 = right). This was previously done in the GS; doing it in
 // the VS lets us drop the GS stage entirely for triangles. Mirrors the branches in
@@ -440,8 +456,7 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\tfloat clip_x = dot(row0, panePos);\n");
   out.Write("\t\tfloat clip_y = dot(row1, panePos);\n");
   out.Write("\t\tfloat clip_w = -z_eye;\n");
-  out.Write("\t\tif (" I_STEREOPARAMS ".w > 2.5f && " I_STEREOPARAMS
-            ".w < 3.5f)\n");
+  out.Write("\t\tif (" I_STEREOPARAMS ".w > 2.5f && " I_STEREOPARAMS ".w < 3.5f)\n");
   out.Write("\t\t{{\n");
   out.Write("\t\t\tfloat clip_z = " I_VR_DEPTH ".x * z_eye + " I_VR_DEPTH ".y;\n");
   out.Write("\t\t\to.pos = float4(clip_x, clip_y, clip_z, clip_w);\n");
@@ -556,10 +571,11 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
     out.Write("\t\tfloat ndc_z = o.pos.z / o.pos.w;\n");
   }
   out.Write("\t\tfloat ndc_z_clamped = clamp(ndc_z, -1.0, 1.0);\n");
+  WriteVRScreenBackendDepth(out, host_config);
   out.Write("\t\tfloat4 screenPos = float4(\n");
   out.Write("\t\t\tndc_x * " I_VR_SCREEN ".x,\n");
   out.Write("\t\t\tndc_y * " I_VR_SCREEN ".y,\n");
-  out.Write("\t\t\t-" I_VR_SCREEN ".z + ndc_z_clamped * " I_VR_DEPTH ".z,\n");
+  out.Write("\t\t\t-" I_VR_SCREEN ".z + vr_backend_ndc_z_clamped * " I_VR_DEPTH ".z,\n");
   out.Write("\t\t\t1.0);\n");
   out.Write("\t\tfloat curve = max(" I_HEAD_PARAMS ".x, 0.0);\n");
   out.Write("\t\tfloat horizontal = 0.5 * (ndc_x * ndc_x);\n");
@@ -573,12 +589,12 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\to.pos.w = max(-screenPos.z, 0.001);\n");
   // Park the geometry mid-range; the real depth comes from the PS export (Exact Screen Depth),
   // with the tiny game-z term left as the legacy fallback ordering.
-  out.Write("\t\to.pos.z = o.pos.w * (0.5 + ndc_z_clamped * 0.0001);\n");
+  out.Write("\t\to.pos.z = o.pos.w * (0.5 + vr_backend_ndc_z_clamped * 0.0001);\n");
   out.Write("\t\to.pos *= vr_game_w;\n");
   // Exact game depth for the PS depth export: remap the console-convention NDC (-1..0) to the
   // backend 0..1 convention, mirroring the trailing capture this branch suppresses.
-  out.Write("\t\to.vr_depth = clamp(" I_PIXELCENTERCORRECTION ".w - ndc_z_clamped * "
-            I_PIXELCENTERCORRECTION ".z, 0.0, 1.0);\n");
+  out.Write("\t\to.vr_depth = clamp(" I_PIXELCENTERCORRECTION
+            ".w - ndc_z_clamped * " I_PIXELCENTERCORRECTION ".z, 0.0, 1.0);\n");
   if (!host_config.backend_clip_control)
     out.Write("\t\to.pos.z = o.pos.z * 2.0 - o.pos.w;\n");
   out.Write("\t\to.pos.xy *= sign(" I_VR_PIXELCENTER ".xy * float2(1.0, -1.0));\n");
@@ -615,10 +631,11 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   out.Write("\t\tvr_pane_clip_dist = float4(ndc_x - " I_VR_PANE_CLIP ".x, " I_VR_PANE_CLIP
             ".y - ndc_x, ndc_y - " I_VR_PANE_CLIP ".z, " I_VR_PANE_CLIP ".w - ndc_y);\n");
   out.Write("\t\tfloat ndc_z_clamped = clamp(ndc_z, -1.0, 1.0);\n");
+  WriteVRScreenBackendDepth(out, host_config);
   out.Write("\t\tfloat4 screenPos = float4(\n");
   out.Write("\t\t\tndc_x * " I_VR_SCREEN ".x,\n");
   out.Write("\t\t\tndc_y * " I_VR_SCREEN ".y,\n");
-  out.Write("\t\t\t-" I_VR_SCREEN ".z + ndc_z_clamped * " I_VR_DEPTH ".z,\n");
+  out.Write("\t\t\t-" I_VR_SCREEN ".z + vr_backend_ndc_z_clamped * " I_VR_DEPTH ".z,\n");
   out.Write("\t\t\t1.0);\n");
   out.Write("\t\tfloat4 row0 = right_eye ? " I_EYE_PROJ "[2] : " I_EYE_PROJ "[0];\n");
   out.Write("\t\tfloat4 row1 = right_eye ? " I_EYE_PROJ "[3] : " I_EYE_PROJ "[1];\n");
@@ -631,15 +648,15 @@ void GenerateVRMultiviewVSProjection(ShaderCode& out, APIType api_type,
   // Park the geometry mid-range and spread elements by their own game-space ortho z
   // (cvr_depth.y = Element Depth). With Exact Screen Depth on (the default) the PS overwrites
   // this with the game's original depth value; this remains as the legacy fallback.
-  out.Write("\t\to.pos.z = o.pos.w * (0.5 + ndc_z_clamped * " I_VR_DEPTH ".y);\n");
+  out.Write("\t\to.pos.z = o.pos.w * (0.5 + vr_backend_ndc_z_clamped * " I_VR_DEPTH ".y);\n");
   // Scaled by the game's clip W like the head-locked branch above; the pane clip distances too,
   // so they stay linear in the new position.
   out.Write("\t\to.pos *= vr_game_w;\n");
   out.Write("\t\tvr_pane_clip_dist *= vr_game_w;\n");
   // Exact game depth for the PS depth export: remap the console-convention NDC (-1..0) to the
   // backend 0..1 convention, mirroring the trailing capture this branch suppresses.
-  out.Write("\t\to.vr_depth = clamp(" I_PIXELCENTERCORRECTION ".w - ndc_z_clamped * "
-            I_PIXELCENTERCORRECTION ".z, 0.0, 1.0);\n");
+  out.Write("\t\to.vr_depth = clamp(" I_PIXELCENTERCORRECTION
+            ".w - ndc_z_clamped * " I_PIXELCENTERCORRECTION ".z, 0.0, 1.0);\n");
   if (!host_config.backend_clip_control)
     out.Write("\t\to.pos.z = o.pos.z * 2.0 - o.pos.w;\n");
   out.Write("\t\to.pos.xy *= sign(" I_VR_PIXELCENTER ".xy * float2(1.0, -1.0));\n");
@@ -826,8 +843,8 @@ ShaderCode GenerateVertexShaderCode(APIType api_type, const ShaderHostConfig& ho
   {
     out.Write("VARYING_LOCATION(0) out VertexData {{\n");
     GenerateVSOutputMembers(out, api_type, uid_data->numTexGens, host_config,
-                            GetInterpolationQualifier(msaa, ssaa, true, false),
-                            ShaderStage::Vertex, true);
+                            GetInterpolationQualifier(msaa, ssaa, true, false), ShaderStage::Vertex,
+                            true);
     out.Write("}} vs;\n");
   }
   else
