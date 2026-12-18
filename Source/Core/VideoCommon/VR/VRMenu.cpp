@@ -22,7 +22,9 @@
 
 #include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/AbstractGfx.h"
+#include "VideoCommon/AbstractTexture.h"
 #include "VideoCommon/OnScreenUI.h"
+#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VR/DrawPick.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRAlerts.h"
@@ -638,6 +640,127 @@ void VRMenu::DrawAlerts()
   ImGui::Separator();
 }
 
+void VRMenu::DrawHeadsetOSD(VideoCommon::OnScreenUI* osd)
+{
+  OpenXRManager* manager = g_openxr.get();
+  const auto messages = OSD::GetHeadsetMessages();
+  if (messages.empty() || m_context_failed || m_swapchain_failed || !manager->ShouldRender())
+  {
+    manager->HideOSDLayer();
+    return;
+  }
+  IOpenXRSwapchain* swapchain = manager->GetSwapchain();
+  if (swapchain->GetMenuSwapchain() == XR_NULL_HANDLE &&
+      !swapchain->CreateMenuSwapchain(IMAGE_WIDTH, CANVAS_HEIGHT))
+  {
+    m_swapchain_failed = true;
+    manager->HideOSDLayer();
+    return;
+  }
+
+  std::unique_lock<std::mutex> imgui_lock =
+      osd ? osd->GetImGuiLock() : std::unique_lock<std::mutex>(m_fallback_imgui_mutex);
+  ScopedImGuiContext context_scope(m_context, m_implot_context);
+  if (!m_context && !InitializeContext())
+  {
+    m_context_failed = true;
+    manager->HideOSDLayer();
+    return;
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = {static_cast<float>(IMAGE_WIDTH), static_cast<float>(CANVAS_HEIGHT)};
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  float content_width = 0.0f;
+  for (const auto& message : messages)
+  {
+    const float icon_width = message.texture ? static_cast<float>(message.icon_width) : 0.0f;
+    const float text_width = std::min(ImGui::CalcTextSize(message.text.c_str()).x, 800.0f);
+    content_width = std::max(content_width,
+                             icon_width + (icon_width && text_width ? style.ItemSpacing.x : 0.0f) +
+                                 text_width);
+  }
+  const float window_width = std::clamp(content_width + 2.0f * style.WindowPadding.x,
+                                        180.0f, 900.0f);
+  float content_height = 0.0f;
+  for (const auto& message : messages)
+  {
+    const float icon_width = message.texture ? static_cast<float>(message.icon_width) : 0.0f;
+    const float icon_height = message.texture ? static_cast<float>(message.icon_height) : 0.0f;
+    const float text_width = std::max(80.0f, window_width - 2.0f * style.WindowPadding.x -
+                                                icon_width - (icon_width ? style.ItemSpacing.x : 0.0f));
+    const float text_height =
+        message.text.empty() ? 0.0f :
+                               ImGui::CalcTextSize(message.text.c_str(), nullptr, false, text_width).y;
+    content_height += std::max(icon_height, text_height) + style.ItemSpacing.y;
+  }
+  const float window_height =
+      std::clamp(content_height - style.ItemSpacing.y + 2.0f * style.WindowPadding.y,
+                 65.0f, 900.0f);
+  ImGui::SetNextWindowPos({0.0f, 0.0f});
+  ImGui::SetNextWindowSize({window_width, window_height});
+  if (ImGui::Begin("Notifications##headset_osd", nullptr,
+                   ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoInputs |
+                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoFocusOnAppearing))
+  {
+    for (const auto& message : messages)
+    {
+      if (message.texture)
+      {
+        ImGui::Image(*message.texture,
+                     {static_cast<float>(message.icon_width),
+                      static_cast<float>(message.icon_height)});
+        if (!message.text.empty())
+          ImGui::SameLine();
+      }
+      const u32 color = message.color;
+      ImGui::PushStyleColor(ImGuiCol_Text,
+                           ImVec4(static_cast<float>((color >> 16) & 0xff) / 255.0f,
+                                  static_cast<float>((color >> 8) & 0xff) / 255.0f,
+                                  static_cast<float>(color & 0xff) / 255.0f, 1.0f));
+      if (!message.text.empty())
+        ImGui::TextWrapped("%s", message.text.c_str());
+      ImGui::PopStyleColor();
+    }
+  }
+  ImGui::End();
+  ImGui::Render();
+  ImDrawData* draw_data = ImGui::GetDrawData();
+  m_renderer.UpdateTextures(draw_data);
+  AbstractFramebuffer* saved_framebuffer = g_gfx->GetCurrentFramebuffer();
+  AbstractFramebuffer* framebuffer = swapchain->AcquireMenuFramebuffer();
+  if (!framebuffer)
+  {
+    manager->HideOSDLayer();
+    return;
+  }
+  g_gfx->SetAndClearFramebuffer(framebuffer, {0.0f, 0.0f, 0.0f, 0.0f});
+  m_renderer.RenderDrawData(draw_data, framebuffer->GetWidth(), framebuffer->GetHeight(),
+                            {.format = framebuffer->GetColorFormat(), .write_alpha = true});
+  const bool released = swapchain->ReleaseMenuTexture();
+  if (saved_framebuffer)
+    g_gfx->SetFramebuffer(saved_framebuffer);
+  if (!released)
+  {
+    manager->HideOSDLayer();
+    return;
+  }
+
+  const auto& views = manager->GetEyeViews();
+  const auto anchor =
+      PanelMath::HeadYawAnchor(views[0].pose, views[1].pose).value_or(PanelMath::YawAnchor{});
+  OpenXRManager::MenuLayerDesc layer{};
+  layer.pose = PanelMath::PoseInFront(anchor, 1.4f, 0.3f);
+  const int image_width = static_cast<int>(std::ceil(window_width));
+  const int image_height = static_cast<int>(std::ceil(window_height));
+  layer.size = {image_width * 0.00095f, image_height * 0.00095f};
+  layer.swapchain = swapchain->GetMenuSwapchain();
+  layer.image_size = {image_width, image_height};
+  manager->SetOSDLayer(layer);
+}
+
 void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
 {
   OpenXRManager* manager = g_openxr.get();
@@ -650,8 +773,10 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
   {
     if (m_open)
       Close();
+    DrawHeadsetOSD(osd);
     return;
   }
+  manager->HideOSDLayer();
   if (!m_open || snapshot.menu.open_serial != m_open_serial)
     Open(snapshot.menu.open_serial);
   if (m_context_failed || m_swapchain_failed || !manager->ShouldRender())
