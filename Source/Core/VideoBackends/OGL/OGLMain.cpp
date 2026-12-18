@@ -57,6 +57,7 @@ Make AA apply instantly during gameplay if possible
 #ifdef ENABLE_VR
 #include "Common/Logging/Log.h"
 #include "VideoBackends/OGL/OGLOpenXR.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #endif
 
 #include "VideoCommon/TextureCacheBase.h"
@@ -254,10 +255,12 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   // global (null until InitializeShared assigns it).
   if (g_Config.VRSessionActive())
   {
+    VR::BeginVRStart();
     auto openxr = std::make_unique<OGLOpenXR>();
     if (!openxr->Initialize(GetOGLGfx()->GetMainGLContext()))
     {
       WARN_LOG_FMT(VIDEO, "OpenXR initialization failed; continuing without VR.");
+      VR::ReportVRStartFailure();
     }
     else
     {

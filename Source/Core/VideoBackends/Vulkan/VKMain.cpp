@@ -28,6 +28,7 @@
 #ifdef ENABLE_VR
 #include "VideoBackends/Vulkan/VulkanOpenXR.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #endif
 
 #if defined(VK_USE_PLATFORM_METAL_EXT)
@@ -153,9 +154,13 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   bool vr_extensions_queried = false;
   if (g_Config.VRSessionActive())
   {
+    VR::BeginVRStart();
     vr_extensions_queried = Vulkan::VulkanOpenXR::PreQueryVulkanExtensions(vr_ext_requirements);
     if (!vr_extensions_queried)
+    {
       WARN_LOG_FMT(VIDEO, "OpenXR: Pre-query of Vulkan extensions failed; VR will not work.");
+      VR::ReportVRStartFailure();
+    }
   }
 
   // The pre-query published VR::g_openxr with a live XrInstance. A failed start must not leave it
@@ -408,6 +413,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
     if (!openxr->Initialize())
     {
       WARN_LOG_FMT(VIDEO, "OpenXR initialization failed; continuing without VR.");
+      VR::ReportVRStartFailure();
     }
     else
     {

@@ -31,6 +31,7 @@
 
 #ifdef ENABLE_VR
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #endif
 
 namespace DX12
@@ -140,10 +141,12 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
                g_ActiveConfig.vr_flat_screen ? "YES" : "NO");
   if (g_ActiveConfig.VRSessionActive())
   {
+    VR::BeginVRStart();
     auto openxr = std::make_unique<DX12::D3D12OpenXR>();
     if (!openxr->Initialize())
     {
       WARN_LOG_FMT(VIDEO, "OpenXR initialization failed; continuing without VR.");
+      VR::ReportVRStartFailure();
     }
     else
     {

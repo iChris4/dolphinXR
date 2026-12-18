@@ -33,6 +33,7 @@
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/TextureConfig.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #include "VideoCommon/VR/VRVideoRecorder.h"
 #include "VideoCommon/VideoConfig.h"
 
@@ -774,7 +775,13 @@ bool VulkanOpenXR::CreateSessionVulkan()
   if (xr_physical_device != VK_NULL_HANDLE &&
       xr_physical_device != g_vulkan_context->GetPhysicalDevice())
   {
-    ERROR_LOG_FMT(VIDEO, "OpenXR: Active VkPhysicalDevice differs from the runtime selection.");
+    VkPhysicalDeviceProperties headset_properties{};
+    vkGetPhysicalDeviceProperties(xr_physical_device, &headset_properties);
+    const std::string_view dolphin_gpu = g_vulkan_context->GetDeviceInfo().deviceName;
+    ERROR_LOG_FMT(VIDEO,
+                  "OpenXR: Active VkPhysicalDevice '{}' differs from the runtime selection '{}'.",
+                  dolphin_gpu, headset_properties.deviceName);
+    VR::SetAdapterMismatchFailure(headset_properties.deviceName, dolphin_gpu);
     return false;
   }
   INFO_LOG_FMT(VIDEO, "OpenXR: VkPhysicalDevice matches runtime expectation.");
@@ -805,6 +812,8 @@ bool VulkanOpenXR::CreateSessionVulkan()
   if (XR_FAILED(result))
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR: xrCreateSession failed ({}).", static_cast<int>(result));
+    VR::SetSessionRefusedFailure(VR::g_openxr->GetRuntimeName(), "Vulkan",
+                                 static_cast<int>(result));
     return false;
   }
 

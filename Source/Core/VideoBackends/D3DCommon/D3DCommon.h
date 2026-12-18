@@ -24,6 +24,11 @@ void UnloadLibraries();
 // Returns a list of D3D device names.
 std::vector<std::string> GetAdapterNames();
 
+// The adapter with this LUID (an OpenXR runtime names the headset's GPU by its LUID) as the user
+// finds it in the graphics settings' Adapter list: its name, and its place in the list when
+// another adapter has the same name (one GPU can be listed twice). Empty when no adapter has it.
+std::string GetAdapterLabel(const LUID& luid);
+
 // Helper function which creates a DXGI factory.
 Microsoft::WRL::ComPtr<IDXGIFactory> CreateDXGIFactory(bool debug_device);
 

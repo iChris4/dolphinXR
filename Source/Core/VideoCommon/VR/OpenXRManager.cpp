@@ -44,6 +44,8 @@
 #endif
 #include <string_view>
 
+#include <fmt/format.h>
+
 #include "Common/Config/Config.h"
 #include "Common/Logging/Log.h"
 #include "Common/StringUtil.h"
@@ -55,13 +57,14 @@
 #include "Core/Core.h"
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
+#include "VideoCommon/CommandProcessor.h"
+#include "VideoCommon/Fifo.h"
 #include "VideoCommon/GPUFifoDiagnostics.h"
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VR/CameraAnchorSource.h"
 #include "VideoCommon/VR/CameraPitch.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #include "VideoCommon/VideoConfig.h"
-#include "VideoCommon/CommandProcessor.h"
-#include "VideoCommon/Fifo.h"
 
 namespace VR
 {
@@ -497,7 +500,10 @@ bool OpenXRManager::CreateInstance(const std::vector<const char*>& extra_extensi
 {
 #if defined(ANDROID)
   if (!EnsureAndroidOpenXRLoaderInitialized())
+  {
+    SetVRStartFailure("the OpenXR loader did not start");
     return false;
+  }
 #endif
 
   // Log available API layers.
@@ -510,7 +516,19 @@ bool OpenXRManager::CreateInstance(const std::vector<const char*>& extra_extensi
 
   // Enumerate and verify extensions.
   uint32_t ext_count = 0;
-  xrEnumerateInstanceExtensionProperties(nullptr, 0, &ext_count, nullptr);
+  const XrResult ext_result =
+      xrEnumerateInstanceExtensionProperties(nullptr, 0, &ext_count, nullptr);
+  if (XR_FAILED(ext_result))
+  {
+    // The loader found no active runtime, or could not load it.
+    ERROR_LOG_FMT(OPENXR, "OpenXR: No runtime: xrEnumerateInstanceExtensionProperties failed ({}).",
+                  static_cast<int>(ext_result));
+    SetVRStartFailure(
+        fmt::format("no OpenXR runtime was found (error {})", static_cast<int>(ext_result)),
+        "Install your headset's OpenXR runtime (SteamVR, Meta Horizon Link...) "
+        "and make it the active one");
+    return false;
+  }
   std::vector<XrExtensionProperties> exts(ext_count, {XR_TYPE_EXTENSION_PROPERTIES});
   xrEnumerateInstanceExtensionProperties(nullptr, ext_count, &ext_count, exts.data());
   for (const auto& ext : exts)
@@ -527,6 +545,7 @@ bool OpenXRManager::CreateInstance(const std::vector<const char*>& extra_extensi
     if (!runtime_has(required))
     {
       ERROR_LOG_FMT(OPENXR, "OpenXR: Required extension '{}' not available.", required);
+      SetMissingExtensionFailure(required);
       return false;
     }
   }
@@ -607,6 +626,9 @@ bool OpenXRManager::CreateInstance(const std::vector<const char*>& extra_extensi
     ERROR_LOG_FMT(OPENXR,
                   "OpenXR: xrCreateInstance failed ({}).",
                   static_cast<int>(result));
+    SetVRStartFailure(
+        fmt::format("the OpenXR runtime did not start (error {})", static_cast<int>(result)),
+        "Check that your headset's software is running, then start the game again");
     return false;
   }
 
@@ -915,6 +937,19 @@ bool OpenXRManager::InitializeSystem()
     ERROR_LOG_FMT(OPENXR,
                   "OpenXR: xrGetSystem failed ({}). Is a headset connected?",
                   static_cast<int>(result));
+    const std::string runtime = m_runtime_name.empty() ? "the OpenXR runtime" : m_runtime_name;
+    if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
+    {
+      SetVRStartFailure(fmt::format("{} sees no headset", runtime),
+                        "Connect and turn on the headset, wait until its software shows it, then "
+                        "start the game again");
+    }
+    else
+    {
+      SetVRStartFailure(
+          fmt::format("{} found no headset (error {})", runtime, static_cast<int>(result)),
+          "Check that the headset is connected and on");
+    }
     return false;
   }
 

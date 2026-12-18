@@ -18,6 +18,7 @@
 #include "VideoBackends/D3D12/D3D12Gfx.h"
 #include "VideoBackends/D3D12/DX12Context.h"
 #include "VideoBackends/D3D12/DX12Texture.h"
+#include "VideoBackends/D3DCommon/D3DCommon.h"
 #include "VideoCommon/TextureConfig.h"
 #include "VideoCommon/VideoConfig.h"
 // Only used for the DXGI swapchain-format helpers, which are shared between the D3D11 and
@@ -25,6 +26,7 @@
 // platform blocks so this header's D3D11-typed declarations compile here.
 #include "VideoCommon/VR/OpenXRD3D11Common.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 
 namespace DX12
 {
@@ -142,17 +144,20 @@ bool D3D12OpenXR::CreateSessionD3D12()
 
   // Runtimes require the session's device to live on the HMD's adapter. Dolphin created its
   // device from the adapter selected in the graphics settings, so warn when they differ —
-  // xrCreateSession is then expected to fail.
+  // xrCreateSession is then expected to fail, and the user is told which GPU to choose.
   const LUID device_luid = g_dx_context->GetDevice()->GetAdapterLuid();
   if (device_luid.HighPart != requirements.adapterLuid.HighPart ||
       device_luid.LowPart != requirements.adapterLuid.LowPart)
   {
+    const std::string dolphin_gpu = D3DCommon::GetAdapterLabel(device_luid);
+    const std::string headset_gpu = D3DCommon::GetAdapterLabel(requirements.adapterLuid);
     WARN_LOG_FMT(VIDEO,
-                 "OpenXR: Dolphin's D3D12 device is on adapter LUID {:#010x}{:08x}, but the "
-                 "runtime wants {:#010x}{:08x}. Select the headset's GPU as the adapter in the "
-                 "graphics settings.",
-                 device_luid.HighPart, device_luid.LowPart, requirements.adapterLuid.HighPart,
-                 requirements.adapterLuid.LowPart);
+                 "OpenXR: Dolphin's D3D12 device is on '{}' (LUID {:#010x}{:08x}), but the "
+                 "runtime wants '{}' ({:#010x}{:08x}). Select the headset's GPU as the adapter in "
+                 "the graphics settings.",
+                 dolphin_gpu, device_luid.HighPart, device_luid.LowPart, headset_gpu,
+                 requirements.adapterLuid.HighPart, requirements.adapterLuid.LowPart);
+    VR::SetAdapterMismatchFailure(headset_gpu, dolphin_gpu);
   }
 
   XrGraphicsBindingD3D12KHR d3d12_binding{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
@@ -169,6 +174,8 @@ bool D3D12OpenXR::CreateSessionD3D12()
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR: xrCreateSession (D3D12) failed ({}).",
                   static_cast<int>(result));
+    VR::SetSessionRefusedFailure(VR::g_openxr->GetRuntimeName(), "Direct3D 12",
+                                 static_cast<int>(result));
     return false;
   }
 

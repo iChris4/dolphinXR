@@ -35,9 +35,11 @@ bool QueryGraphicsRequirements(XrInstance instance, XrSystemId system_id,
                                XrGraphicsRequirementsD3D11KHR* out_requirements);
 bool CreateMatchingDevice(const XrGraphicsRequirementsD3D11KHR& requirements,
                           bool enable_debug_layer, DeviceBundle* out_bundle);
+// out_result, when given, receives xrCreateSession's result.
 bool CreateSessionFromRequirements(XrInstance instance, XrSystemId system_id,
                                    const XrGraphicsRequirementsD3D11KHR& requirements,
-                                   ID3D11Device* device, XrSession* out_session);
+                                   ID3D11Device* device, XrSession* out_session,
+                                   XrResult* out_result = nullptr);
 bool SelectSwapchainFormat(XrSession session, int64_t* out_format);
 const char* FormatToString(int64_t format);
 #endif

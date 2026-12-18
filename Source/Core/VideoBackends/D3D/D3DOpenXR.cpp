@@ -17,10 +17,12 @@
 
 #include "VideoBackends/D3D/D3DBase.h"
 #include "VideoBackends/D3D/DXTexture.h"
+#include "VideoBackends/D3DCommon/D3DCommon.h"
 #include "VideoCommon/TextureConfig.h"
-#include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/VR/OpenXRD3D11Common.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
+#include "VideoCommon/VideoConfig.h"
 
 namespace DX11
 {
@@ -106,11 +108,38 @@ bool D3DOpenXR::CreateSessionD3D11()
                requirements.adapterLuid.HighPart, requirements.adapterLuid.LowPart,
                static_cast<int>(requirements.minFeatureLevel));
 
+  // Runtimes require the session's device to live on the headset's adapter. Dolphin created its
+  // device on the adapter chosen in the graphics settings: on a computer with two GPUs, that can
+  // be the other one, and xrCreateSession then fails. Say which, should it fail.
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC adapter_desc{};
+  if (SUCCEEDED(D3D::device.As(&dxgi_device)) && SUCCEEDED(dxgi_device->GetAdapter(&adapter)) &&
+      SUCCEEDED(adapter->GetDesc(&adapter_desc)) &&
+      (adapter_desc.AdapterLuid.HighPart != requirements.adapterLuid.HighPart ||
+       adapter_desc.AdapterLuid.LowPart != requirements.adapterLuid.LowPart))
+  {
+    const std::string dolphin_gpu = D3DCommon::GetAdapterLabel(adapter_desc.AdapterLuid);
+    const std::string headset_gpu = D3DCommon::GetAdapterLabel(requirements.adapterLuid);
+    WARN_LOG_FMT(VIDEO,
+                 "OpenXR: Dolphin's D3D11 device is on '{}' (LUID {:#010x}{:08x}), but the "
+                 "runtime wants '{}' ({:#010x}{:08x}). Select the headset's GPU as the adapter in "
+                 "the graphics settings.",
+                 dolphin_gpu, adapter_desc.AdapterLuid.HighPart, adapter_desc.AdapterLuid.LowPart,
+                 headset_gpu, requirements.adapterLuid.HighPart, requirements.adapterLuid.LowPart);
+    VR::SetAdapterMismatchFailure(headset_gpu, dolphin_gpu);
+  }
+
   XrSession session = XR_NULL_HANDLE;
+  XrResult session_result = XR_SUCCESS;
   if (!VR::D3D11OpenXR::CreateSessionFromRequirements(VR::g_openxr->GetInstance(),
                                                       VR::g_openxr->GetSystemId(), requirements,
-                                                      D3D::device.Get(), &session))
+                                                      D3D::device.Get(), &session, &session_result))
+  {
+    VR::SetSessionRefusedFailure(VR::g_openxr->GetRuntimeName(), "Direct3D 11",
+                                 static_cast<int>(session_result));
     return false;
+  }
 
   VR::g_openxr->SetSession(session);
   INFO_LOG_FMT(VIDEO, "OpenXR D3D11: Session created successfully.");

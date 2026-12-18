@@ -3,9 +3,13 @@
 
 #include "VideoBackends/D3DCommon/D3DCommon.h"
 
+#include <algorithm>
+#include <optional>
+
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <fmt/format.h>
 #include <wrl/client.h>
 
 #include "Common/Assert.h"
@@ -118,6 +122,37 @@ std::vector<std::string> GetAdapterNames()
   }
 
   return adapters;
+}
+
+std::string GetAdapterLabel(const LUID& luid)
+{
+  Microsoft::WRL::ComPtr<IDXGIFactory> factory;
+  if (!create_dxgi_factory || FAILED(create_dxgi_factory(IID_PPV_ARGS(&factory))))
+    return {};
+
+  // Enumerated as GetAdapterNames() does, which fills the Adapter list.
+  std::vector<std::string> names;
+  std::optional<size_t> found;
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  while (factory->EnumAdapters(static_cast<UINT>(names.size()), &adapter) != DXGI_ERROR_NOT_FOUND)
+  {
+    DXGI_ADAPTER_DESC desc;
+    std::string name;
+    if (SUCCEEDED(adapter->GetDesc(&desc)))
+    {
+      name = WStringToUTF8(desc.Description);
+      if (desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart)
+        found = names.size();
+    }
+    names.push_back(std::move(name));
+  }
+  if (!found)
+    return {};
+
+  const std::string& name = names[*found];
+  if (std::count(names.begin(), names.end(), name) == 1)
+    return name;
+  return fmt::format("{} (entry {} of the Adapter list)", name, *found + 1);
 }
 
 DXGI_FORMAT GetDXGIFormatForAbstractFormat(AbstractTextureFormat format, bool typeless)

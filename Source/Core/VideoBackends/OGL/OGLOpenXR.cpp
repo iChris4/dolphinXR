@@ -39,8 +39,9 @@
 #include "VideoBackends/OGL/OGLConfig.h"
 #include "VideoBackends/OGL/OGLTexture.h"
 #include "VideoCommon/TextureConfig.h"
-#include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
+#include "VideoCommon/VideoConfig.h"
 
 namespace OGL
 {
@@ -256,6 +257,7 @@ bool OGLOpenXR::CreateSessionGL()
   ERROR_LOG_FMT(VIDEO, "OpenXR GL: OpenGL VR is not available on desktop Linux (Dolphin now "
                        "creates EGL contexts and OpenXR has no standard EGL binding). "
                        "Use the Vulkan backend.");
+  VR::SetVRStartFailure("OpenGL VR is not available on Linux", "Use the Vulkan backend");
   return false;
 #else
   ERROR_LOG_FMT(VIDEO, "OpenXR GL: No supported platform binding available in this build.");
@@ -267,6 +269,13 @@ bool OGLOpenXR::CreateSessionGL()
   if (XR_FAILED(result))
   {
     ERROR_LOG_FMT(VIDEO, "OpenXR GL: xrCreateSession failed ({}).", static_cast<int>(result));
+#if defined(ANDROID)
+    VR::SetSessionRefusedFailure(VR::g_openxr->GetRuntimeName(), "OpenGL ES",
+                                 static_cast<int>(result));
+#else
+    VR::SetSessionRefusedFailure(VR::g_openxr->GetRuntimeName(), "OpenGL",
+                                 static_cast<int>(result));
+#endif
     return false;
   }
 

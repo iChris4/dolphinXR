@@ -364,6 +364,8 @@ if(ENABLE_VR)
     VR/VRAlerts.h
     VR/VRMenu.cpp
     VR/VRMenu.h
+    VR/VRStartFailure.cpp
+    VR/VRStartFailure.h
     VR/VRMenuActions.cpp
     VR/VRMenuActions.h
     VR/VRMenuTabAudio.cpp

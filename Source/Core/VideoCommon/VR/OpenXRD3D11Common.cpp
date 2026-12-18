@@ -191,8 +191,11 @@ bool CreateMatchingDevice(const XrGraphicsRequirementsD3D11KHR& requirements,
 
 bool CreateSessionFromRequirements(XrInstance instance, XrSystemId system_id,
                                    const XrGraphicsRequirementsD3D11KHR& requirements,
-                                   ID3D11Device* device, XrSession* out_session)
+                                   ID3D11Device* device, XrSession* out_session,
+                                   XrResult* out_result)
 {
+  if (out_result)
+    *out_result = XR_ERROR_VALIDATION_FAILURE;
   if (!device || !out_session)
     return false;
 
@@ -205,6 +208,8 @@ bool CreateSessionFromRequirements(XrInstance instance, XrSystemId system_id,
 
   *out_session = XR_NULL_HANDLE;
   const XrResult result = xrCreateSession(instance, &session_info, out_session);
+  if (out_result)
+    *out_result = result;
   if (XR_FAILED(result))
   {
     ERROR_LOG_FMT(OPENXR,

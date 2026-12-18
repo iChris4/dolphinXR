@@ -37,6 +37,7 @@
 #include "VideoCommon/GPUFifoDiagnostics.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/VRStartFailure.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace AgentServer
@@ -267,10 +268,22 @@ ToolResult GetStatus(const ToolArgs&)
                         perf.GetSpeed() * 100.0);
     if (perf.IsFrameInterpolationActive())
       text += fmt::format(" Frame interpolation: {:.1f} images/s.", perf.GetInterpolatedFPS());
-    text += fmt::format("\nVR: {}. Backend {}, internal resolution {}x, {} core.",
-                        stereo ? "stereo OpenXR session" :
-                        vr     ? "OpenXR session showing a flat screen" :
-                                 "no OpenXR session",
+    std::string vr_state = stereo ? "stereo OpenXR session" :
+                           vr     ? "OpenXR session showing a flat screen" :
+                                    "no OpenXR session";
+    // What the user was told on screen: VR did not start.
+    if (!VR::g_openxr && g_ActiveConfig.VRSessionActive())
+    {
+      std::string failure = VR::GetVRStartFailure();
+      if (!failure.empty())
+      {
+        structured["vr_start_failure"] = picojson::value(failure);
+        if (failure.ends_with('.'))
+          failure.pop_back();
+        vr_state = fmt::format("did not start: {}", failure);
+      }
+    }
+    text += fmt::format("\nVR: {}. Backend {}, internal resolution {}x, {} core.", vr_state,
                         Config::Get(Config::MAIN_GFX_BACKEND), g_ActiveConfig.iEFBScale,
                         system.IsDualCoreMode() ? "dual" : "single");
     // Dual core in a game whose shipped profile turns it off (FIFO errors upstream: Super Monkey
