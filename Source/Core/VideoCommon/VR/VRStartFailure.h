@@ -22,8 +22,9 @@ void BeginVRStart();
 // both as sentences without their final period.
 void SetVRStartFailure(std::string cause, std::string fix = {});
 
-// Shows the recorded cause on screen and in the log (a generic one when none was recorded), and
-// keeps it for GetVRStartFailure() until the next start.
+// Shows the recorded cause on screen and in the log (a generic one when none was recorded), keeps
+// it for GetVRStartFailure() until the next start, and lets the game run without VR
+// (SetVRStopped).
 void ReportVRStartFailure();
 
 // The reason the last start failed, as one line; empty when it did not fail.

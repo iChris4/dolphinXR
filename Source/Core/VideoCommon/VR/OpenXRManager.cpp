@@ -3266,14 +3266,17 @@ void OpenXRManager::NoteSessionEnd(SessionEnd end)
   if (!m_session_end.compare_exchange_strong(expected, end, std::memory_order_acq_rel))
     return;
 
-  // Emulation goes on: stopping it could lose progress, and a new session on the same graphics
+  // The game goes on: stopping it could lose progress, and a new session on the same graphics
   // device is not something every runtime and backend survives. A new start returns to VR.
-  WARN_LOG_FMT(OPENXR, "OpenXR: VR ended: {}. Emulation goes on without a session.",
+  WARN_LOG_FMT(OPENXR, "OpenXR: VR ended: {}. The game goes on without VR.",
                DescribeSessionEnd(end));
   // Not for the controller mapping dialogs' session, which runs without a game.
   if (g_openxr.get() == this)
   {
-    OSD::AddMessage(fmt::format("VR ended: {}.\nStop the game and start it again to return to VR.",
+    // Rendered as without VR from the next frame: without a session the frames were black.
+    SetVRStopped(true);
+    OSD::AddMessage(fmt::format("VR ended: {}.\nThe game goes on in this window: stop it and "
+                                "start it again to return to VR.",
                                 DescribeSessionEnd(end)),
                     60000, OSD::Color::RED);
   }

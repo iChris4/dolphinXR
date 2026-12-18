@@ -4,6 +4,7 @@
 #include "VideoCommon/VideoConfig.h"
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 
 #include "Common/CPUDetect.h"
@@ -43,6 +44,9 @@ BackendInfo g_backend_info;
 static std::optional<CPUThreadConfigCallback::ConfigChangedCallbackID>
     s_config_changed_callback_id = std::nullopt;
 static Common::EventHook s_check_config_event;
+#ifdef ENABLE_VR
+static std::atomic<bool> s_vr_stopped{false};
+#endif
 
 static bool IsVSyncActive(const VideoConfig& config)
 {
@@ -56,8 +60,29 @@ static bool IsVSyncActive(const VideoConfig& config)
 void UpdateActiveConfig()
 {
   g_ActiveConfig = g_Config;
+#if defined(ENABLE_VR) && !defined(ANDROID)
+  if (s_vr_stopped.load(std::memory_order_acquire))
+  {
+    // Mono, whatever the stereoscopy settings: they were chosen for the headset or its flat panel,
+    // not for this window.
+    g_ActiveConfig.stereo_mode = StereoMode::Off;
+    g_ActiveConfig.vr_flat_screen = false;
+  }
+#endif
   g_ActiveConfig.bVSyncActive = IsVSyncActive(g_ActiveConfig);
 }
+
+#ifdef ENABLE_VR
+void SetVRStopped(bool stopped)
+{
+  s_vr_stopped.store(stopped, std::memory_order_release);
+}
+
+bool IsVRStopped()
+{
+  return s_vr_stopped.load(std::memory_order_acquire);
+}
+#endif
 
 void VideoConfig::Refresh()
 {

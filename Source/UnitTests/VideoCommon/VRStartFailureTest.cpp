@@ -6,8 +6,29 @@
 #include <gtest/gtest.h>
 
 #include "VideoCommon/VR/VRStartFailure.h"
+#include "VideoCommon/VideoConfig.h"
 
-TEST(VRStartFailure, ReportsTheFirstCauseOfAStart)
+namespace
+{
+// A reported failure lets the game run without VR (SetVRStopped), for the whole process: put the
+// video config back for the other tests.
+class VRStartFailure : public testing::Test
+{
+protected:
+  void TearDown() override
+  {
+    SetVRStopped(false);
+    g_Config = m_config;
+    g_ActiveConfig = m_active_config;
+  }
+
+private:
+  VideoConfig m_config = g_Config;
+  VideoConfig m_active_config = g_ActiveConfig;
+};
+}  // namespace
+
+TEST_F(VRStartFailure, ReportsTheFirstCauseOfAStart)
 {
   VR::BeginVRStart();
   VR::SetVRStartFailure("SteamVR/OpenXR sees no headset", "Turn the headset on");
@@ -18,7 +39,7 @@ TEST(VRStartFailure, ReportsTheFirstCauseOfAStart)
   EXPECT_EQ(VR::GetVRStartFailure(), "SteamVR/OpenXR sees no headset. Turn the headset on.");
 }
 
-TEST(VRStartFailure, IgnoresCausesOutsideAStart)
+TEST_F(VRStartFailure, IgnoresCausesOutsideAStart)
 {
   VR::BeginVRStart();
   VR::ReportVRStartFailure();
@@ -35,7 +56,7 @@ TEST(VRStartFailure, IgnoresCausesOutsideAStart)
   EXPECT_EQ(VR::GetVRStartFailure(), generic);
 }
 
-TEST(VRStartFailure, NamesTheGraphicsAPIOfAMissingExtension)
+TEST_F(VRStartFailure, NamesTheGraphicsAPIOfAMissingExtension)
 {
   VR::BeginVRStart();
   VR::SetMissingExtensionFailure("XR_KHR_D3D12_enable");
@@ -51,7 +72,7 @@ TEST(VRStartFailure, NamesTheGraphicsAPIOfAMissingExtension)
             "the OpenXR runtime lacks the extension XR_KHR_android_create_instance.");
 }
 
-TEST(VRStartFailure, NamesBothGPUs)
+TEST_F(VRStartFailure, NamesBothGPUs)
 {
   VR::BeginVRStart();
   VR::SetAdapterMismatchFailure("NVIDIA GeForce RTX 5080", "Intel(R) UHD Graphics 770");
@@ -69,9 +90,38 @@ TEST(VRStartFailure, NamesBothGPUs)
             "headset's GPU as the adapter in Graphics > General.");
 }
 
-TEST(VRStartFailure, PutsTheFixOnItsOwnLine)
+TEST_F(VRStartFailure, PutsTheFixOnItsOwnLine)
 {
   EXPECT_EQ(VR::FormatVRStartFailure("the headset was lost", ""),
             "VR could not start: the headset was lost.");
   EXPECT_EQ(VR::FormatVRStartFailure("a", "b"), "VR could not start: a.\nb.");
+}
+
+TEST_F(VRStartFailure, AFailedStartRendersWithoutVR)
+{
+  g_Config.stereo_mode = StereoMode::OpenXR;
+  g_Config.vr_flat_screen = false;
+  VR::BeginVRStart();
+  VR::ReportVRStartFailure();
+  EXPECT_TRUE(IsVRStopped());
+  UpdateActiveConfig();
+#ifndef ANDROID
+  EXPECT_EQ(g_ActiveConfig.stereo_mode, StereoMode::Off);
+  EXPECT_FALSE(g_ActiveConfig.VRSessionActive());
+#endif
+
+  // The flat panel too.
+  g_Config.stereo_mode = StereoMode::SideBySide;
+  g_Config.vr_flat_screen = true;
+  UpdateActiveConfig();
+#ifndef ANDROID
+  EXPECT_EQ(g_ActiveConfig.stereo_mode, StereoMode::Off);
+  EXPECT_FALSE(g_ActiveConfig.VRSessionActive());
+#endif
+
+  // The next game starts VR again.
+  SetVRStopped(false);
+  UpdateActiveConfig();
+  EXPECT_EQ(g_ActiveConfig.stereo_mode, StereoMode::SideBySide);
+  EXPECT_TRUE(g_ActiveConfig.VRSessionActive());
 }

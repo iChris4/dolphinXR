@@ -652,3 +652,13 @@ extern VideoConfig g_ActiveConfig;
 // Called every frame.
 void UpdateActiveConfig();
 void CheckForConfigChanges();
+
+#ifdef ENABLE_VR
+// VR is set up but does not run in this game: its start failed, or the runtime ended the session.
+// Without a session the per-eye projection has no pose and every frame is black, so the active
+// config then renders as without VR: the game shows in the desktop window. Any thread; it takes
+// effect at the next UpdateActiveConfig (after every frame) and lasts until a game starts.
+// Not on Android: the Quest shows no window, and its GL context is headless.
+void SetVRStopped(bool stopped);
+bool IsVRStopped();
+#endif

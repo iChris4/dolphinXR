@@ -534,9 +534,9 @@ public:
   bool IsSessionRunning() const { return m_session_running.load(std::memory_order_acquire); }
   bool IsSessionFocused() const { return m_session_focused.load(std::memory_order_acquire); }
 
-  // A session the runtime ended without Dolphin asking: the headset goes dark, and emulation goes
-  // on, but without a session the per-eye projection has no pose and the frames are black. Told
-  // once (log and on screen) and kept until the session is destroyed.
+  // A session the runtime ended without Dolphin asking: the headset goes dark and the game goes on
+  // without VR, in the desktop window (SetVRStopped). Told once (log and on screen) and kept until
+  // the session is destroyed.
   enum class SessionEnd : u8
   {
     None,

@@ -285,6 +285,8 @@ void VideoBackendBase::PopulateBackendInfo(const WindowSystemInfo& wsi)
   // The window the game is about to be drawn into (frame interpolation on a monitor waits for
   // its monitor's refresh rate).
   VR::SetRenderSurface(wsi.render_surface);
+  // A new game starts VR again, whether or not the last one lost it.
+  SetVRStopped(false);
 #endif
 
   g_Config.Refresh();
@@ -342,6 +344,15 @@ bool VideoBackendBase::InitializeShared(std::unique_ptr<AbstractGfx> gfx,
 
   // do not initialize again for the config window
   m_initialized = true;
+
+#ifdef ENABLE_VR
+  // A VR start that failed in the backend's Initialize (SetVRStopped) changes the active config
+  // the backend set before it: the EFB below must be made for the config the frames will use. The
+  // check after each frame would not see the change, the update at the end of this function
+  // having made it already. (OpenGL starts VR after this function: that check switches it.)
+  if (IsVRStopped())
+    UpdateActiveConfig();
+#endif
 
   g_gfx = std::move(gfx);
   g_vertex_manager = std::move(vertex_manager);

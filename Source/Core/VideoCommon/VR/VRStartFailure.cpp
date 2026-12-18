@@ -10,13 +10,14 @@
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/VideoConfig.h"
 
 namespace VR
 {
 namespace
 {
 // Long enough to be read after taking the headset off.
-constexpr u32 MESSAGE_MS = 30000;
+constexpr u32 MESSAGE_MS = 60000;
 
 std::mutex s_mutex;
 bool s_starting = false;
@@ -81,6 +82,8 @@ void ReportVRStartFailure()
   }
   WARN_LOG_FMT(OPENXR, "OpenXR: VR could not start: {}", GetVRStartFailure());
   OSD::AddMessage(std::move(message), MESSAGE_MS, OSD::Color::RED);
+  // The game then runs as without VR, in the desktop window.
+  SetVRStopped(true);
 }
 
 std::string GetVRStartFailure()
