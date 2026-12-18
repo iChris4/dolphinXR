@@ -1457,6 +1457,8 @@ void OpenXRManager::DestroySession()
   m_video_handoff_active.store(0, std::memory_order_release);
 
   m_views = {};
+  m_tracked_views = {};
+  m_replay_tracked_views = {};
   m_eye_views = {};
   ++m_pose_generation;
   {
@@ -1548,6 +1550,8 @@ bool OpenXRManager::RequestReplayForFrame(XrTime display_time, u64* out_serial)
   {
     return false;
   }
+  // Without a valid position the eyes turn around their last tracked one, as in LocateViews.
+  m_replay_tracked_views.Update(views.data(), view_count, view_state.viewStateFlags);
 
   std::lock_guard<std::mutex> lock(m_publish_mutex);
   // One request at a time. One the video thread already took is being drawn: wait for it. One
@@ -1562,8 +1566,7 @@ bool OpenXRManager::RequestReplayForFrame(XrTime display_time, u64* out_serial)
     ++m_replay_request_serial;
   m_replay_request.serial = m_replay_request_serial;
   m_replay_request.display_time = display_time;
-  for (size_t eye = 0; eye < views.size(); ++eye)
-    m_replay_request.views[eye] = {views[eye].pose, views[eye].fov};
+  m_replay_request.views = m_replay_tracked_views.GetViews();
   m_replay_request.swapchain_generation = m_swapchain_generation.load();
   m_replay_request_pending.store(true, std::memory_order_release);
   *out_serial = m_replay_request_serial;
@@ -3620,11 +3623,10 @@ bool OpenXRManager::LocateViews()
                           view_count, &view_count, m_views.data()));
   m_view_state_flags = view_state.viewStateFlags;
 
-  for (uint32_t i = 0; i < view_count; ++i)
-  {
-    m_eye_views[i].pose = m_views[i].pose;
-    m_eye_views[i].fov = m_views[i].fov;
-  }
+  // An untracked headset keeps its last tracked pose (TrackedViews).
+  const bool position_valid =
+      m_tracked_views.Update(m_views.data(), view_count, view_state.viewStateFlags);
+  m_eye_views = m_tracked_views.GetViews();
   ApplyAgentHeadPose();
   ++m_pose_generation;
   {
@@ -3643,8 +3645,8 @@ bool OpenXRManager::LocateViews()
       const XrQuaternionf& q = m_eye_views[i].pose.orientation;
       const XrFovf& fov = m_eye_views[i].fov;
       Common::VR::OpenXREyeViewState& eye = m_input_eye_views[i];
-      eye.valid = (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0 &&
-                  fov.angleRight > fov.angleLeft && fov.angleUp > fov.angleDown;
+      eye.valid = m_tracked_views.HasOrientation() && fov.angleRight > fov.angleLeft &&
+                  fov.angleUp > fov.angleDown;
       eye.angle_left = fov.angleLeft;
       eye.angle_right = fov.angleRight;
       eye.angle_up = fov.angleUp;
@@ -3699,7 +3701,8 @@ bool OpenXRManager::LocateViews()
     RecordRenderedEyeViews();
   }
 
-  if (m_recenter_requested.exchange(false, std::memory_order_acq_rel) && view_count >= 2)
+  // A recenter waits for a tracked position: the home position came from an undefined one.
+  if (position_valid && m_recenter_requested.exchange(false, std::memory_order_acq_rel))
   {
     m_home_position.x = 0.5f * (m_eye_views[0].pose.position.x + m_eye_views[1].pose.position.x);
     m_home_position.y = 0.5f * (m_eye_views[0].pose.position.y + m_eye_views[1].pose.position.y);

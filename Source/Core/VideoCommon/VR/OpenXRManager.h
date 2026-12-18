@@ -35,6 +35,7 @@
 #include "Common/VR/OpenXRInputState.h"
 #include "VideoCommon/AbstractFramebuffer.h"
 #include "VideoCommon/VR/CameraAnchorMath.h"
+#include "VideoCommon/VR/TrackedViews.h"
 #include "VideoCommon/VR/VRPanelMath.h"
 
 enum class OpenXRTrackingMode : int;
@@ -48,13 +49,6 @@ enum class OpenXRTrackingMode : int;
 
 namespace VR
 {
-// Per-eye pose and field-of-view returned by xrLocateViews.
-struct XREyeView
-{
-  XrPosef pose;
-  XrFovf fov;
-};
-
 // One eye's swapchain image as the flat panel quad samples it (the whole image).
 struct FlatQuadSource
 {
@@ -1064,6 +1058,8 @@ private:
   // frame's views. Returns whether the GPU thread must be woken for a new request;
   // *out_serial is the request to wait for (0 = none, the views could not be located).
   bool RequestReplayForFrame(XrTime display_time, u64* out_serial);
+  // The replays' views through tracking loss (RequestReplayForFrame's thread only).
+  TrackedViews m_replay_tracked_views;
   // Set while the video thread submits a replay (GetPresentEyeViews).
   const std::array<XREyeView, 2>* m_replay_submit_views = nullptr;
 
@@ -1160,6 +1156,8 @@ private:
   bool m_frame_thread_paused = false;  // Guarded by m_publish_mutex.
   std::array<XrView, 2> m_views{};
   std::vector<XrEnvironmentBlendMode> m_supported_blend_modes;
+  // LocateViews' views through tracking loss; m_eye_views adds the agent's head pose to them.
+  TrackedViews m_tracked_views;
   std::array<XREyeView, 2> m_eye_views{};
   // Copy of m_eye_views[0].pose for UpdateInputActions, which runs on the pacing thread while
   // LocateViews rewrites m_eye_views on the video thread.

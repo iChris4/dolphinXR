@@ -360,6 +360,8 @@ if(ENABLE_VR)
     VR/VRLaser.h
     VR/OpenXRManager.cpp
     VR/OpenXRManager.h
+    VR/TrackedViews.cpp
+    VR/TrackedViews.h
     VR/VRAlerts.cpp
     VR/VRAlerts.h
     VR/VRMenu.cpp
