@@ -130,11 +130,14 @@ constexpr float OPENXR_IR_HIDE_MARGIN_U = 1.9f;
 constexpr float OPENXR_IR_HIDE_MARGIN_V = 1.5f;
 // SetOpenXRPointerKeptOnScreen.
 std::atomic<bool> s_openxr_pointer_kept_on_screen{false};
-// While the pointer is kept on the screen, how far the remote's pointing axis may tilt up or down
-// in its accelerometer. Metroid Prime 3 stops reading the pointer while the remote points more
-// than about 45 degrees up (measured: it follows at 45, freezes at 50), which aiming at the top of
-// a large virtual screen reaches with the motion pitch; a remote aimed at a TV never does.
-constexpr float OPENXR_KEPT_POINTER_MAX_TILT_DEG = 40.0f;
+// While the aim is on the screen (or the pointer is kept on it), how far the remote's pointing
+// axis may tilt up or down from the screen's level in its accelerometer. Games stop reading the
+// pointer of a remote that points more than about 45 degrees up or down (measured: Metroid Prime
+// 3 follows at 45 and freezes at 50, Mario Kart Wii's cursor shows at 42 and 40 down, and is gone
+// at 51 and 46 down). A remote aimed at a TV never does, but the aim at the top of the virtual
+// screen does with the motion pitch: at two thirds of the default screen's height from a hand at
+// rest, lower on a larger or nearer one.
+constexpr float OPENXR_POINTER_MAX_TILT_DEG = 40.0f;
 // An off-screen excursion must persist this long before the pointer is hidden. Runtime pose
 // spikes during fast controller motion produce brief excursions; without the debounce every
 // spike dropped IR tracking entirely.
@@ -286,21 +289,24 @@ OpenXRWiimoteState BuildOpenXRState(const Common::VR::OpenXRControllerState& con
   const Common::Vec3& w = out.angular_velocity;
   const Common::Vec3 swing_body = angular_acceleration.Cross(lever) + w.Cross(w.Cross(lever));
 
-  // Gravity in the body frame, from the current orientation: world up in aim-local, mapped
-  // with v -> (-x, z, y). While the virtual screen is turned up with the game camera's pitch, up
-  // is turned with it: the remote's tilt is relative to the screen, like the pointer. Aiming at
+  // Gravity in the body frame, from the current orientation: up in aim-local, mapped with
+  // v -> (-x, z, y). Up is the screen's: while the screen is turned up (the Lean Back Angle, the
+  // game camera's pitch), the remote's tilt is relative to the screen, like the pointer. Aiming at
   // the raised screen would otherwise read as a remote held far above a TV, which games do not
-  // expect (see OPENXR_KEPT_POINTER_MAX_TILT_DEG).
-  const float up_y = std::cos(controller.screen_pitch);
-  const float up_z = std::sin(controller.screen_pitch);
+  // expect (see OPENXR_POINTER_MAX_TILT_DEG).
+  const std::array<float, 3>& up = controller.screen_up;
   const auto local_up = [&](int row) {
-    return get_matrix(row, 1) * up_y + get_matrix(row, 2) * up_z;
+    return get_matrix(row, 0) * up[0] + get_matrix(row, 1) * up[1] + get_matrix(row, 2) * up[2];
   };
   Common::Vec3 gravity_body(-local_up(0), local_up(2), local_up(1));
-  if (s_openxr_pointer_kept_on_screen.load(std::memory_order_relaxed))
+  // The aim on the screen, as far past its edges as the pointer stays tracked.
+  const Common::VR::OpenXRScreenHit& hit = controller.screen_hit;
+  const bool aim_on_screen = hit.valid && std::abs(hit.u) <= OPENXR_IR_HIDE_MARGIN_U &&
+                             std::abs(hit.v) <= OPENXR_IR_HIDE_MARGIN_V;
+  if (aim_on_screen || s_openxr_pointer_kept_on_screen.load(std::memory_order_relaxed))
   {
-    gravity_body = LimitPointingTilt(gravity_body,
-                                     OPENXR_KEPT_POINTER_MAX_TILT_DEG * float(MathUtil::TAU) / 360);
+    gravity_body =
+        LimitPointingTilt(gravity_body, OPENXR_POINTER_MAX_TILT_DEG * float(MathUtil::TAU) / 360);
   }
   out.acceleration = gravity_body * float(MathUtil::GRAVITY_ACCELERATION) + hand_body + swing_body;
   history->Push(sample);
@@ -310,7 +316,6 @@ OpenXRWiimoteState BuildOpenXRState(const Common::VR::OpenXRControllerState& con
   // on the 2D screen puts the Wii pointer at that point — no reference capture, no
   // recentering. Raw values are stored here; the off-screen hide decision (margins +
   // debounce) lives in the override function, which keeps state across snapshots.
-  const Common::VR::OpenXRScreenHit& hit = controller.screen_hit;
   if (hit.valid)
   {
     out.ir_x = hit.u;

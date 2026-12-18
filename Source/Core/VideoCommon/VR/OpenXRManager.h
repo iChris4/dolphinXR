@@ -856,6 +856,8 @@ private:
   // renderer uses to place that screen.
   void ComputeVirtualScreenHit(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                                Common::VR::OpenXRScreenHit* out_hit) const;
+  // The up axis of that screen in the reference space (OpenXRControllerState::screen_up).
+  std::array<float, 3> ComputeScreenUp(const AimMapping& mapping) const;
   // The aim pose relative to the game camera in meters (OpenXRControllerState::view_pose), from
   // MapAimPoseToGameView. Invalid in flat-screen mode.
   void ComputeViewPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,

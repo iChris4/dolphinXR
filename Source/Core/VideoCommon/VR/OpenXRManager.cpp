@@ -2991,11 +2991,11 @@ void OpenXRManager::UpdateInputActions()
     // Anchor (a patch writes game memory that is rendered at about that time).
     ComputeViewPose(mapping, controller.aim_pose, &controller.view_pose);
     ComputeRigPose(mapping, controller.aim_pose, &controller.rig_pose);
-    controller.screen_pitch = m_game_camera_pitch.load(std::memory_order_relaxed);
-    if (controller.screen_pitch != 0.0f)
+    if (m_game_camera_pitch.load(std::memory_order_relaxed) != 0.0f)
       ComputeViewPose(mapping, controller.aim_pose, &controller.level_view_pose, false);
     else
       controller.level_view_pose = controller.view_pose;
+    controller.screen_up = ComputeScreenUp(mapping);
 
     // Absolute pointing target for the emulated Wii Remote IR: where the aim ray meets
     // the virtual screen the renderer is actually displaying. Uses a dedicated measured
@@ -4879,6 +4879,24 @@ void OpenXRManager::ComputeVirtualScreenHit(const AimMapping& mapping,
   out_hit->v = (pos[1] + t * dy) / half_h;
   // Perpendicular distance to the screen plane (see the flat-mode note above).
   out_hit->distance_m = (pos[2] + dist) / upm;
+}
+
+std::array<float, 3> OpenXRManager::ComputeScreenUp(const AimMapping& mapping) const
+{
+  if (mapping.flat_screen)
+  {
+    // The flat panel is raised around its anchor by the Lean Back Angle, facing the anchor.
+    const std::optional<XrPosef> quad =
+        GetAnchoredFlatScreenPose(mapping.screen_distance, mapping.lean_back);
+    if (!quad)
+      return {0.0f, 1.0f, 0.0f};
+    const XrVector3f up = RotateVector(quad->orientation, {0.0f, 1.0f, 0.0f});
+    return {up.x, up.y, up.z};
+  }
+  // The eye rows of the virtual screen are turned down about X by the Lean Back Angle and by the
+  // game camera's pitch (ComputeEyeRigsFrom), which raises the screen by as much.
+  const float pitch = mapping.lean_back + m_game_camera_pitch.load(std::memory_order_relaxed);
+  return {0.0f, std::cos(pitch), std::sin(pitch)};
 }
 
 void OpenXRManager::InvalidateControllerAnchorCache()

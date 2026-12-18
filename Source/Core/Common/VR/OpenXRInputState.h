@@ -89,9 +89,11 @@ struct OpenXRControllerState
   // times this: a VR patch that composes its own anchor uses it with that anchor, the one of the
   // game state it reads. Invalid in flat-screen mode.
   OpenXRPoseState rig_pose;
-  // That pitch (radians, + up), 0 without a source: the virtual screen and the pointer are turned
-  // up by it about the reference space's X axis.
-  float screen_pitch = 0.0f;
+  // The screen's up axis in the reference space (unit; +Y while the screen stands upright). The
+  // virtual screen is turned up about the reference space's X axis by the Lean Back Angle and by
+  // that pitch, the flat panel by the Lean Back Angle about its own: the Wii Remote's tilt is read
+  // against the screen, as its pointer is.
+  std::array<float, 3> screen_up{0.0f, 1.0f, 0.0f};
 
   // Whether a button is pressed, the analog trigger, squeeze and stick values aside. Every
   // button is listed here and in ReleaseControls, so that a check of the controller at rest
@@ -207,7 +209,7 @@ public:
       controller.view_pose = frozen.view_pose;
       controller.level_view_pose = frozen.level_view_pose;
       controller.rig_pose = frozen.rig_pose;
-      controller.screen_pitch = frozen.screen_pitch;
+      controller.screen_up = frozen.screen_up;
       controller.pointer_pose = frozen.pointer_pose;
       controller.grip_pose = frozen.grip_pose;
       controller.screen_hit = frozen.screen_hit;
