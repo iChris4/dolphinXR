@@ -1369,6 +1369,7 @@ void OpenXRManager::ShutdownSession()
     return;
 
   INFO_LOG_FMT(OPENXR, "OpenXR: Requesting running session exit before teardown.");
+  m_exit_requested.store(true, std::memory_order_release);
   const XrResult request_result = xrRequestExitSession(m_session);
   if (XR_FAILED(request_result))
   {
@@ -1431,6 +1432,8 @@ void OpenXRManager::DestroySession()
   m_session_running.store(false, std::memory_order_release);
   m_session_focused.store(false, std::memory_order_release);
   m_exit_render_loop = false;
+  m_session_end.store(SessionEnd::None, std::memory_order_release);
+  m_exit_requested.store(false, std::memory_order_release);
   m_frame_state = {XR_TYPE_FRAME_STATE};
   m_view_state_flags = 0;
   m_predicted_display_time_snapshot.store(0, std::memory_order_release);
@@ -3129,6 +3132,7 @@ bool OpenXRManager::PollEvents()
     }
     case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
       WARN_LOG_FMT(OPENXR, "OpenXR: Instance loss pending — stopping VR.");
+      NoteSessionEnd(SessionEnd::RuntimeLost);
       m_exit_render_loop = true;
       ResetInputActionsStateUnlessPolling();
       return false;
@@ -3225,6 +3229,8 @@ void OpenXRManager::HandleSessionStateChange(XrSessionState new_state)
 
   case XR_SESSION_STATE_LOSS_PENDING:
   case XR_SESSION_STATE_EXITING:
+    NoteSessionEnd(new_state == XR_SESSION_STATE_LOSS_PENDING ? SessionEnd::Lost :
+                                                                SessionEnd::Exited);
     m_exit_render_loop = true;
     m_session_running = false;
     m_session_focused = false;
@@ -3233,6 +3239,43 @@ void OpenXRManager::HandleSessionStateChange(XrSessionState new_state)
 
   default:
     break;
+  }
+}
+
+std::string_view OpenXRManager::DescribeSessionEnd(SessionEnd end)
+{
+  switch (end)
+  {
+  case SessionEnd::Exited:
+    return "the OpenXR runtime closed the session";
+  case SessionEnd::Lost:
+    return "the headset was lost";
+  case SessionEnd::RuntimeLost:
+    return "the OpenXR runtime is shutting down";
+  case SessionEnd::None:
+    break;
+  }
+  return {};
+}
+
+void OpenXRManager::NoteSessionEnd(SessionEnd end)
+{
+  if (m_session == XR_NULL_HANDLE || m_exit_requested.load(std::memory_order_acquire))
+    return;
+  SessionEnd expected = SessionEnd::None;
+  if (!m_session_end.compare_exchange_strong(expected, end, std::memory_order_acq_rel))
+    return;
+
+  // Emulation goes on: stopping it could lose progress, and a new session on the same graphics
+  // device is not something every runtime and backend survives. A new start returns to VR.
+  WARN_LOG_FMT(OPENXR, "OpenXR: VR ended: {}. Emulation goes on without a session.",
+               DescribeSessionEnd(end));
+  // Not for the controller mapping dialogs' session, which runs without a game.
+  if (g_openxr.get() == this)
+  {
+    OSD::AddMessage(fmt::format("VR ended: {}.\nStop the game and start it again to return to VR.",
+                                DescribeSessionEnd(end)),
+                    60000, OSD::Color::RED);
   }
 }
 

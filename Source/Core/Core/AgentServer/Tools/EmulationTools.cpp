@@ -271,8 +271,17 @@ ToolResult GetStatus(const ToolArgs&)
     std::string vr_state = stereo ? "stereo OpenXR session" :
                            vr     ? "OpenXR session showing a flat screen" :
                                     "no OpenXR session";
-    // What the user was told on screen: VR did not start.
-    if (!VR::g_openxr && g_ActiveConfig.VRSessionActive())
+    // What the user was told on screen: the runtime ended the session, or VR did not start.
+    if (vr && VR::g_openxr->GetSessionEnd() != VR::OpenXRManager::SessionEnd::None)
+    {
+      const std::string_view end =
+          VR::OpenXRManager::DescribeSessionEnd(VR::g_openxr->GetSessionEnd());
+      vr_state = fmt::format("the OpenXR session ended ({}): emulation goes on, but its frames are "
+                             "black until the game is started again",
+                             end);
+      structured["vr_session_ended"] = picojson::value(std::string(end));
+    }
+    else if (!VR::g_openxr && g_ActiveConfig.VRSessionActive())
     {
       std::string failure = VR::GetVRStartFailure();
       if (!failure.empty())

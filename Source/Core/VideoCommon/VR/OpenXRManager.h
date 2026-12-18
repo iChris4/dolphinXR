@@ -29,6 +29,7 @@
 #undef None
 #endif
 
+#include "Common/CommonTypes.h"
 #include "Common/MathUtil.h"
 #include "Common/Matrix.h"
 #include "Common/VR/OpenXRInputState.h"
@@ -532,6 +533,21 @@ public:
   }
   bool IsSessionRunning() const { return m_session_running.load(std::memory_order_acquire); }
   bool IsSessionFocused() const { return m_session_focused.load(std::memory_order_acquire); }
+
+  // A session the runtime ended without Dolphin asking: the headset goes dark, and emulation goes
+  // on, but without a session the per-eye projection has no pose and the frames are black. Told
+  // once (log and on screen) and kept until the session is destroyed.
+  enum class SessionEnd : u8
+  {
+    None,
+    Exited,       // XR_SESSION_STATE_EXITING: the runtime closed the app (its dashboard, its exit).
+    Lost,         // XR_SESSION_STATE_LOSS_PENDING: the headset was lost.
+    RuntimeLost,  // XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: the runtime is going away.
+  };
+  SessionEnd GetSessionEnd() const { return m_session_end.load(std::memory_order_acquire); }
+  // What happened, as a clause ("the headset was lost"); empty for SessionEnd::None.
+  static std::string_view DescribeSessionEnd(SessionEnd end);
+
   bool ShouldRender() const { return m_should_render_snapshot.load(std::memory_order_acquire); }
 
   const std::array<XREyeView, 2>& GetEyeViews() const { return m_eye_views; }
@@ -845,6 +861,8 @@ private:
   std::array<XREyeView, 2> GetTrackingAdjustedEyeViews() const;
   void ResetInputActionsState();
   void HandleSessionStateChange(XrSessionState new_state);
+  // Records and tells the end of the session, unless Dolphin asked for it (ShutdownSession).
+  void NoteSessionEnd(SessionEnd end);
   // World-locked quad pose for the flat panel, in reference space. Anchored lazily to the
   // current head pose (video thread) and re-anchored after a recenter. In a VR stereo session
   // (the frames a game composes in RAM), the virtual screen's pose instead.
@@ -971,6 +989,9 @@ private:
   std::atomic<bool> m_session_running{false};
   std::atomic<bool> m_session_focused{false};
   bool m_exit_render_loop = false;
+  std::atomic<SessionEnd> m_session_end{SessionEnd::None};
+  // Set by ShutdownSession() before xrRequestExitSession: the EXITING that follows is Dolphin's.
+  std::atomic<bool> m_exit_requested{false};
   bool m_direct_present_active = false;  // Video thread only; see SetDirectPresentActive.
   u64 m_pose_generation = 0;             // Video thread only; see GetPoseGeneration.
 
