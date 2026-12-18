@@ -3873,10 +3873,10 @@ void OpenXRManager::ResetFlatScreenAnchor()
 
 XrPosef OpenXRManager::GetVirtualScreenPose() const
 {
-  // The game's view space has its origin at the home position, raised by the camera height and
-  // moved back by the camera forward setting (ComputeEyeRigsFrom), with the reference space's
-  // axes; a tracking mode that pins the head moves the view with it. The virtual screen is centred
-  // vr_screen_distance in front, facing back (GeometryShaderManager's vr_screen).
+  // The virtual screen's view space has its origin at the home position and the reference
+  // space's axes, without the game camera's Height and Forward (ComputeEyeRigsFrom's tracked
+  // rows); a tracking mode that pins the head moves the view with it. The virtual screen is
+  // centred vr_screen_distance in front, facing back (GeometryShaderManager's vr_screen).
   const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
   XrVector3f position = m_home_position;
   for (u32 eye = 0; eye < 2; ++eye)
@@ -3885,10 +3885,6 @@ XrPosef OpenXRManager::GetVirtualScreenPose() const
     position.y += 0.5f * (m_eye_views[eye].pose.position.y - adjusted[eye].pose.position.y);
     position.z += 0.5f * (m_eye_views[eye].pose.position.z - adjusted[eye].pose.position.z);
   }
-  if (g_ActiveConfig.vr_enable_camera_height)
-    position.y -= g_ActiveConfig.vr_camera_height;
-  if (g_ActiveConfig.vr_enable_camera_forward)
-    position.z += g_ActiveConfig.vr_camera_forward;
   position.z -= g_ActiveConfig.vr_screen_distance;
   return {{0.0f, 0.0f, 0.0f, 1.0f}, position};
 }
