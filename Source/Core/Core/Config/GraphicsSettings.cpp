@@ -254,17 +254,17 @@ const Info<bool> GFX_VR_USE_OPENXR_PLAY_SPACE_CENTER{
 const Info<bool> GFX_VR_USE_XR_PACING_THREAD{{System::GFX, "VR", "UseXRPacingThread"}, true};
 const Info<int> GFX_VR_INPUT_POLL_HZ{{System::GFX, "VR", "InputPollHz"}, 250};
 const Info<float> GFX_VR_WIIMOTE_MOTION_PITCH{{System::GFX, "VR", "WiimoteMotionPitch"}, 20.0f};
-const Info<float> GFX_VR_POINTER_TOP_YAW_RANGE{{System::GFX, "VR", "PointerTopYawRange"}, 25.6f};
+const Info<float> GFX_VR_POINTER_TOP_YAW_RANGE{{System::GFX, "VR", "PointerTopYawRange"}, 18.9f};
 const Info<float> GFX_VR_POINTER_TOP_PITCH_RANGE{{System::GFX, "VR", "PointerTopPitchRange"},
-                                                 26.3f};
+                                                 19.0f};
 const Info<float> GFX_VR_POINTER_TOP_BAR_ELEVATION{{System::GFX, "VR", "PointerTopBarElevation"},
-                                                   0.0f};
+                                                   4.5f};
 const Info<float> GFX_VR_POINTER_BOTTOM_YAW_RANGE{{System::GFX, "VR", "PointerBottomYawRange"},
-                                                  25.6f};
+                                                  18.9f};
 const Info<float> GFX_VR_POINTER_BOTTOM_PITCH_RANGE{{System::GFX, "VR", "PointerBottomPitchRange"},
-                                                    26.3f};
+                                                    19.0f};
 const Info<float> GFX_VR_POINTER_BOTTOM_BAR_ELEVATION{
-    {System::GFX, "VR", "PointerBottomBarElevation"}, 0.0f};
+    {System::GFX, "VR", "PointerBottomBarElevation"}, -4.2f};
 const Info<bool> GFX_VR_PERF_COUNTERS{{System::GFX, "VR", "PerfCounters"}, false};
 const Info<bool> GFX_VR_D3D12_DRED{{System::GFX, "VR", "D3D12DRED"}, false};
 #if defined(__ANDROID__)

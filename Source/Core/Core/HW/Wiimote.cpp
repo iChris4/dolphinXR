@@ -522,13 +522,12 @@ ControllerEmu::InputOverrideFunction CreateOpenXRInputOverrideFunction(unsigned 
       if (control_name == "Recenter")
         return std::nullopt;
       // The aim maps the game's screen 1:1 with the game's calibration: the yaw and pitch that
-      // span its screen, and the sensor bar where the game expects it. Each game turns the
-      // remote's angle to the sensor bar into a cursor position its own way. Metroid Prime 3
-      // (the defaults) spans the screen in 25.6 and 26.3 degrees and assumes the sensor bar at
-      // the remote's height whatever its position. Mario Kart Wii spans it in 19 degrees and
-      // assumes the bar 4.3 degrees above or below, as the Wii's setting says; Wii Sports
-      // Resort 4.6 degrees above in both; Wii Sports and Wii Play change their scale too. The
-      // profile's own geometry (10 cm, 25 and 20 degrees) fits none of them.
+      // span its screen, and the sensor bar where the game expects it. Most games (the
+      // defaults) span the screen in about 19 degrees and assume the bar 4.5 degrees above the
+      // aim with the Wii's sensor bar on top, 4.2 below with it at the bottom. Wii Sports and
+      // Wii Play change their scale with the position; Metroid Prime 3 spans the screen in 25.6
+      // and 26.3 degrees and assumes the bar at the remote's height in both. The profile's own
+      // geometry (10 cm, 25 and 20 degrees) fits none of them.
       if (control_name == ControllerEmu::Cursor::VERTICAL_OFFSET_OVERRIDE)
         return 0.0;
       if (control_name == ControllerEmu::Cursor::VERTICAL_ANGLE_OVERRIDE)

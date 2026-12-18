@@ -271,12 +271,14 @@ extern const Info<float> GFX_VR_WIIMOTE_MOTION_PITCH;
 // The VR pointer's calibration for a game (per game, in GameSettingsVR): what puts the game's
 // cursor where the controller's aim meets the screen. A game turns the angle between the remote
 // and the sensor bar into a cursor position with its own scale: the yaw and the pitch of the
-// emulated remote, in degrees, that carry the cursor from one edge of the screen to the other
-// (the defaults are Metroid Prime 3's). Most games also shift the cursor for where they assume
-// the sensor bar is: its elevation seen from a remote aimed at the screen's centre, in degrees,
-// positive above (0: no shift, as Metroid Prime 3). Games read the Wii's sensor bar position
-// and some change both with it (Wii Sports' cursor is slower with the bar on top), so there is a
-// set for each position. INI-only.
+// emulated remote, in degrees, that carry the cursor from one edge of the screen to the other.
+// Most games also shift the cursor for where they assume the sensor bar is: its elevation seen
+// from a remote aimed at the screen's centre, in degrees, positive above. Games read the Wii's
+// sensor bar position, so there is a set for each position. The defaults fit most games (Mario
+// Kart Wii, Wii Sports Resort, Super Mario Galaxy, Skyward Sword, Zack & Wiki): about 19 degrees,
+// and the bar 4.5 degrees above the aim with the Wii's sensor bar on top, 4.2 below with it at
+// the bottom. Wii Sports and Wii Play change their scale with the position, and Metroid Prime 3
+// does not shift the cursor (25.6 and 26.3 degrees, 0): their profiles set their own. INI-only.
 extern const Info<float> GFX_VR_POINTER_TOP_YAW_RANGE;
 extern const Info<float> GFX_VR_POINTER_TOP_PITCH_RANGE;
 extern const Info<float> GFX_VR_POINTER_TOP_BAR_ELEVATION;
