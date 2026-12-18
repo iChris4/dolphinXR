@@ -583,6 +583,33 @@ public:
     std::array<float, 3> anchor_position{};
   };
   RigSnapshot CaptureRigSnapshot() const;
+  // What maps an aim pose into the camera rig and the game view as the eyes are rendered
+  // (MapAimPoseToGameView): the eyes' centre located and with the tracking mode, the rig and the
+  // settings the chain reads. The input thread maps the controllers from the copy the video thread
+  // publishes (PublishAimMapping): the live pose state is the video thread's, and the input
+  // thread read it while it changed (and could set the home position itself).
+  struct AimMapping
+  {
+    // Published since the session's first located views.
+    bool valid = false;
+    XrVector3f raw_center{};
+    XrVector3f adjusted_center{};
+    RigSnapshot rig;
+    float units_per_meter = 0.0f;
+    bool flat_screen = false;
+    bool tracking_none = false;
+    // Camera Height and Camera Forward in meters: 0 when off.
+    float camera_height = 0.0f;
+    float camera_forward = 0.0f;
+    float screen_distance = 0.0f;
+    float screen_size = 0.0f;
+  };
+  // Video thread.
+  AimMapping CaptureAimMapping() const;
+  void PublishAimMapping();
+  AimMapping GetPublishedAimMapping() const;
+  mutable std::mutex m_aim_mapping_mutex;
+  AimMapping m_published_aim_mapping;  // Guarded by m_aim_mapping_mutex.
   // Views of a replay from raw views the pacing thread located: the agent's head pose applied,
   // then the tracking mode (rendered) and the views submitted with the image (the raw ones in
   // tracking mode None, as RecordRenderedEyeViews). Video thread.
@@ -813,38 +840,39 @@ private:
   void UpdateMenuGate(const std::array<Common::VR::OpenXRControllerState, 2>& controllers);
   void ResetMenuGate();
   // Core of GetControllerAnchorViewPose without the per-frame cache: maps an aim pose
-  // (reference space) into game view space. Frame/video-thread only.
+  // (reference space) into game view space, by `mapping` (the live CaptureAimMapping on the video
+  // thread, the published one on the input thread).
   // `remove_camera_pitch` false: relative to the game camera's level frame (no
   // LatchGameCameraPitch).
   // apply_camera_anchor false: as the virtual screen is drawn (the tracked eye rows), in front of
   // the head whatever the Camera Anchor does.
-  bool MapAimPoseToGameView(const Common::VR::OpenXRPoseState& aim, float units_per_meter,
-                            std::array<float, 3>* out_position, std::array<float, 9>* out_rotation,
-                            bool remove_camera_pitch = true, bool apply_camera_anchor = true) const;
+  bool MapAimPoseToGameView(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
+                            float units_per_meter, std::array<float, 3>* out_position,
+                            std::array<float, 9>* out_rotation, bool remove_camera_pitch = true,
+                            bool apply_camera_anchor = true) const;
   // Computes the intersection of the aim ray with the virtual screen (flat panel quad in
   // flat-screen mode, ortho virtual screen otherwise), using the same transform chain the
   // renderer uses to place that screen.
-  void ComputeVirtualScreenHit(const Common::VR::OpenXRPoseState& aim,
+  void ComputeVirtualScreenHit(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                                Common::VR::OpenXRScreenHit* out_hit) const;
   // The aim pose relative to the game camera in meters (OpenXRControllerState::view_pose), from
   // MapAimPoseToGameView. Invalid in flat-screen mode.
-  void ComputeViewPose(const Common::VR::OpenXRPoseState& aim,
+  void ComputeViewPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
                        Common::VR::OpenXRPoseState* out_pose,
                        bool remove_camera_pitch = true) const;
-  // MapAimPoseToGameView's first step: the aim position relative to the camera rig, in meters
-  // (from the eyes' home position, with the tracking mode, camera height and forward), before the
-  // Camera Anchor's rotation and position.
-  std::array<float, 3> RigAimPosition(const Common::VR::OpenXRPoseState& aim) const;
+  // MapAimPoseToGameView's first step: the aim pose relative to the camera rig, its position in
+  // meters (from the eyes' home position, with the tracking mode, camera height and forward),
+  // before the Camera Anchor's rotation and position.
+  static XrPosef RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim);
   // LatchCameraAnchorSource: the frames latched, those the CPU thread had already published a
   // newer field's anchor for (the GPU thread's lag), and those moved onto their own frame's camera
   // (a patch's frame pairs), logged every 600 frames.
   int m_camera_anchor_latches = 0;
   int m_camera_anchor_latches_behind = 0;
   int m_camera_anchor_latches_rebased = 0;
-  // OpenXRControllerState::rig_pose: RigAimPosition and the aim's orientation (rig axes).
-  // Invalid in flat-screen mode.
-  void ComputeRigPose(const Common::VR::OpenXRPoseState& aim,
-                      Common::VR::OpenXRPoseState* out_pose) const;
+  // OpenXRControllerState::rig_pose: RigAimPose. Invalid in flat-screen mode.
+  static void ComputeRigPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim,
+                             Common::VR::OpenXRPoseState* out_pose);
   // XrTime of "now" via the platform time-conversion extension, 0 when unavailable.
   XrTime GetNowTime();
   // Input wants measured poses — locating at the predicted display time extrapolates fast
@@ -1158,6 +1186,8 @@ private:
   std::vector<XrEnvironmentBlendMode> m_supported_blend_modes;
   // LocateViews' views through tracking loss; m_eye_views adds the agent's head pose to them.
   TrackedViews m_tracked_views;
+  // LocateViews ran in this session (AimMapping::valid).
+  bool m_views_located = false;
   std::array<XREyeView, 2> m_eye_views{};
   // Copy of m_eye_views[0].pose for UpdateInputActions, which runs on the pacing thread while
   // LocateViews rewrites m_eye_views on the video thread.

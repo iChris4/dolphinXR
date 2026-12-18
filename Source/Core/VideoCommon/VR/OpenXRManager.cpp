@@ -48,6 +48,7 @@
 
 #include "Common/Config/Config.h"
 #include "Common/Logging/Log.h"
+#include "Common/ScopeGuard.h"
 #include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Common/Thread.h"
@@ -1456,7 +1457,12 @@ void OpenXRManager::DestroySession()
   m_replay_submit_views = nullptr;
   m_video_handoff_active.store(0, std::memory_order_release);
 
+  {
+    std::lock_guard lock(m_aim_mapping_mutex);
+    m_published_aim_mapping = {};
+  }
   m_views = {};
+  m_views_located = false;
   m_tracked_views = {};
   m_replay_tracked_views = {};
   m_eye_views = {};
@@ -2854,6 +2860,9 @@ void OpenXRManager::UpdateInputActions()
   }
 
   std::array<Common::VR::OpenXRControllerState, 2> controllers{};
+  // The rig and the game view as the video thread last published them: its live pose state
+  // changes while this runs.
+  const AimMapping mapping = GetPublishedAimMapping();
 
   const XrTime input_time = get_input_time();
   const XrTime predicted_display_time = GetPredictedDisplayTime();
@@ -2980,11 +2989,11 @@ void OpenXRManager::UpdateInputActions()
     }
     // For VR game patches: the display-time aim seen from the game camera, like the Controller
     // Anchor (a patch writes game memory that is rendered at about that time).
-    ComputeViewPose(controller.aim_pose, &controller.view_pose);
-    ComputeRigPose(controller.aim_pose, &controller.rig_pose);
+    ComputeViewPose(mapping, controller.aim_pose, &controller.view_pose);
+    ComputeRigPose(mapping, controller.aim_pose, &controller.rig_pose);
     controller.screen_pitch = m_game_camera_pitch.load(std::memory_order_relaxed);
     if (controller.screen_pitch != 0.0f)
-      ComputeViewPose(controller.aim_pose, &controller.level_view_pose, false);
+      ComputeViewPose(mapping, controller.aim_pose, &controller.level_view_pose, false);
     else
       controller.level_view_pose = controller.view_pose;
 
@@ -2995,7 +3004,7 @@ void OpenXRManager::UpdateInputActions()
     Common::VR::OpenXRPoseState input_aim;
     locate_space_state(m_aim_spaces[hand], input_time, &input_aim, nullptr);
     controller.pointer_pose = input_aim.valid && !agent_hand ? input_aim : controller.aim_pose;
-    ComputeVirtualScreenHit(controller.pointer_pose, &controller.screen_hit);
+    ComputeVirtualScreenHit(mapping, controller.pointer_pose, &controller.screen_hit);
 
     controller.trigger_button = trigger_click || controller.trigger_value > 0.5f;
     controller.squeeze_button =
@@ -3061,10 +3070,10 @@ void OpenXRManager::UpdateInputActions()
     // the home orientation (GetTrackingAdjustedEyeViews), whatever the head does.
     Common::VR::OpenXRPoseState center = head_pose;
     center.position = {eye_center.position.x, eye_center.position.y, eye_center.position.z};
-    if (g_ActiveConfig.vr_tracking_mode == OpenXRTrackingMode::None)
+    if (mapping.tracking_none)
       center.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-    ComputeViewPose(center, &head_view_pose);
-    ComputeRigPose(center, &head_rig_pose);
+    ComputeViewPose(mapping, center, &head_view_pose);
+    ComputeRigPose(mapping, center, &head_rig_pose);
   }
 
   std::array<std::string, 2> profile_strings;
@@ -3075,7 +3084,7 @@ void OpenXRManager::UpdateInputActions()
 
   Common::VR::OpenXRInputState::SetControllers(
       controllers, true, head_pose, head_view_pose, profile_strings, m_session_focused, input_time,
-      m_menu_gate.input, GetEffectiveUnitsPerMeter(), head_rig_pose, eye_views);
+      m_menu_gate.input, mapping.units_per_meter, head_rig_pose, eye_views);
 
   UpdateHaptics();
 }
@@ -3627,6 +3636,7 @@ bool OpenXRManager::LocateViews()
   const bool position_valid =
       m_tracked_views.Update(m_views.data(), view_count, view_state.viewStateFlags);
   m_eye_views = m_tracked_views.GetViews();
+  m_views_located = true;
   ApplyAgentHeadPose();
   ++m_pose_generation;
   {
@@ -3715,6 +3725,7 @@ bool OpenXRManager::LocateViews()
                  m_home_position.x, m_home_position.y, m_home_position.z);
   }
 
+  PublishAimMapping();
   return true;
 }
 
@@ -4262,6 +4273,8 @@ float OpenXRManager::GetEffectiveUnitsPerMeter() const
 
 void OpenXRManager::CommitCameraAnchorFrame()
 {
+  // The input thread maps the controllers by the anchor this commits.
+  Common::ScopeGuard publish{[this] { PublishAimMapping(); }};
   // Frames the last target survives without a matching draw before the camera
   // glides back to the default position (rides out transient culling).
   constexpr int HOLD_FRAMES = 15;
@@ -4413,6 +4426,7 @@ FramePairOfThisFrame(const CameraAnchorMath::FramePairs& pairs)
 
 void OpenXRManager::LatchCameraAnchorSource()
 {
+  Common::ScopeGuard publish{[this] { PublishAimMapping(); }};
   // The anchor published before this frame's commands, not the newest: with dual core the CPU
   // thread may already have published the next field's.
   int newer = 0;
@@ -4506,7 +4520,7 @@ bool OpenXRManager::GetControllerAnchorViewPose(int hand, float units_per_meter,
   const Common::VR::OpenXRInputSnapshot snapshot = Common::VR::OpenXRInputState::GetSnapshot();
   const Common::VR::OpenXRPoseState& aim = snapshot.controllers[hand].aim_pose;
   std::array<float, 9> rot{};
-  if (!MapAimPoseToGameView(aim, units_per_meter, out_position, &rot))
+  if (!MapAimPoseToGameView(CaptureAimMapping(), aim, units_per_meter, out_position, &rot))
     return false;
   if (out_rotation)
     *out_rotation = rot;
@@ -4521,62 +4535,102 @@ bool OpenXRManager::GetControllerAnchorViewPose(int hand, float units_per_meter,
   return true;
 }
 
-std::array<float, 3>
-OpenXRManager::RigAimPosition(const Common::VR::OpenXRPoseState& aim) const
+OpenXRManager::AimMapping OpenXRManager::CaptureAimMapping() const
+{
+  AimMapping mapping;
+  mapping.valid = m_views_located;
+  // GetTrackingAdjustedEyeViews first: it may set the home position the rig snapshot reads.
+  const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
+  const auto center = [](const std::array<XREyeView, 2>& views) {
+    const XrVector3f& left = views[0].pose.position;
+    const XrVector3f& right = views[1].pose.position;
+    return XrVector3f{0.5f * (left.x + right.x), 0.5f * (left.y + right.y),
+                      0.5f * (left.z + right.z)};
+  };
+  mapping.raw_center = center(m_eye_views);
+  mapping.adjusted_center = center(adjusted);
+  mapping.rig = CaptureRigSnapshot();
+  mapping.units_per_meter = GetEffectiveUnitsPerMeter();
+  mapping.flat_screen = g_ActiveConfig.vr_flat_screen;
+  mapping.tracking_none = g_ActiveConfig.vr_tracking_mode == OpenXRTrackingMode::None;
+  mapping.camera_height =
+      g_ActiveConfig.vr_enable_camera_height ? g_ActiveConfig.vr_camera_height : 0.0f;
+  mapping.camera_forward =
+      g_ActiveConfig.vr_enable_camera_forward ? g_ActiveConfig.vr_camera_forward : 0.0f;
+  mapping.screen_distance = g_ActiveConfig.vr_screen_distance;
+  mapping.screen_size = g_ActiveConfig.vr_screen_size;
+  return mapping;
+}
+
+void OpenXRManager::PublishAimMapping()
+{
+  const AimMapping mapping = CaptureAimMapping();
+  std::lock_guard lock(m_aim_mapping_mutex);
+  m_published_aim_mapping = mapping;
+}
+
+OpenXRManager::AimMapping OpenXRManager::GetPublishedAimMapping() const
+{
+  std::lock_guard lock(m_aim_mapping_mutex);
+  return m_published_aim_mapping;
+}
+
+XrPosef OpenXRManager::RigAimPose(const AimMapping& mapping, const Common::VR::OpenXRPoseState& aim)
 {
   // Tracking-mode adjustment via the eye-center delta: adjusted_center + (raw − raw_center)
   // reproduces GetTrackingAdjustedEyeViews() for every tracking mode without duplicating
   // its switch (exact identity in Full6DoF) and keeps the hand attached to a pinned head
   // in the 3DoF/no-tracking modes.
-  const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
-  const float raw_cx = 0.5f * (m_eye_views[0].pose.position.x + m_eye_views[1].pose.position.x);
-  const float raw_cy = 0.5f * (m_eye_views[0].pose.position.y + m_eye_views[1].pose.position.y);
-  const float raw_cz = 0.5f * (m_eye_views[0].pose.position.z + m_eye_views[1].pose.position.z);
-  const float adj_cx = 0.5f * (adjusted[0].pose.position.x + adjusted[1].pose.position.x);
-  const float adj_cy = 0.5f * (adjusted[0].pose.position.y + adjusted[1].pose.position.y);
-  const float adj_cz = 0.5f * (adjusted[0].pose.position.z + adjusted[1].pose.position.z);
-  std::array<float, 3> rig = {adj_cx + (aim.position[0] - raw_cx) - m_home_position.x,
-                              adj_cy + (aim.position[1] - raw_cy) - m_home_position.y,
-                              adj_cz + (aim.position[2] - raw_cz) - m_home_position.z};
-  if (g_ActiveConfig.vr_enable_camera_height)
-    rig[1] += g_ActiveConfig.vr_camera_height;
-  if (g_ActiveConfig.vr_enable_camera_forward)
-    rig[2] -= g_ActiveConfig.vr_camera_forward;
-  return rig;
+  const XrVector3f offset = {aim.position[0] - mapping.raw_center.x,
+                             aim.position[1] - mapping.raw_center.y,
+                             aim.position[2] - mapping.raw_center.z};
+  XrPosef pose;
+  pose.orientation = {aim.orientation[0], aim.orientation[1], aim.orientation[2],
+                      aim.orientation[3]};
+  pose.position = {mapping.adjusted_center.x + offset.x - mapping.rig.home_position.x,
+                   mapping.adjusted_center.y + offset.y - mapping.rig.home_position.y,
+                   mapping.adjusted_center.z + offset.z - mapping.rig.home_position.z};
+  pose.position.y += mapping.camera_height;
+  pose.position.z -= mapping.camera_forward;
+  return pose;
 }
 
-void OpenXRManager::ComputeRigPose(const Common::VR::OpenXRPoseState& aim,
-                                   Common::VR::OpenXRPoseState* out_pose) const
+void OpenXRManager::ComputeRigPose(const AimMapping& mapping,
+                                   const Common::VR::OpenXRPoseState& aim,
+                                   Common::VR::OpenXRPoseState* out_pose)
 {
   *out_pose = {};
-  if (!aim.valid || g_ActiveConfig.vr_flat_screen)
+  if (!aim.valid || !mapping.valid || mapping.flat_screen)
     return;
+  const XrPosef pose = RigAimPose(mapping, aim);
   out_pose->valid = true;
-  out_pose->position = RigAimPosition(aim);
-  out_pose->orientation = aim.orientation;
+  out_pose->position = {pose.position.x, pose.position.y, pose.position.z};
+  out_pose->orientation = {pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                           pose.orientation.w};
 }
 
-bool OpenXRManager::MapAimPoseToGameView(const Common::VR::OpenXRPoseState& aim,
+bool OpenXRManager::MapAimPoseToGameView(const AimMapping& mapping,
+                                         const Common::VR::OpenXRPoseState& aim,
                                          float units_per_meter, std::array<float, 3>* out_position,
                                          std::array<float, 9>* out_rotation,
                                          bool remove_camera_pitch, bool apply_camera_anchor) const
 {
-  if (!aim.valid || !out_position)
+  if (!aim.valid || !mapping.valid || !out_position)
     return false;
-  const bool anchor_rotation = apply_camera_anchor && m_camera_anchor_rotation_active;
+  const bool anchor_rotation = apply_camera_anchor && mapping.rig.anchor_rotation_active;
 
   // Replay of the GetEyeProjectionRows eye-position chain (home offset, camera
-  // height/forward, anchor rotation, anchor position) with the controller substituted
-  // for the eye. Any divergence between the two shows up as the element swimming
+  // height/forward, anchor rotation, anchor position) with the controller
+  // substituted for the eye. Any divergence between the two shows up as the element swimming
   // against the hand under head motion — keep them in lockstep.
   const float s = std::max(units_per_meter, 0.0001f);
-  const std::array<float, 3> rig = RigAimPosition(aim);
-  float px = rig[0] * s;
-  float py = rig[1] * s;
-  float pz = rig[2] * s;
+  const XrPosef rig = RigAimPose(mapping, aim);
+  float px = rig.position.x * s;
+  float py = rig.position.y * s;
+  float pz = rig.position.z * s;
   if (anchor_rotation)
   {
-    const std::array<float, 9>& A = m_camera_anchor_rotation;
+    const std::array<float, 9>& A = mapping.rig.anchor_rotation;
     const float rx = px, ry = py, rz = pz;
     px = A[0] * rx + A[1] * ry + A[2] * rz;
     py = A[3] * rx + A[4] * ry + A[5] * rz;
@@ -4594,17 +4648,17 @@ bool OpenXRManager::MapAimPoseToGameView(const Common::VR::OpenXRPoseState& aim,
   }
   if (apply_camera_anchor)
   {
-    px += m_camera_anchor_position[0];
-    py += m_camera_anchor_position[1];
-    pz += m_camera_anchor_position[2];
+    px += mapping.rig.anchor_position[0];
+    py += mapping.rig.anchor_position[1];
+    pz += mapping.rig.anchor_position[2];
   }
 
   // Controller orientation in view space. Standard quaternion-to-matrix, columns =
-  // controller-local axes in reference space (X right, Y up, -Z the aim direction);
+  // controller-local axes in rig space (X right, Y up, -Z the aim direction);
   // directions carry over to view space unchanged — validated by the position path —
   // and the camera-anchor rig rotation applies exactly as it does to the eye offsets.
-  const float qx = aim.orientation[0], qy = aim.orientation[1];
-  const float qz = aim.orientation[2], qw = aim.orientation[3];
+  const float qx = rig.orientation.x, qy = rig.orientation.y;
+  const float qz = rig.orientation.z, qw = rig.orientation.w;
   const float x2 = 2.0f * qx * qx, y2 = 2.0f * qy * qy, z2 = 2.0f * qz * qz;
   const float xy = 2.0f * qx * qy, xz = 2.0f * qx * qz, yz = 2.0f * qy * qz;
   const float wx = 2.0f * qw * qx, wy = 2.0f * qw * qy, wz = 2.0f * qw * qz;
@@ -4613,7 +4667,7 @@ bool OpenXRManager::MapAimPoseToGameView(const Common::VR::OpenXRPoseState& aim,
                               xz - wy,        yz + wx,        1.0f - x2 - y2};
   if (anchor_rotation)
   {
-    const std::array<float, 9>& A = m_camera_anchor_rotation;
+    const std::array<float, 9>& A = mapping.rig.anchor_rotation;
     const std::array<float, 9> c = rot;
     for (int r = 0; r < 3; ++r)
     {
@@ -4640,17 +4694,18 @@ bool OpenXRManager::MapAimPoseToGameView(const Common::VR::OpenXRPoseState& aim,
   return true;
 }
 
-void OpenXRManager::ComputeViewPose(const Common::VR::OpenXRPoseState& aim,
+void OpenXRManager::ComputeViewPose(const AimMapping& mapping,
+                                    const Common::VR::OpenXRPoseState& aim,
                                     Common::VR::OpenXRPoseState* out_pose,
                                     bool remove_camera_pitch) const
 {
   *out_pose = {};
-  if (!aim.valid || g_ActiveConfig.vr_flat_screen)
+  if (!aim.valid || !mapping.valid || mapping.flat_screen)
     return;
-  const float upm = std::max(GetEffectiveUnitsPerMeter(), 0.0001f);
+  const float upm = std::max(mapping.units_per_meter, 0.0001f);
   std::array<float, 3> position{};
   std::array<float, 9> m{};
-  if (!MapAimPoseToGameView(aim, upm, &position, &m, remove_camera_pitch))
+  if (!MapAimPoseToGameView(mapping, aim, upm, &position, &m, remove_camera_pitch))
     return;
 
   // Rotation matrix (columns = controller axes in view space) to a quaternion.
@@ -4728,14 +4783,15 @@ float OpenXRManager::GetGameCameraPitch() const
   return m_game_camera_pitch.load(std::memory_order_relaxed);
 }
 
-void OpenXRManager::ComputeVirtualScreenHit(const Common::VR::OpenXRPoseState& aim,
+void OpenXRManager::ComputeVirtualScreenHit(const AimMapping& mapping,
+                                            const Common::VR::OpenXRPoseState& aim,
                                             Common::VR::OpenXRScreenHit* out_hit) const
 {
   *out_hit = {};
-  if (!aim.valid)
+  if (!aim.valid || !mapping.valid)
     return;
 
-  if (g_ActiveConfig.vr_flat_screen)
+  if (mapping.flat_screen)
   {
     // Flat panel: a world-locked quad in reference space (meters), yaw-only orientation.
     const std::optional<XrPosef> quad = GetAnchoredFlatScreenPose();
@@ -4746,7 +4802,7 @@ void OpenXRManager::ComputeVirtualScreenHit(const Common::VR::OpenXRPoseState& a
     if (!hit)
       return;
 
-    const float half_h = std::max(g_ActiveConfig.vr_screen_size * 0.5f, 1e-4f);
+    const float half_h = std::max(mapping.screen_size * 0.5f, 1e-4f);
     const float panel_aspect = m_flat_screen_aspect.load(std::memory_order_relaxed);
     const float aspect = panel_aspect > 0.0f ? panel_aspect : (16.0f / 9.0f);
     const float half_w = half_h * aspect;
@@ -4762,10 +4818,10 @@ void OpenXRManager::ComputeVirtualScreenHit(const Common::VR::OpenXRPoseState& a
   // Immersive mode: the ortho virtual screen lives in game view space at z = -distance,
   // extents {half_h * 16/9, half_h} (see GeometryShaderManager's cvr_screen constants).
   // Map the aim pose through the same chain the eye takes so the hit matches what is drawn.
-  const float upm = std::max(GetEffectiveUnitsPerMeter(), 0.0001f);
+  const float upm = std::max(mapping.units_per_meter, 0.0001f);
   std::array<float, 3> pos{};
   std::array<float, 9> rot{};
-  if (!MapAimPoseToGameView(aim, upm, &pos, &rot, true, false))
+  if (!MapAimPoseToGameView(mapping, aim, upm, &pos, &rot, true, false))
     return;
 
   // Aim forward in view space = -third column of the rotation.
@@ -4773,8 +4829,8 @@ void OpenXRManager::ComputeVirtualScreenHit(const Common::VR::OpenXRPoseState& a
   if (std::abs(dz) < 1e-6f)
     return;
 
-  const float dist = upm * g_ActiveConfig.vr_screen_distance;
-  const float half_h = std::max(upm * g_ActiveConfig.vr_screen_size * 0.5f, 1e-4f);
+  const float dist = upm * mapping.screen_distance;
+  const float half_h = std::max(upm * mapping.screen_size * 0.5f, 1e-4f);
   const float half_w = half_h * (16.0f / 9.0f);
 
   const float t = (-dist - pos[2]) / dz;
