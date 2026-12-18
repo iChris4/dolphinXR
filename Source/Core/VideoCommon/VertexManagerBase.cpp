@@ -34,6 +34,7 @@
 #include "VideoCommon/DrawDepth.h"
 #include "VideoCommon/ElementsGroupManager.h"
 #include "VideoCommon/FramebufferManager.h"
+#include "VideoCommon/FreeLookCamera.h"
 #include "VideoCommon/GPUDeviceLost.h"
 #include "VideoCommon/GeometryShaderManager.h"
 #include "VideoCommon/GraphicsModSystem/Runtime/GraphicsModActionData.h"
@@ -1096,6 +1097,9 @@ static VR::AgentCapture::DrawRecord* BeginAgentDrawRecord(u32 index, u32 sequenc
   record->sequence = sequence;
   const float* p = xfmem.projection.rawProjection.data();
   record->perspective = xfmem.projection.type == ProjectionType::Perspective;
+  record->freelook_moved = record->perspective && g_freelook_camera.IsActive() &&
+                           (g_freelook_camera.GetView().data != Common::Matrix44::Identity().data ||
+                            !(g_freelook_camera.GetFieldOfViewMultiplier() == Common::Vec2{1, 1}));
   if (record->perspective)
   {
     // Same expressions as BuildRuntimeElementSignature, so the agent can derive an Elements

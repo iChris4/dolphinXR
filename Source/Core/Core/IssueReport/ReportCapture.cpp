@@ -27,6 +27,7 @@
 #include "Core/AgentServer/ToolHelpers.h"
 #include "Core/AgentServer/ToolRegistry.h"
 #include "Core/AgentServer/Tools/Tools.h"
+#include "Core/Config/FreeLookSettings.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/ConfigLoaders/GameConfigLoader.h"
@@ -37,6 +38,7 @@
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/VRPatch/VRPatch.h"
+#include "VideoCommon/FreeLookCamera.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/AgentVideoJobs.h"
@@ -317,6 +319,16 @@ void CollectFacts(Capture& capture, const std::string& speed)
                                  Config::Get(Config::MAIN_CPU_THREAD) ? "dual core" : "single core",
                                  CPUCoreName(Config::Get(Config::MAIN_CPU_CORE))));
   facts.emplace_back("Immediate XFB", Config::Get(Config::GFX_HACK_IMMEDIATE_XFB) ? "on" : "off");
+  // Free Look (Options > Free Look Settings): a moved camera moves every perspective draw, a game's
+  // menu drawn in perspective too. Its camera is saved in savestates.
+  if (Config::Get(Config::FREE_LOOK_ENABLED))
+  {
+    const bool moved = g_freelook_camera.GetView().data != Common::Matrix44::Identity().data ||
+                       !(g_freelook_camera.GetFieldOfViewMultiplier() == Common::Vec2{1, 1});
+    facts.emplace_back("Free Look", moved ? "on, its camera moved (its Reset View hotkey puts it "
+                                            "back)" :
+                                            "on, its camera in place");
+  }
   std::string interpolation = VR::FrameInterpolation::GetStatusText();
   interpolation = interpolation.substr(0, interpolation.find('\n'));
   constexpr std::string_view PREFIX = "Frame interpolation: ";

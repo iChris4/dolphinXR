@@ -246,6 +246,19 @@ std::string SummarizeCapture(const CapturedFrame& frame)
                           frame.id_map_error.empty() ? "the pass did not run" : frame.id_map_error);
     }
   }
+  // A moved Free Look camera: every perspective draw is seen from it (a menu behind the camera).
+  const size_t freelook_draws = std::ranges::count_if(
+      frame.draws, [](const DrawRecord& draw) { return draw.freelook_moved; });
+  if (freelook_draws > 0)
+  {
+    text +=
+        fmt::format("Free Look: on, and its camera is moved: {} perspective draws are seen from "
+                    "it{} (its Reset View hotkey puts it back)\n",
+                    freelook_draws,
+                    frame.draws.front().stereo ? " (in VR the 3D scene; the virtual screen "
+                                                 "keeps the game's view)" :
+                                                 "");
+  }
   // What condition= entries saw: the flags VR game patches raised, per frame when they changed.
   for (size_t f = 0; f < frame.patch_flags.size(); ++f)
   {

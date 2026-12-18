@@ -188,6 +188,9 @@ struct DrawRecord
   bool pink = false;
   // Drawn in a stereo VR session (StereoMode::OpenXR); the VR route means nothing otherwise.
   bool stereo = true;
+  // A perspective draw while Free Look is on and its camera moved (or its field of view changed):
+  // it is seen from that camera (in a stereo VR session, the 3D scene only).
+  bool freelook_moved = false;
   // What routes a draw without an override (GeometryShaderManager): VirtualScreen,
   // SmallViewportsOnScreen, DetectRenderTargets, and whether the displayed region is known.
   bool virtual_screen = true;

@@ -42,6 +42,20 @@ void VertexShaderManager::Init()
   dirty = true;
 }
 
+// Whether Free Look's camera and field of view go into the game's projection. In an OpenXR stereo
+// session they move the 3D scene through the per-eye rows instead
+// (GeometryShaderManager::GetVREyeRows), like Camera Forward/Height and Camera Anchor. What keeps
+// the game's projection there (the virtual screen and its panes, head-locked HUDs) shows the
+// game's own picture: a moved Free Look camera would move a perspective menu behind it.
+static bool FreeLookInGameProjection()
+{
+#ifdef ENABLE_VR
+  if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR)
+    return false;
+#endif
+  return g_freelook_camera.IsActive();
+}
+
 Common::Matrix44 VertexShaderManager::LoadProjectionMatrix()
 {
   const auto& rawProjection = xfmem.projection.rawProjection;
@@ -50,7 +64,7 @@ Common::Matrix44 VertexShaderManager::LoadProjectionMatrix()
   {
   case ProjectionType::Perspective:
   {
-    const Common::Vec2 fov_multiplier = g_freelook_camera.IsActive() ?
+    const Common::Vec2 fov_multiplier = FreeLookInGameProjection() ?
                                             g_freelook_camera.GetFieldOfViewMultiplier() :
                                             Common::Vec2{1, 1};
     m_projection_matrix[0] = rawProjection[0] * g_ActiveConfig.fAspectRatioHackW * fov_multiplier.x;
@@ -117,7 +131,7 @@ Common::Matrix44 VertexShaderManager::LoadProjectionMatrix()
 
   if (xfmem.projection.type == ProjectionType::Perspective)
   {
-    if (g_freelook_camera.IsActive())
+    if (FreeLookInGameProjection())
       corrected_matrix *= g_freelook_camera.GetView();
   }
 

@@ -1028,6 +1028,14 @@ std::string FormatDrawDetails(const DrawRecord& draw)
   {
     text += fmt::format("Projection: perspective hfov {:.2f} vfov {:.2f} near {:.4g} far {:.4g}\n",
                         p[0], p[1], p[2], p[3]);
+    if (draw.freelook_moved)
+    {
+      text += fmt::format("Free Look: on, and its camera is moved: {} (its Reset View hotkey puts "
+                          "it back)\n",
+                          draw.stereo ? "the 3D scene is seen from it, the virtual screen keeps "
+                                        "the game's view" :
+                                        "this draw is seen from it, not from the game's camera");
+    }
   }
   else
   {
