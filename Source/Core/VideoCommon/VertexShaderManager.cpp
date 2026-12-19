@@ -356,6 +356,12 @@ void VertexShaderManager::SetConstants(std::span<const std::string> textures,
     dirty = true;
   }
 
+  // ATV: Quad Power Racing 2 draws a record card's 2D backing, then the card in 3D, in one
+  // viewport: the card kept the backing's raster state, and the eye view of the virtual screen was
+  // squeezed into the card's 154x67 pane, far from its place.
+  if (BPFunctions::VRRasterNeedsProjectionUpdate())
+    xf_state_manager.SetViewportChanged();
+
   if (xf_state_manager.DidViewportChange())
   {
     xf_state_manager.ResetViewportChange();

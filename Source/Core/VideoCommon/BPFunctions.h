@@ -165,6 +165,11 @@ void SetGenerationMode();
 void SetScissorAndViewport(FramebufferManager* frame_buffer_manager, ScissorPos scissor_top_left,
                            ScissorPos scissor_bottom_right, ScissorOffset scissor_offset,
                            Viewport viewport);
+// In an OpenXR session the host viewport and scissor depend on the projection type (a perspective
+// pane is drawn over the whole frame, an orthographic draw gets the open scissor). True when the
+// projection type changed since SetScissorAndViewport last ran: a game that switches it in one
+// viewport needs them set again.
+bool VRRasterNeedsProjectionUpdate();
 // Temporarily install the full displayed-frame raster state for a manually screen-routed
 // perspective pane. Returns false when no XFB frame region is available yet.
 bool SetVRPaneScreenViewport(FramebufferManager* frame_buffer_manager);

@@ -2811,13 +2811,20 @@ void VertexManagerBase::Flush()
         // before the player's arm). Wii Sports' Boxing takes the depth from a Z texture instead,
         // before the 3D of its "VS" screen. On the virtual screen it would reset only the
         // screen's rectangle, at the screen's depth, and the sky would hide the world around it:
-        // draw it in both eye layers.
+        // draw it in both eye layers. A reset in a small pane is for the 3D pane drawn next, which
+        // goes on the virtual screen (GeometryShaderManager), and stays there with it: ATV Quad
+        // Power Racing 2 resets each record card's box before the card, and in the eye layers the
+        // reset cleared their top-left corner while the cards lost to the menu's depth.
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
             std::isnan(geometry_shader_manager.vr_stereo_override) &&
             xfmem.projection.type != ProjectionType::Perspective && !bpmem.blendmode.color_update &&
             !bpmem.blendmode.alpha_update && bpmem.zmode.update_enable &&
-            bpmem.zmode.func == CompareMode::Always)
+            bpmem.zmode.func == CompareMode::Always &&
+            !(g_ActiveConfig.vr_panes_on_screen && VR::GetVRFrameRegion().valid &&
+              VR::ClassifyVRViewport(xfmem.viewport, VR::GetVRScissor(), bpmem.scissorOffset.x << 1,
+                                     bpmem.scissorOffset.y << 1) ==
+                  VR::VRViewportClass::HudElement))
         {
           const float* p = xfmem.projection.rawProjection.data();
           const float zfar = p[4] != 0.0f ? p[5] / p[4] : 0.0f;
