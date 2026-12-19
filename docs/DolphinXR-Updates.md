@@ -51,11 +51,9 @@ which an official Dolphin sharing the same user folder writes.
    v0.5, with its submodules cloned from the everyday tree's `.git/modules` and its `origin` on
    GitHub. Its build directory is `Build`, configured like `Build-vs2022`:
    `cmake -S . -B Build -G "Visual Studio 17 2022" -A x64 -DENABLE_VR=ON`.
-   - `Externals/OpenXR` is pinned in git to `a170408a4d`, a commit that exists nowhere (set by
-     the "WIP Docker" commit `ca0070222d`). The everyday tree builds with `d6fe963` instead (SDK
-     1.1.57 plus a fix for non-MSVC compilers, so the same as 1.1.57 on Windows), and so does the
-     release checkout. Its config skips that submodule (`submodule.Externals/OpenXR.update none`
-     and `ignore all`), so `git submodule update` leaves it alone.
+   - `Externals/OpenXR` is a plain submodule since `3ab6920bf5`, pinned to the SDK's published
+     `release-1.1.57` (`5d33a1f`): `git submodule update` checks it out. (Releases up to v0.6
+     were built with a local commit, because the earlier pin `a170408a4d` existed nowhere.)
 
 ## Publishing a release
 
@@ -113,7 +111,7 @@ One-time setup (2026-12-05), in the distribution:
 - The checkout `~/dolphinxr`, cloned from the Windows tree (`/mnt/c/...`), its submodules too
   (their URLs set to the Windows tree's working copies; Qt, FFmpeg-bin, wil and libadrenotools
   skipped, cubeb's nested `sanitizers-cmake` included). `Externals/OpenXR` is a clone of the
-  Windows tree's at `d6fe963`, as in the release checkout. Build on the distribution's own disk:
+  Windows tree's, checked out at the pinned commit. Build on the distribution's own disk:
   `/mnt/c` is many times slower.
 
 For a release, in `~/dolphinxr`: `git fetch origin --tags`, `git checkout v0.6`,
