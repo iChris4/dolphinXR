@@ -384,6 +384,13 @@ TEST(AgentCapture, DescribesRoutes)
   draw.logic_mode = static_cast<u8>(LogicOp::Copy);
   EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
   draw.logic_op = false;
+  draw.ztest = true;
+  draw.zfunc = static_cast<u8>(CompareMode::Always);
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto frame clear)");
+  draw.sampled_textures = 1;
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
+  draw.sampled_textures = 0;
+  draw.ztest = false;
   draw.handling = 2;
   EXPECT_EQ(DescribeRoute(draw), "fullscreen");
   draw.stereo_override = -2.0f;

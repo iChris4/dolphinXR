@@ -209,6 +209,9 @@ struct TCacheEntry
   // before it (TextureCacheBase::GetBoundEfbCopyOfThisFrame).
   MathUtil::Rectangle<int> vr_copy_src_rect;
   u32 vr_copy_xfb_count = 0;
+  // DolphinXR: this EFB copy follows 3D draws rendered natively in a render target
+  // (DetectRenderTargets): a picture from the game's camera, such as a portrait or a preview.
+  bool vr_copy_of_3d_render_target = false;
   u64 id = 0;
   u32 content_semaphore = 0;  // Counts up
 
@@ -414,6 +417,12 @@ public:
   // the game made since its last XFB copy, with an eye in each layer. Drawn back over that
   // rectangle, it puts back what was there.
   std::optional<MathUtil::Rectangle<int>> GetBoundEfbCopyOfThisFrame(u32 stage) const;
+  // XFB copies made so far: one per game frame (see m_xfb_copy_count).
+  u32 GetXFBCopyCount() const { return m_xfb_copy_count; }
+  // VR: a 3D draw was rendered natively in a render target; the next EFB copy is a picture of it.
+  void NoteVRRenderTarget3DDraw() { m_vr_render_target_3d_drawn = true; }
+  // Whether the texture bound to a stage is an EFB copy of such a picture.
+  bool IsBoundCopyOf3DRenderTarget(u32 stage) const;
   // Where the texture bound to a stage comes from, for the VR agent's captures (a VR patch can
   // then change the texture in emulated RAM).
   struct BoundTextureSource
@@ -703,6 +712,8 @@ private:
   // XFB copies made: the game frames, for EFB copies made in the current one. From 1: an entry a
   // savestate restored has 0.
   u32 m_xfb_copy_count = 1;
+  // VR: a 3D draw was rendered natively in a render target since the last EFB copy.
+  bool m_vr_render_target_3d_drawn = false;
 
   // VR sessions: the game's last XFB copies, for a present that runs after the next frame's
   // first copies (dual core, with the video thread behind the CPU). Some games make those over

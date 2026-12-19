@@ -2712,6 +2712,55 @@ void VertexManagerBase::Flush()
           }
         }
 
+        // A draw rendered natively in a render target (DetectRenderTargets, GeometryShaderManager):
+        // the next EFB copy of a 3D one is a picture from the game's camera, and one inside the
+        // displayed frame leaves its pixels in the eyes' EFB until the game clears the frame.
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
+            g_ActiveConfig.vr_detect_render_targets && !hunter_skip && !elements_skip &&
+            !texmgr_skip &&
+            (std::isnan(geometry_shader_manager.vr_stereo_override) || copied_pass_draw))
+        {
+          const VR::VRViewportClass viewport_class =
+              VR::ClassifyVRViewport(xfmem.viewport, VR::GetVRScissor(), bpmem.scissorOffset.x << 1,
+                                     bpmem.scissorOffset.y << 1);
+          if (viewport_class == VR::VRViewportClass::RenderToTexture ||
+              viewport_class == VR::VRViewportClass::Offscreen)
+          {
+            if (xfmem.projection.type == ProjectionType::Perspective)
+              g_texture_cache->NoteVRRenderTarget3DDraw();
+            if (viewport_class == VR::VRViewportClass::RenderToTexture)
+              m_vr_native_target_frame = g_texture_cache->GetXFBCopyCount();
+          }
+        }
+
+        // The game's clear of its frame drawn as a quad, after a render target drawn natively
+        // inside the displayed frame: an untextured, opaque 2D draw over the whole frame that
+        // writes color and depth at the far plane whatever was there. On the virtual screen it
+        // cleared only the screen's rectangle, and the render target's depth stayed in the
+        // eyes' EFB: the world drawn next showed its shape cut out (ATV Quad Power Racing 2
+        // renders its player's ATV in the frame's top-left corner, copies it, and clears the
+        // frame with a quad). Draw it in both eye layers. Without such a render target it stays
+        // on the screen, where its color is the screen's background.
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
+            g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
+            std::isnan(geometry_shader_manager.vr_stereo_override) &&
+            m_vr_native_target_frame == g_texture_cache->GetXFBCopyCount() &&
+            xfmem.projection.type != ProjectionType::Perspective && used_textures.Count() == 0 &&
+            (bpmem.blendmode.color_update || bpmem.blendmode.alpha_update) &&
+            !bpmem.blendmode.blend_enable && !bpmem.blendmode.subtract &&
+            !bpmem.blendmode.logic_op_enable && bpmem.zmode.test_enable &&
+            bpmem.zmode.func == CompareMode::Always && bpmem.zmode.update_enable)
+        {
+          const float* p = xfmem.projection.rawProjection.data();
+          const float zfar = p[4] != 0.0f ? p[5] / p[4] : 0.0f;
+          const DrawDepthRange& depth = draw_depth.GetFew();
+          if (zfar > 0.0f && depth.valid && depth.min >= zfar * 0.999f &&
+              CoversVRFrameOrtho(draw_depth))
+          {
+            geometry_shader_manager.vr_stereo_override = 0.0f;
+          }
+        }
+
         // Auto-detect EFB-copy effects: bloom, motion blur, and post-processing draw as ortho
         // quads sampling textures the game just copied out of the EFB, so the virtual-screen
         // path would capture them and smear a whole-scene effect across the 2D screen. When
@@ -2723,6 +2772,10 @@ void VertexManagerBase::Flush()
         // taken in, puts back what was there: natively it is the same picture, while on the
         // screen it shrank each eye's whole view into the screen (Wii Sports' Mii select screen
         // takes its panel with a clear and draws it back, for its Miis' depth).
+        // A picture of a 3D render target pasted in a window that does not cover the frame is 2D
+        // content, a portrait or a preview, and stays on the screen (ATV Quad Power Racing 2
+        // renders its rider and machine in a corner of the EFB, copies them small, and blends
+        // them into its menu's window).
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && g_ActiveConfig.vr_auto_native_efb_effects &&
             !hunter_skip && !elements_skip && !texmgr_skip &&
@@ -2736,6 +2789,8 @@ void VertexManagerBase::Flush()
             u32 copy_height = 0;
             if (!g_texture_cache->IsBoundEfbCopy(i, &copy_width, &copy_height))
               continue;
+            if (g_texture_cache->IsBoundCopyOf3DRenderTarget(i) && !CoversVRFrameOrtho(draw_depth))
+              break;
             const bool downscaled = copy_width * 2 <= EFB_WIDTH && copy_height * 2 <= EFB_HEIGHT;
             const auto drawn_back = [&] {
               const std::optional<MathUtil::Rectangle<int>> taken =

@@ -377,6 +377,9 @@ private:
   std::optional<u32> m_vr_sky_projection_load;
   // The skybox detection's verdict for the draw being flushed (Detect Skybox, Sky as Passthrough).
   bool m_vr_sky_draw = false;
+  // The texture cache's XFB copy count (the game frame) when a render target was last drawn
+  // natively inside the displayed frame (DetectRenderTargets): its pixels are in the eyes' EFB.
+  u32 m_vr_native_target_frame = 0;
   // Sky as Passthrough: the draw being flushed is a sky in the level (VR::SkyDetection:
   // IsSkyEnclosure, IsCentredSky); the verdicts learned for the scene's 3D draws; the far plane
   // most of the scene is drawn with.

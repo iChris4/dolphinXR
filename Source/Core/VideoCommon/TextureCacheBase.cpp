@@ -1545,6 +1545,15 @@ TextureCacheBase::GetBoundEfbCopyOfThisFrame(u32 stage) const
   return entry->vr_copy_src_rect;
 }
 
+bool TextureCacheBase::IsBoundCopyOf3DRenderTarget(u32 stage) const
+{
+  if (stage >= m_bound_textures.size() || !m_bound_textures[stage])
+    return false;
+
+  const RcTcacheEntry& entry = m_bound_textures[stage];
+  return entry->is_efb_copy && !entry->is_xfb_copy && entry->vr_copy_of_3d_render_target;
+}
+
 std::optional<std::array<std::array<int, 2>, 2>> TextureCacheBase::ApplyVRPerEyeCopy(u32 stage)
 {
   if (stage >= m_bound_textures.size() || !m_bound_textures[stage])
@@ -2908,6 +2917,7 @@ void TextureCacheBase::CopyRenderTargetToTexture(FramebufferCopyResolvedData& re
 
   if (resolved_data.is_xfb)
     ++m_xfb_copy_count;
+  const bool of_3d_render_target = std::exchange(m_vr_render_target_3d_drawn, false);
 
   // Emulation methods:
   //
@@ -3040,6 +3050,7 @@ void TextureCacheBase::CopyRenderTargetToTexture(FramebufferCopyResolvedData& re
 
     if (entry)
     {
+      entry->vr_copy_of_3d_render_target = of_3d_render_target && !resolved_data.is_xfb;
       CopyRenderTargetToVRam(entry, g_framebuffer_manager.get(), resolved_data);
 #ifdef ENABLE_VR
       entry->vr_eye_offsets.reset();

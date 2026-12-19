@@ -868,13 +868,19 @@ std::string DescribeRoute(const DrawRecord& draw)
     if (draw.copied_pass)
       return "native (a pass the game copies onto its scene: shadow map, reflection)";
     // VertexManagerBase's depth resets write only depth, its destination alpha draws alpha and no
-    // color; its logic ops combine with the frame; its EFB effects write color.
+    // color; its frame clears write color and depth whatever was there, untextured and opaque;
+    // its logic ops combine with the frame; its EFB effects write color.
     if (!draw.perspective && !draw.color_update)
     {
       if (draw.alpha_update)
         return "fullscreen (auto destination alpha)";
       if (draw.zupdate)
         return "fullscreen (auto depth reset)";
+    }
+    if (!draw.perspective && draw.sampled_textures == 0 && !draw.blend && !draw.logic_op &&
+        draw.zupdate && draw.ztest && static_cast<CompareMode>(draw.zfunc) == CompareMode::Always)
+    {
+      return "fullscreen (auto frame clear)";
     }
     if (!draw.perspective && draw.logic_op &&
         LogicOpReadsEfb(static_cast<LogicOp>(draw.logic_mode)))
