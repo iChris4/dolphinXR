@@ -2713,7 +2713,8 @@ void VertexManagerBase::Flush()
         }
 
         // A draw rendered natively in a render target (DetectRenderTargets, GeometryShaderManager):
-        // the next EFB copy of a 3D one is a picture from the game's camera, and one inside the
+        // the next EFB copy of a 3D one is a picture from the game's camera, the next copy of 2D
+        // ones that sample no eye's view a picture the game composed, and one inside the
         // displayed frame leaves its pixels in the eyes' EFB until the game clears the frame.
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_detect_render_targets && !hunter_skip && !elements_skip &&
@@ -2727,7 +2728,16 @@ void VertexManagerBase::Flush()
               viewport_class == VR::VRViewportClass::Offscreen)
           {
             if (xfmem.projection.type == ProjectionType::Perspective)
+            {
               g_texture_cache->NoteVRRenderTarget3DDraw();
+            }
+            else
+            {
+              bool eye_view = false;
+              for (const u32 i : used_textures)
+                eye_view = eye_view || g_texture_cache->IsBoundEyeViewCopy(i);
+              g_texture_cache->NoteVRRenderTarget2DDraw(eye_view);
+            }
             if (viewport_class == VR::VRViewportClass::RenderToTexture)
               m_vr_native_target_frame = g_texture_cache->GetXFBCopyCount();
           }
@@ -2775,7 +2785,9 @@ void VertexManagerBase::Flush()
         // A picture of a 3D render target pasted in a window that does not cover the frame is 2D
         // content, a portrait or a preview, and stays on the screen (ATV Quad Power Racing 2
         // renders its rider and machine in a corner of the EFB, copies them small, and blends
-        // them into its menu's window).
+        // them into its menu's window). A picture composed in 2D in a render target, from textures
+        // that hold no eye's view, is 2D content wherever it is pasted (ATV composes its loading
+        // screens in a 512x512 viewport, taller than its frame, and blends them over the frame).
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && g_ActiveConfig.vr_auto_native_efb_effects &&
             !hunter_skip && !elements_skip && !texmgr_skip &&
@@ -2789,8 +2801,12 @@ void VertexManagerBase::Flush()
             u32 copy_height = 0;
             if (!g_texture_cache->IsBoundEfbCopy(i, &copy_width, &copy_height))
               continue;
-            if (g_texture_cache->IsBoundCopyOf3DRenderTarget(i) && !CoversVRFrameOrtho(draw_depth))
+            if ((g_texture_cache->IsBoundCopyOf3DRenderTarget(i) &&
+                 !CoversVRFrameOrtho(draw_depth)) ||
+                g_texture_cache->IsBoundCopyOf2DPicture(i))
+            {
               break;
+            }
             const bool downscaled = copy_width * 2 <= EFB_WIDTH && copy_height * 2 <= EFB_HEIGHT;
             const auto drawn_back = [&] {
               const std::optional<MathUtil::Rectangle<int>> taken =

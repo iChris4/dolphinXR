@@ -212,6 +212,9 @@ struct TCacheEntry
   // DolphinXR: this EFB copy follows 3D draws rendered natively in a render target
   // (DetectRenderTargets): a picture from the game's camera, such as a portrait or a preview.
   bool vr_copy_of_3d_render_target = false;
+  // DolphinXR: this EFB copy follows only 2D draws rendered natively in a render target, from
+  // textures that hold no eye's view: a picture the game composed, such as a loading screen.
+  bool vr_copy_of_2d_picture = false;
   u64 id = 0;
   u32 content_semaphore = 0;  // Counts up
 
@@ -423,6 +426,19 @@ public:
   void NoteVRRenderTarget3DDraw() { m_vr_render_target_3d_drawn = true; }
   // Whether the texture bound to a stage is an EFB copy of such a picture.
   bool IsBoundCopyOf3DRenderTarget(u32 stage) const;
+  // VR: a 2D draw was rendered natively in a render target. eye_view: it sampled the eyes' views
+  // (a bloom pass), and the next EFB copy is not a flat picture.
+  void NoteVRRenderTarget2DDraw(bool eye_view)
+  {
+    m_vr_render_target_2d_drawn = true;
+    m_vr_render_target_eye_view |= eye_view;
+  }
+  // Whether the texture bound to a stage holds the eyes' views: a copy with an eye in each layer,
+  // not one of a picture rendered natively.
+  bool IsBoundEyeViewCopy(u32 stage) const;
+  // Whether the texture bound to a stage is an EFB copy of a picture composed in 2D in a render
+  // target (NoteVRRenderTarget2DDraw), without 3D draws.
+  bool IsBoundCopyOf2DPicture(u32 stage) const;
   // Where the texture bound to a stage comes from, for the VR agent's captures (a VR patch can
   // then change the texture in emulated RAM).
   struct BoundTextureSource
@@ -714,6 +730,10 @@ private:
   u32 m_xfb_copy_count = 1;
   // VR: a 3D draw was rendered natively in a render target since the last EFB copy.
   bool m_vr_render_target_3d_drawn = false;
+  // VR: a 2D draw was rendered natively in a render target since the last EFB copy, and one of
+  // them sampled the eyes' views.
+  bool m_vr_render_target_2d_drawn = false;
+  bool m_vr_render_target_eye_view = false;
 
   // VR sessions: the game's last XFB copies, for a present that runs after the next frame's
   // first copies (dual core, with the video thread behind the CPU). Some games make those over
