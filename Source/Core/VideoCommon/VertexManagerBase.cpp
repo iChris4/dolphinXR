@@ -2789,6 +2789,22 @@ void VertexManagerBase::Flush()
             geometry_shader_manager.vr_stereo_override = 0.0f;
         }
 
+        // A logic op that reads the EFB (And, Or, Xor...), by an ortho draw over the whole frame,
+        // changes the frame's pixels in place: the game masks or sets bits of its frame for the
+        // effects it makes from copies of it. On the virtual screen it changed them only inside
+        // the screen's rectangle, and those effects were lost or cut at its edges (Resident Evil
+        // Code: Veronica X's light cones and blob shadows): draw it in both eye layers.
+        if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
+            g_ActiveConfig.vr_virtual_screen && !hunter_skip && !elements_skip && !texmgr_skip &&
+            std::isnan(geometry_shader_manager.vr_stereo_override) &&
+            xfmem.projection.type != ProjectionType::Perspective &&
+            (bpmem.blendmode.color_update || bpmem.blendmode.alpha_update) &&
+            !bpmem.blendmode.blend_enable && bpmem.blendmode.logic_op_enable)
+        {
+          if (VR::LogicOpReadsEfb(bpmem.blendmode.logic_mode) && CoversVRFrameOrtho(draw_depth))
+            geometry_shader_manager.vr_stereo_override = 0.0f;
+        }
+
         // Exact virtual-screen depth: swap in the depth-exporting PS variant for draws that land
         // on the VR virtual screen (Screen/HeadLocked overrides and natural ortho draws). The PS
         // then writes the game's flat-screen depth from the flat-interpolated VS capture,

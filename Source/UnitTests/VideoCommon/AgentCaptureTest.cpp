@@ -7,6 +7,7 @@
 #include <limits>
 #include <vector>
 
+#include "VideoCommon/BPMemory.h"
 #include "VideoCommon/VR/AgentCapture.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 
@@ -377,6 +378,12 @@ TEST(AgentCapture, DescribesRoutes)
   EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto destination alpha)");
   draw.color_update = true;
   EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
+  draw.logic_op = true;
+  draw.logic_mode = static_cast<u8>(LogicOp::Or);
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto logic op)");
+  draw.logic_mode = static_cast<u8>(LogicOp::Copy);
+  EXPECT_EQ(DescribeRoute(draw), "fullscreen (auto EFB effect)");
+  draw.logic_op = false;
   draw.handling = 2;
   EXPECT_EQ(DescribeRoute(draw), "fullscreen");
   draw.stereo_override = -2.0f;

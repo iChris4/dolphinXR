@@ -738,6 +738,12 @@ bool CoversEfbRect(const std::array<float, 4>& ndc_box, const Viewport& viewport
   return true;
 }
 
+bool LogicOpReadsEfb(LogicOp op)
+{
+  return op != LogicOp::Clear && op != LogicOp::Copy && op != LogicOp::CopyInverted &&
+         op != LogicOp::Set;
+}
+
 float CalculateVRPaneReferenceW(float model_origin_view_z, float projection_z, float projection_w)
 {
   if (std::isfinite(model_origin_view_z) && model_origin_view_z < -1.0e-4f)

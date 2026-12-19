@@ -16,9 +16,11 @@
 #include <array>
 #include <optional>
 
+#include "Common/CommonTypes.h"
 #include "Common/MathUtil.h"
 
 struct Viewport;
+enum class LogicOp : u32;
 
 namespace VR
 {
@@ -261,6 +263,10 @@ std::array<float, 4> GetVRDrawEfbRect(const std::array<float, 4>& ndc_box, const
 bool CoversEfbRect(const std::array<float, 4>& ndc_box, const Viewport& viewport, int scissor_left,
                    int scissor_top, int scissor_right, int scissor_bottom, int x_off, int y_off,
                    const MathUtil::Rectangle<int>& rect);
+
+// Whether a logic op combines the draw with the EFB's pixels (And, Or, Xor...), rather than
+// replacing them (Copy, Clear...). Such a draw over the whole frame changes the frame in place.
+bool LogicOpReadsEfb(LogicOp op);
 
 // Reference clip W for the perspective Screen Pane 3D transform. Most draws expose their model
 // origin through the current position matrix. Skinned/per-vertex-matrix draws do not, so use the
