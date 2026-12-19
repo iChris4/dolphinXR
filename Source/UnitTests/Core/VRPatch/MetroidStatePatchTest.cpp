@@ -1010,8 +1010,8 @@ TEST(CorruptionStickTurnPatch, JumpsWithTheRightThumbstickUp)
 
 // PrimedGun's fire (on by default): while playing, the right trigger presses A (bombs in the morph
 // ball), which is otherwise the user's (held released when the map button is right A), and B is
-// held released but for the jump (the stock profiles put B on the trigger); on the map both are the
-// user's.
+// held released but for the jump and the boost ball (the stock profiles put B on the trigger); on
+// the map both are the user's.
 TEST(CorruptionStickTurnPatch, FiresWithTheRightTrigger)
 {
   TurnGame game;
@@ -1049,12 +1049,17 @@ TEST(CorruptionStickTurnPatch, FiresWithTheRightTrigger)
   frame();
   EXPECT_EQ(Held(script, "B"), 1.0);
   hand.thumbstick_y = 0.0f;
-  // The morph ball: the trigger drops bombs.
+  // The morph ball: the trigger drops bombs, the thumbstick's up charges the boost.
   game.SetBall(1);
   hand.trigger = 1.0f;
   frame();
   EXPECT_EQ(Held(script, "A"), 1.0);
   EXPECT_EQ(Held(script, "B"), 0.0);
+  hand.thumbstick_y = 1.0f;
+  frame();
+  EXPECT_EQ(Held(script, "A"), 1.0);
+  EXPECT_EQ(Held(script, "B"), 1.0);
+  hand.thumbstick_y = 0.0f;
   game.SetBall(0);
   game.SetMenu(1);
   frame();
@@ -1105,20 +1110,21 @@ TEST(CorruptionStickTurnPatch, FiresMissilesWithAButton)
 }
 
 // The screw attack is a morph ball state for the game (its screw state, the word after the ball
-// state, not 0): the right thumbstick's up jumps (B) there too, to chain it; in the morph ball, B
-// stays released (the fire option, on by default).
+// state, not 0): the right thumbstick's up jumps (B) there too, to chain it. Without the fire
+// option, the morph ball's B is the user's.
 TEST(CorruptionStickTurnPatch, JumpsInTheScrewAttack)
 {
   TurnGame game;
   PatchScript script("stick-turn");
   ASSERT_TRUE(script.Load(ReadTurnPatch(), game.env)) << script.Error();
   ASSERT_TRUE(script.Call(Hook::OnLoad, game.env)) << script.Error();
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 0));
   const auto frame = [&] { ASSERT_TRUE(script.Call(Hook::OnFrame, game.env)) << script.Error(); };
   game.input.hands[1].thumbstick_y = 1.0f;
 
   game.SetBall(1);
   frame();
-  EXPECT_EQ(Held(script, "B"), 0.0);
+  EXPECT_EQ(Held(script, "B"), -1.0);
   game.memory.Set32(CORRUPTION_PLAYER + 0x35C, 1);
   game.SetCamera(0);
   frame();
@@ -1126,7 +1132,52 @@ TEST(CorruptionStickTurnPatch, JumpsInTheScrewAttack)
   EXPECT_EQ(Held(script, "1"), 0.0);
   game.input.hands[1].thumbstick_y = 0.0f;
   frame();
+  EXPECT_EQ(Held(script, "B"), -1.0);
+}
+
+// The boost ball (Wii Remote B held, then let go, in the morph ball): with the jump and the fire
+// options (on by default) the trigger is A, the bombs, so the thumbstick's up holds B, as for the
+// jump, and 1 stays released. With the jump alone, B is the user's (the trigger); with the fire
+// alone, B has no button (as for the jump); on the map it is the user's.
+TEST(CorruptionStickTurnPatch, BoostsInTheMorphBall)
+{
+  TurnGame game;
+  PatchScript script("stick-turn");
+  ASSERT_TRUE(script.Load(ReadTurnPatch(), game.env)) << script.Error();
+  ASSERT_TRUE(script.Call(Hook::OnLoad, game.env)) << script.Error();
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("map_button"), 0));
+  const auto frame = [&] { ASSERT_TRUE(script.Call(Hook::OnFrame, game.env)) << script.Error(); };
+  HandInput& hand = game.input.hands[1];
+  game.SetBall(1);
+
+  hand.thumbstick_y = 1.0f;
+  frame();
+  EXPECT_EQ(Held(script, "B"), 1.0);
+  EXPECT_EQ(Held(script, "1"), 0.0);
+  hand.thumbstick_y = 0.5f;
+  frame();
+  EXPECT_EQ(Held(script, "B"), 1.0);
+  hand.thumbstick_y = 0.3f;
+  frame();
   EXPECT_EQ(Held(script, "B"), 0.0);
+
+  hand.thumbstick_y = 1.0f;
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 0));
+  frame();
+  EXPECT_EQ(Held(script, "B"), -1.0);
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 1));
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("jump"), 0));
+  frame();
+  EXPECT_EQ(Held(script, "B"), 0.0);
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("jump"), 1));
+  game.SetMenu(1);
+  frame();
+  EXPECT_EQ(Held(script, "B"), -1.0);
+  game.SetMenu(0);
+  frame();
+  EXPECT_EQ(Held(script, "B"), 1.0);
+  ASSERT_TRUE(script.Call(Hook::OnUnload, game.env)) << script.Error();
+  EXPECT_TRUE(script.GetPadHolds().empty());
 }
 
 // ---- Metroid Prime Trilogy ----
@@ -2054,8 +2105,8 @@ TEST(TrilogyStickTurnPatch, JumpsWithTheRightThumbstickUp)
 }
 
 // The screw attack in Echoes and Corruption, a morph ball state for the game (the screw state, the
-// word after the ball state, not 0): the right thumbstick's up jumps there too, to chain it. In
-// the morph ball, B stays released (the fire option, on by default); Prime has no screw attack.
+// word after the ball state, not 0): the right thumbstick's up jumps there too, to chain it.
+// Without the fire option, the morph ball's B is the user's; Prime has no screw attack.
 TEST(TrilogyStickTurnPatch, JumpsInTheScrewAttack)
 {
   TrilogyTurnGame game;
@@ -2063,12 +2114,13 @@ TEST(TrilogyStickTurnPatch, JumpsInTheScrewAttack)
   PatchScript script("stick-turn");
   ASSERT_TRUE(script.Load(ReadTrilogyTurnPatch(), game.env)) << script.Error();
   ASSERT_TRUE(script.Call(Hook::OnLoad, game.env)) << script.Error();
+  ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 0));
   const auto frame = [&] { ASSERT_TRUE(script.Call(Hook::OnFrame, game.env)) << script.Error(); };
   game.input.hands[1].thumbstick_y = 1.0f;
 
   game.Set(game.ball, 1);
   frame();
-  EXPECT_EQ(Held(script, "B"), 0.0);
+  EXPECT_EQ(Held(script, "B"), -1.0);
   game.Set(game.ball, 0);
   for (const auto run : {&TrilogyGame::RunEchoes, &TrilogyGame::RunCorruption})
   {
@@ -2076,13 +2128,46 @@ TEST(TrilogyStickTurnPatch, JumpsInTheScrewAttack)
     (game.*run)();
     game.Set(game.ball, 2);
     frame();
-    EXPECT_EQ(Held(script, "B"), 0.0);
+    EXPECT_EQ(Held(script, "B"), -1.0);
     game.Set(game.ball + 4, 1);
     game.Set(game.camera, 4);
     frame();
     EXPECT_EQ(Held(script, "B"), 1.0);
     game.Set(game.ball, 0);
     game.Set(game.ball + 4, 0);
+  }
+}
+
+// The boost ball in the three games: in the morph ball, with the jump and the fire options (on by
+// default), the thumbstick's up holds B; without the fire option, B is the user's.
+TEST(TrilogyStickTurnPatch, BoostsInTheMorphBall)
+{
+  TrilogyTurnGame game;
+  PatchScript script("stick-turn");
+  ASSERT_TRUE(script.Load(ReadTrilogyTurnPatch(), game.env)) << script.Error();
+  ASSERT_TRUE(script.Call(Hook::OnLoad, game.env)) << script.Error();
+  const auto frame = [&] { ASSERT_TRUE(script.Call(Hook::OnFrame, game.env)) << script.Error(); };
+  HandInput& hand = game.input.hands[1];
+  for (const auto run :
+       {&TrilogyGame::RunPrime, &TrilogyGame::RunEchoes, &TrilogyGame::RunCorruption})
+  {
+    game.Leave();
+    (game.*run)();
+    game.Set(game.ball, 1);
+    hand.thumbstick_y = 1.0f;
+    frame();
+    EXPECT_EQ(Held(script, "B"), 1.0);
+    hand.thumbstick_y = 0.0f;
+    frame();
+    EXPECT_EQ(Held(script, "B"), 0.0);
+    hand.thumbstick_y = 1.0f;
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 0));
+    frame();
+    EXPECT_EQ(Held(script, "B"), -1.0);
+    ASSERT_TRUE(script.SetSettingValue(*script.GetManifest().FindSetting("fire"), 1));
+    hand.thumbstick_y = 0.0f;
+    frame();
+    game.Set(game.ball, 0);
   }
 }
 

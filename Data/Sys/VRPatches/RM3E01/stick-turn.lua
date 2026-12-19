@@ -41,6 +41,8 @@
 -- playing (also in the morph ball: bombs), the right trigger presses the Wii Remote's A, which is
 -- otherwise the user's (Echoes' scan descriptions close with it) unless a setting gives the right A
 -- to another button; B is held released but for the jump: the stock profiles put B on the trigger.
+-- With both, the thumbstick's up also holds B in the morph ball: the boost ball (hold, then let
+-- go), which the trigger no longer reaches. With the jump alone, the morph ball's B is the user's.
 -- Missiles: the D-pad's down, which the stock profiles leave unbound, follows a button (setting)
 -- while playing; a setting above that chose the same button then holds its Wii Remote button
 -- released. On the maps, the pause screens and the menus, the buttons are the user's.
@@ -53,7 +55,7 @@ local BUTTONS = {"Keep my bindings", "Right grip", "Right B", "Right thumbstick 
 patch = {
   title = "Modern controls",
   author = "DolphinXR",
-  version = "1.3",
+  version = "1.4",
   description = "Turns left and right with the right thumbstick instead of pointing at the edges "
     .. "of the screen, and keeps the view level (look up and down with your head): pointing at "
     .. "the top or bottom edge tilts the game's camera, which moves the pointer's screen instead "
@@ -86,12 +88,14 @@ patch = {
      options = BUTTONS, default = 2},
     {name = "jump", label = "Jump with the right thumbstick up", type = "bool", default = true,
      description = "In first person and in the screw attack, pushing the right thumbstick up "
-       .. "jumps (Wii Remote B), as in PrimedGun. The morph ball, the maps and the menus keep "
-       .. "your binding of B."},
+       .. "jumps (Wii Remote B), as in PrimedGun. With the fire option below, it also charges "
+       .. "the morph ball's boost (hold, then let go). The maps and the menus keep your binding "
+       .. "of B."},
     {name = "fire", label = "Fire with the right trigger", type = "bool", default = true,
      description = "While playing, the right trigger also fires and drops bombs (Wii Remote A), as "
-       .. "in PrimedGun. B is then only the jump above (the stock profiles put B on the "
-       .. "trigger): use both. The maps and the menus keep your bindings."},
+       .. "in PrimedGun. B is then only on the thumbstick's up above, the jump and the boost "
+       .. "ball (the stock profiles put B on the trigger): use both. The maps and the menus keep "
+       .. "your bindings."},
     {name = "map_button", label = "Map (Wii Remote 1)", type = "choice", options = BUTTONS,
      default = 5,
      description = "Held to open the map while playing. With the jump above, the thumbstick's "
@@ -374,9 +378,13 @@ function on_frame()
   if not vr.menu_open() then
     raw_x, raw_y = vr.axis("right", "thumbstick_x") or 0, vr.axis("right", "thumbstick_y") or 0
   end
-  local first_person = u32(player + PLAYER_CAMERA) == 1 and u32(player + PLAYER_BALL) == 0
+  local ball = u32(player + PLAYER_BALL) or 0
+  local first_person = u32(player + PLAYER_CAMERA) == 1 and ball == 0
   local screw = u32(player + PLAYER_SCREW)
-  local jump = settings.jump and playing and (first_person or (screw or 0) ~= 0) and
+  -- In the morph ball B is the boost: the thumbstick's up while the fire option keeps the
+  -- trigger's B released.
+  local jump = settings.jump and playing and
+               (first_person or (screw or 0) ~= 0 or (settings.fire and ball ~= 0)) and
                not vr.menu_open()
   drive_map_pause(playing, playing and x ~= 0 and math.abs(raw_x) >= math.abs(raw_y), jump)
   drive_fire_jump(jump, settings.fire and playing and not vr.menu_open(), raw_y)

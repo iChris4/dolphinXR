@@ -40,6 +40,8 @@
 -- playing (also in the morph ball: bombs), the right trigger presses the Wii Remote's A, which is
 -- otherwise the user's (Echoes' scan descriptions close with it) unless a setting gives the right A
 -- to another button; B is held released but for the jump: the stock profiles put B on the trigger.
+-- With both, the thumbstick's up also holds B in the morph ball: the boost ball (hold, then let
+-- go), which the trigger no longer reaches. With the jump alone, the morph ball's B is the user's.
 -- Missiles: the D-pad's down, which the stock profiles leave unbound, follows a button (setting)
 -- while playing; a setting above that chose the same button then holds its Wii Remote button
 -- released. On the maps, the pause screens and the menus, the buttons are the user's.
@@ -52,7 +54,7 @@ local BUTTONS = {"Keep my bindings", "Right grip", "Right B", "Right thumbstick 
 patch = {
   title = "Modern controls",
   author = "DolphinXR",
-  version = "1.2",
+  version = "1.3",
   description = "Turns left and right with the right thumbstick instead of pointing at the edges "
     .. "of the screen, and keeps the view level (look up and down with your head): pointing at "
     .. "the top or bottom edge tilts the game's camera, which moves the pointer's screen instead "
@@ -84,12 +86,14 @@ patch = {
        .. "Corruption."},
     {name = "jump", label = "Jump with the right thumbstick up", type = "bool", default = true,
      description = "In first person and in the screw attack, pushing the right thumbstick up "
-       .. "jumps (Wii Remote B), as in PrimedGun. The morph ball, the maps and the menus keep "
-       .. "your binding of B."},
+       .. "jumps (Wii Remote B), as in PrimedGun. With the fire option below, it also charges "
+       .. "the morph ball's boost (hold, then let go). The maps and the menus keep your binding "
+       .. "of B."},
     {name = "fire", label = "Fire with the right trigger", type = "bool", default = true,
      description = "While playing, the right trigger also fires and drops bombs (Wii Remote A), as "
-       .. "in PrimedGun. B is then only the jump above (the stock profiles put B on the "
-       .. "trigger): use both. The maps and the menus keep your bindings."},
+       .. "in PrimedGun. B is then only on the thumbstick's up above, the jump and the boost "
+       .. "ball (the stock profiles put B on the trigger): use both. The maps and the menus keep "
+       .. "your bindings."},
     {name = "map_button", label = "Map (Wii Remote 1)", type = "choice", options = BUTTONS,
      default = 5,
      description = "Held to open the map while playing. With the jump above, the thumbstick's "
@@ -120,15 +124,15 @@ end
 -- metroid-state.lua), the control mapper's function with a word of its code and the register of
 -- the control number (r3 is the mapper), the player's mapper, the controls. state() returns the
 -- player (nil when there is none), whether it plays (no map, pause screen or dialog) and whether
--- it is in first person; camera() the camera's transform (3x4, row-major, world space); screw
--- the player's screw attack state (PrimeHack's screw_state: not 0 while screw attacking, a
--- morph ball state for the game).
+-- it is in first person; camera() the camera's transform (3x4, row-major, world space); ball the
+-- player's morph ball state (0: not morphed); screw the player's screw attack state (PrimeHack's
+-- screw_state: not 0 while screw attacking, a morph ball state for the game).
 local GAMES = {
   {
     name = "Metroid Prime",
     hook = 0x8018BC74, original = 0x387904B0, after = 0x38810380,
     mapper = 0x80075F68, check = {0x14, 0xC3E28944}, control = "r4",
-    player_mapper = 0xA40, left = 3, right = 4, up = 9, down = 0xA,
+    player_mapper = 0xA40, left = 3, right = 4, up = 9, down = 0xA, ball = 0x2F4,
     state = function()
       local player = mem.ptr(0x804BF420 + 0x84C)
       if not player then return nil end
@@ -143,7 +147,7 @@ local GAMES = {
     name = "Metroid Prime 2: Echoes",
     hook = 0x8018ACB0, original = 0xC00102A0, after = 0x387C03B0,
     mapper = 0x8006FE1C, check = {0x18, 0x48248589}, control = "r5",
-    player_mapper = 0x13BC, left = 3, right = 4, up = 9, down = 0xA, screw = 0x37C,
+    player_mapper = 0x13BC, left = 3, right = 4, up = 9, down = 0xA, ball = 0x378, screw = 0x37C,
     state = function()
       local player = mem.ptr(0x804E72E8 + 0x14F4)
       if not player then return nil end
@@ -159,7 +163,8 @@ local GAMES = {
     name = "Metroid Prime 3: Corruption",
     hook = 0x80183C28, original = 0xC0010208, after = 0x7F83E378,
     mapper = 0x800618B0, check = {0x14, 0xC3E288C4}, control = "r4",
-    player_mapper = 0x35D8, left = 2, right = 3, up = 0x37, down = 0x38, screw = 0x35C,
+    player_mapper = 0x35D8, left = 2, right = 3, up = 0x37, down = 0x38, ball = 0x358,
+    screw = 0x35C,
     -- The look pitch (radians, + up): written 0 on the map, the pause screens and the dialogs.
     level_pitch = 0x784,
     state = function()
@@ -472,7 +477,11 @@ function on_frame()
     raw_x, raw_y = vr.axis("right", "thumbstick_x") or 0, vr.axis("right", "thumbstick_y") or 0
   end
   local screw = g.screw and mem.u32(player + g.screw)
-  local jump = settings.jump and playing and (first_person or (screw or 0) ~= 0) and
+  local ball = mem.u32(player + g.ball) or 0
+  -- In the morph ball B is the boost: the thumbstick's up while the fire option keeps the
+  -- trigger's B released.
+  local jump = settings.jump and playing and
+               (first_person or (screw or 0) ~= 0 or (settings.fire and ball ~= 0)) and
                not vr.menu_open()
   drive_map_pause(playing, playing and x ~= 0 and math.abs(raw_x) >= math.abs(raw_y), jump)
   drive_fire_jump(jump, settings.fire and playing and not vr.menu_open(), raw_y)
