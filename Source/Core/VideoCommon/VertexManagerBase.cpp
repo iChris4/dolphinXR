@@ -1327,25 +1327,43 @@ static bool IsVRWorldRoute(const GeometryShaderManager& geometry_shader_manager)
             viewport_class == VR::VRViewportClass::Offscreen));
 }
 
-// Whether the orthographic draw being flushed covers the whole displayed frame (VR::CoversVRFrame),
-// from its vertices (a few for such a draw).
-static bool CoversVRFrameOrtho(const DrawDepthSource& draw_depth)
+// The NDC box {left, right, bottom, top} of the orthographic draw being flushed, from its vertices
+// (a few for such a draw).
+static std::optional<std::array<float, 4>> GetOrthoNdcBox(const DrawDepthSource& draw_depth)
 {
-  const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
-  if (!frame.valid)
-    return false;
   const DrawViewBounds& bounds = draw_depth.GetViewBounds();
   if (!bounds.valid)
-    return false;
+    return std::nullopt;
   const float* p = xfmem.projection.rawProjection.data();
   const float x0 = p[0] * bounds.min[0] + p[1];
   const float x1 = p[0] * bounds.max[0] + p[1];
   const float y0 = p[2] * bounds.min[1] + p[3];
   const float y1 = p[2] * bounds.max[1] + p[3];
-  return VR::CoversVRFrame({std::min(x0, x1), std::max(x0, x1), std::min(y0, y1), std::max(y0, y1)},
-                           xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y, bpmem.scissorBR.x,
-                           bpmem.scissorBR.y, bpmem.scissorOffset.x << 1,
-                           bpmem.scissorOffset.y << 1, frame);
+  return std::array<float, 4>{std::min(x0, x1), std::max(x0, x1), std::min(y0, y1),
+                              std::max(y0, y1)};
+}
+
+// Whether the orthographic draw being flushed covers the whole displayed frame (VR::CoversVRFrame).
+static bool CoversVRFrameOrtho(const DrawDepthSource& draw_depth)
+{
+  const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
+  if (!frame.valid)
+    return false;
+  const std::optional<std::array<float, 4>> box = GetOrthoNdcBox(draw_depth);
+  return box && VR::CoversVRFrame(*box, xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y,
+                                  bpmem.scissorBR.x, bpmem.scissorBR.y, bpmem.scissorOffset.x << 1,
+                                  bpmem.scissorOffset.y << 1, frame);
+}
+
+// Whether the orthographic draw being flushed covers exactly the EFB rectangle `rect`
+// (VR::CoversEfbRect).
+static bool CoversEfbRectOrtho(const DrawDepthSource& draw_depth,
+                               const MathUtil::Rectangle<int>& rect)
+{
+  const std::optional<std::array<float, 4>> box = GetOrthoNdcBox(draw_depth);
+  return box && VR::CoversEfbRect(*box, xfmem.viewport, bpmem.scissorTL.x, bpmem.scissorTL.y,
+                                  bpmem.scissorBR.x, bpmem.scissorBR.y, bpmem.scissorOffset.x << 1,
+                                  bpmem.scissorOffset.y << 1, rect);
 }
 
 // Whether the perspective quad being flushed faces the camera, at one depth, and covers the whole
@@ -2701,6 +2719,10 @@ void VertexManagerBase::Flush()
         // instead (same as a manual Fullscreen override). Downscaled copies are effect
         // buffers by construction; full-resolution copies qualify only when blended over the
         // scene, so opaque frozen-frame quads (pause-menu backgrounds) stay on the screen.
+        // An opaque copy drawn back over the rectangle it was taken from, in the frame it was
+        // taken in, puts back what was there: natively it is the same picture, while on the
+        // screen it shrank each eye's whole view into the screen (Wii Sports' Mii select screen
+        // takes its panel with a clear and draws it back, for its Miis' depth).
         if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
             g_ActiveConfig.vr_virtual_screen && g_ActiveConfig.vr_auto_native_efb_effects &&
             !hunter_skip && !elements_skip && !texmgr_skip &&
@@ -2715,7 +2737,12 @@ void VertexManagerBase::Flush()
             if (!g_texture_cache->IsBoundEfbCopy(i, &copy_width, &copy_height))
               continue;
             const bool downscaled = copy_width * 2 <= EFB_WIDTH && copy_height * 2 <= EFB_HEIGHT;
-            if (downscaled || blend_active)
+            const auto drawn_back = [&] {
+              const std::optional<MathUtil::Rectangle<int>> taken =
+                  g_texture_cache->GetBoundEfbCopyOfThisFrame(i);
+              return taken && CoversEfbRectOrtho(draw_depth, *taken);
+            };
+            if (downscaled || blend_active || drawn_back())
             {
               geometry_shader_manager.vr_stereo_override = 0.0f;
               break;

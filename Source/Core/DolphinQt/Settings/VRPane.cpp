@@ -423,7 +423,8 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "screen. Detected draws render natively over each eye instead, exactly as if they had "
          "a manual Fullscreen override.<br><br>"
          "Genuine 2D content that samples a frame copy opaquely (e.g. a frozen pause-menu "
-         "background) stays on the virtual screen. Disable this if a game's 2D element is "
+         "background) stays on the virtual screen, unless the game draws the copy back where it "
+         "took it, in the same frame, to restore it. Disable this if a game's 2D element is "
          "misdetected and leaves the screen."));
   virtual_screen_layout->addWidget(m_auto_native_efb_effects, 2, 0, 1, 3);
 

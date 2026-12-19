@@ -462,6 +462,34 @@ TEST(VRFrameRegion, CoversTheFrame)
   EXPECT_FALSE(VR::CoversVRFrame(whole, screen, 342, 342, 981, 821, 342, 342, {}));
 }
 
+TEST(VRFrameRegion, CoversTheRectangleOfACopy)
+{
+  // Wii Sports' Mii select screen takes EFB 38,0 564x456 and draws it back over its whole ortho
+  // width, in a 564x456 viewport at 380,342 cut by the scissor 380,342 - 943,797.
+  const MathUtil::Rectangle<int> taken{38, 0, 602, 456};
+  const Viewport panel = MakeViewport(380, 342, 564, 456);
+  const std::array<float, 4> whole{-1.0f, 1.0f, -1.0f, 1.0f};
+  EXPECT_TRUE(VR::CoversEfbRect(whole, panel, 380, 342, 943, 797, 342, 342, taken));
+  const auto [left, top, right, bottom] =
+      VR::GetVRDrawEfbRect(whole, panel, 380, 342, 943, 797, 342, 342);
+  EXPECT_FLOAT_EQ(left, 38.0f);
+  EXPECT_FLOAT_EQ(top, 0.0f);
+  EXPECT_FLOAT_EQ(right, 602.0f);
+  EXPECT_FLOAT_EQ(bottom, 456.0f);
+  // Drawn wider, the scissor cuts it to the rectangle.
+  EXPECT_TRUE(
+      VR::CoversEfbRect({-1.2f, 1.2f, -1.0f, 1.0f}, panel, 380, 342, 943, 797, 342, 342, taken));
+
+  // Over the whole frame (a frozen picture stretched over the screen), or over half of the
+  // rectangle: not drawn back.
+  EXPECT_FALSE(VR::CoversEfbRect(whole, MakeViewport(342, 342, 640, 456), 342, 342, 981, 797, 342,
+                                 342, taken));
+  EXPECT_FALSE(
+      VR::CoversEfbRect({-1.0f, 0.0f, -1.0f, 1.0f}, panel, 380, 342, 943, 797, 342, 342, taken));
+  // An empty rectangle is never covered.
+  EXPECT_FALSE(VR::CoversEfbRect(whole, panel, 380, 342, 943, 797, 342, 342, {}));
+}
+
 TEST(VRFrameRegion, ScreenPaneReferenceUsesProjectionForPerVertexMatrixDraws)
 {
   EXPECT_FLOAT_EQ(VR::CalculateVRPaneReferenceW(-25.0f, 0.5f, 10.0f), 25.0f);

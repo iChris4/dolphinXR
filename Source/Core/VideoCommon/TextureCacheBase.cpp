@@ -1530,6 +1530,21 @@ bool TextureCacheBase::IsBoundEfbCopy(u32 stage, u32* native_width, u32* native_
   return true;
 }
 
+std::optional<MathUtil::Rectangle<int>>
+TextureCacheBase::GetBoundEfbCopyOfThisFrame(u32 stage) const
+{
+  if (stage >= m_bound_textures.size() || !m_bound_textures[stage])
+    return std::nullopt;
+
+  const RcTcacheEntry& entry = m_bound_textures[stage];
+  if (!entry->is_efb_copy || entry->is_xfb_copy || entry->vr_mono_layers ||
+      entry->GetNumLayers() < 2 || entry->vr_copy_xfb_count != m_xfb_copy_count)
+  {
+    return std::nullopt;
+  }
+  return entry->vr_copy_src_rect;
+}
+
 std::optional<std::array<std::array<int, 2>, 2>> TextureCacheBase::ApplyVRPerEyeCopy(u32 stage)
 {
   if (stage >= m_bound_textures.size() || !m_bound_textures[stage])
@@ -2891,6 +2906,9 @@ void TextureCacheBase::CopyRenderTargetToTexture(FramebufferCopyResolvedData& re
   if (VideoCommon::IsGPUDeviceLost()) [[unlikely]]
     return;
 
+  if (resolved_data.is_xfb)
+    ++m_xfb_copy_count;
+
   // Emulation methods:
   //
   // - EFB to RAM:
@@ -4239,6 +4257,8 @@ RcTcacheEntry TextureCacheBase::SetupCopyEntry(FramebufferManager* frame_buffer_
     else
     {
       entry->SetEfbCopy(resolved_data.source_data.dest_stride);
+      entry->vr_copy_src_rect = resolved_data.source_data.src_rect;
+      entry->vr_copy_xfb_count = m_xfb_copy_count;
     }
     entry->may_have_overlapping_textures = false;
     entry->is_custom_tex = false;

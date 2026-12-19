@@ -250,6 +250,18 @@ bool CoversVRFrame(const std::array<float, 4>& ndc_box, const Viewport& viewport
                    int scissor_top, int scissor_right, int scissor_bottom, int x_off, int y_off,
                    const VRFrameRegion& frame);
 
+// Where such a draw lands in the EFB: {left, top, right, bottom} in native EFB pixels, cut by its
+// scissor.
+std::array<float, 4> GetVRDrawEfbRect(const std::array<float, 4>& ndc_box, const Viewport& viewport,
+                                      int scissor_left, int scissor_top, int scissor_right,
+                                      int scissor_bottom, int x_off, int y_off);
+
+// Whether such a draw covers the EFB rectangle `rect` (native pixels) and nothing more, to a pixel
+// on each edge: an EFB copy drawn back over the rectangle it was taken from.
+bool CoversEfbRect(const std::array<float, 4>& ndc_box, const Viewport& viewport, int scissor_left,
+                   int scissor_top, int scissor_right, int scissor_bottom, int x_off, int y_off,
+                   const MathUtil::Rectangle<int>& rect);
+
 // Reference clip W for the perspective Screen Pane 3D transform. Most draws expose their model
 // origin through the current position matrix. Skinned/per-vertex-matrix draws do not, so use the
 // geometric centre of the projection's near/far range as a stable positive fallback.
