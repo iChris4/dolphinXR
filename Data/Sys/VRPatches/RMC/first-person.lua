@@ -46,8 +46,9 @@
 --   turn: ScnMdl + 0x100 their number, + 0x101 the current one, + 0x102 the matrices), r5 the
 --   world matrices they come from, r7 their number, r8 the camera (a copy on the stack). The game
 --   poses the driver's model from its animation just before, and reads and writes its world
---   matrices at other times: a pose to hold goes in the patch's own memory. Every driver has 15
---   matrices.
+--   matrices at other times: a pose to hold goes in the patch's own memory. The drivers have 15
+--   to 20 matrices (one per bone, Rosalina's 19 with a blend of leg bones), Peach and Daisy the
+--   most: their head has two hair bones (d_hair, p_hair).
 -- - 802BBAB4: g3d's camera state: + 2 the bank (u16), the race camera's world -> view matrix at
 --   + bank + 0x34, written as the frame is drawn: at the interrupt it is the frame before's, by
 --   a frame of the chase camera's motion behind. The view cave copies the camera of the
@@ -63,13 +64,14 @@
 patch = {
   title = "First-person cockpit",
   author = "DolphinXR",
-  version = "1.1",
+  version = "1.2",
   description = "With Camera Anchor on, the VR camera is at your driver's eyes, behind the wheel, "
     .. "at life size; it follows the kart, not the game's camera. The right thumbstick click "
     .. "switches to the game's camera for the race. For Mario Kart Wii PAL and NTSC-U.",
   games = {"RMCP01", "RMCE01"},
-  -- The heading frame, the caves and their data, the draw's camera, the seated pose.
-  scratch = 0x6A0,
+  -- The heading frame, the caves and their data, the draw's camera, the seated pose (POSE_MAX
+  -- matrices).
+  scratch = 0x7D0,
   conflicts = {texture = {"Mario Face"}},
   settings = {
     {name = "default_camera", label = "Default camera", type = "choice",
@@ -123,23 +125,24 @@ local ROTATIONS = {"Level", "Climb", "Full"}
 local S = mem.scratch
 local HEADING = S + 0x00          -- the heading frame (12 floats)
 local ARMED = S + 0x30            -- not 0: the caves hide
+local TARGET = S + 0x34           -- where the hidden matrices go: the head's, as a byte offset
 local SLOTS = S + 0x38            -- the body's 2 models: view matrices start, end, ids 0-31, 32-63
 local SLOT_SIZE = 0x10
 local SLOT_COUNT = 2
 local FACES = S + 0x58            -- a Mii's 2 face models: the address of their view matrix
 local BODY_CAVE = S + 0x60
-local FACE_CAVE = S + 0x128
+local FACE_CAVE = S + 0x150
 -- The driver's draw: + 0 the seated pose's matrices (0: the game's pose), + 4 and + 0xC its two
 -- models' view matrix buffers (start, end), + 0x14 the kart body's matrix, + 0x18 the player's
 -- scale (3 floats), + 0x24 not 0 once the driver's view matrices were computed since the last
 -- field (the cave writes their address).
-local HOLD = S + 0x190
+local HOLD = S + 0x1B0
 local DRAWN = HOLD + 0x24
-local CAMERA = S + 0x1C0          -- the camera the driver's view matrices were computed with
+local CAMERA = S + 0x1E0          -- the camera the driver's view matrices were computed with
 local HOLD_CAMERA = CAMERA + 0x30 -- the camera times the kart's body and scale, at the draw
-local VIEW_CAVE = S + 0x220
-local POSE = S + 0x3A0            -- the seated pose: the driver's matrices in the kart body's frame
-local POSE_MAX = 16
+local VIEW_CAVE = S + 0x240
+local POSE = S + 0x380            -- the seated pose: the driver's matrices in the kart body's frame
+local POSE_MAX = 23               -- drivers have 15 to 20 (Peach and Daisy 20, Rosalina 19)
 
 local region = nil
 
@@ -253,17 +256,23 @@ end
 
 -- 80066D70: a g3d model's view matrices are done (r15 the array, r19 their number), its normal
 -- matrices too, and are about to be flushed for the GPU. For a model of SLOTS (r15 in
--- [start, end)), the matrices whose bit is set lose their rotation.
+-- [start, end)), the matrices whose bit is set lose their rotation and all take the translation
+-- of the matrix at TARGET (the head's): their vertices fall on one point. Each on its own
+-- translation, a triangle whose corners hang from three hidden bones stayed, between their
+-- origins (Peach's and Daisy's head and two hair bones: a triangle in the view).
 local function body_cave(hook)
   return scratch_base() ..
     string.format("li r11, 0x%X\n", SLOTS - S) ..
     "slot:\nlwzx r3, r12, r11\naddi r10, r11, 4\nlwzx r4, r12, r10\n" ..
     "cmplw r15, r3\nblt next\ncmplw r15, r4\nbge next\n" ..
     "addi r10, r11, 8\nlwzx r5, r12, r10\naddi r10, r11, 12\nlwzx r6, r12, r10\n" ..
+    string.format("lwz r10, 0x%X(r12)\nadd r10, r15, r10\n", TARGET - S) ..
+    "lwz r3, 12(r10)\nlwz r4, 28(r10)\nlwz r10, 44(r10)\n" ..
     "mr r7, r15\nli r8, 0\nli r9, 0\n" ..
     "id:\ncmplw r8, r19\nbge next\ncmplwi r8, 64\nbge next\ncmplwi r8, 32\nbge high\n" ..
     "srw r0, r5, r8\nb test\nhigh:\naddi r0, r8, -32\nsrw r0, r6, r0\n" ..
     "test:\nandi. r0, r0, 1\nbeq skip\n" .. zero_rotation("r7", "r9") ..
+    "stw r3, 12(r7)\nstw r4, 28(r7)\nstw r10, 44(r7)\n" ..
     "skip:\naddi r7, r7, 48\naddi r8, r8, 1\nb id\n" ..
     string.format("next:\naddi r11, r11, 0x%X\ncmplwi r11, 0x%X\nblt slot\n", SLOT_SIZE,
                   SLOTS - S + SLOT_COUNT * SLOT_SIZE) ..
@@ -395,6 +404,7 @@ local function disarm()
     end
     mem.write_u32(FACES, 0)
     mem.write_u32(FACES + 4, 0)
+    mem.write_u32(TARGET, 0)
     mem.write_u32(HOLD, 0)
   end
 end
@@ -1069,6 +1079,9 @@ function on_frame()
   if ids ~= "all" then
     lo, hi = mask_of(ids)
   end
+  -- The hidden matrices all fall on the head's origin (the whole driver too).
+  local head = model.head_id
+  mem.write_u32(TARGET, head and head < model.count and head * 48 or 0)
   -- Each model's view matrices: two sets (+ 0xF4), the model's matrices each.
   for i = 0, SLOT_COUNT - 1 do
     local scn = mem.ptr(director + 0x14 + i * 4, 0)
