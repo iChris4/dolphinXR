@@ -4417,33 +4417,52 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
   // other player's. Paired before the others, the nearest within the close reach in view space,
   // and blended there (in_view). Only previous draws the camera's motion moved past the gate are
   // looked at: none in most frames.
+  // By its mesh first, then by its material (stable) between draws whose vertices are new in each
+  // frame (a mesh the game deforms or writes again every frame): Mario Kart Wii's kart, which the
+  // chase camera holds within a unit in view space while a cannon throws both 480 units a frame
+  // (4.8 m at the cockpit patch's 100 units per meter: past the 3 m gate). Its pieces pair by
+  // their material only, and found no partner through the whole flight: in each in-between
+  // picture they stood where the frame had them in the world, the kart ahead of its driver, who
+  // was locked to the camera.
   std::vector<s32> in_view(frame.draws.size(), -1);
   {
     const TranslationGate tight{gate.base / 6.0f, gate.relative / 6.0f};
-    const auto key_of = [](const MatchEntry& e) {
-      return e.indexed ? 0 : e.geometry != 0 ? e.geometry : e.combined;
-    };
     const auto at_point = [](const Affine& m, const RetainedDraw& d,
                              const std::optional<std::array<float, 3>>& centre) {
       const Affine at = AtPivot(m, centre ? *centre : d.pivot);
       return std::array<float, 3>{at[3], at[7], at[11]};
     };
-    std::vector<std::pair<u64, u32>> moved_away;
+    const auto distance2 = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+      return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
+             (a[2] - b[2]) * (a[2] - b[2]);
+    };
+    std::vector<u32> moved;
     for (u32 p = 0; p < previous.draws.size(); ++p)
     {
       const RetainedDraw& d = previous.draws[p];
-      const u64 key = key_of(previous_entries[p]);
-      if (key == 0 || !previous_motion[p] || IsViewSpaceMesh(d))
+      if (previous_entries[p].indexed || !previous_motion[p] || IsViewSpaceMesh(d))
         continue;
       const std::optional<std::array<float, 3>>& centre = copied_centres[0][p];
       if (!gate.Allows(at_point(d.transform, d, centre),
                        at_point(previous_transforms[p], d, centre)))
       {
-        moved_away.emplace_back(key, p);
+        moved.push_back(p);
       }
     }
-    if (!moved_away.empty())
-    {
+    std::vector<bool> taken(previous.draws.size(), false);
+    // One round: the moved draws by their previous_key (0: not in this round), paired with the
+    // current draws of the same current_key closer in view space than world_reach2 (squared).
+    const auto pair_in_view = [&](const auto& previous_key, const auto& current_key,
+                                  const auto& world_reach2) {
+      std::vector<std::pair<u64, u32>> moved_away;
+      for (const u32 p : moved)
+      {
+        const u64 key = taken[p] ? 0 : previous_key(p);
+        if (key != 0)
+          moved_away.emplace_back(key, p);
+      }
+      if (moved_away.empty())
+        return;
       std::ranges::sort(moved_away);
       // Scenery the camera swept past (a field of grass clumps alike) is no part riding with the
       // camera: a mesh with more than a few such draws is left to the pairing below, which also
@@ -4465,14 +4484,14 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
         }
         moved_away.resize(kept);
       }
-      std::vector<bool> taken(previous.draws.size(), false);
       for (u32 i = 0; i < frame.draws.size(); ++i)
       {
         const RetainedDraw& d = frame.draws[i];
-        const u64 key = key_of(current_entries[i]);
+        const u64 key = in_view[i] >= 0 ? 0 : current_key(i);
         if (key == 0 || d.camera < 0 || IsViewSpaceMesh(d))
           continue;
         const std::array<float, 3> now = at_point(d.transform, d, copied_centres[1][i]);
+        const float reach2 = world_reach2(i, key);
         s32 best = -1;
         double best_distance = std::numeric_limits<double>::infinity();
         for (auto it = std::ranges::lower_bound(moved_away, std::pair<u64, u32>{key, 0});
@@ -4481,7 +4500,8 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
           const u32 p = it->second;
           const RetainedDraw& before = previous.draws[p];
           const std::optional<std::array<float, 3>>& centre = copied_centres[0][p];
-          if (taken[p] || !tight.Allows(at_point(before.transform, before, centre), now) ||
+          const std::array<float, 3> was = at_point(before.transform, before, centre);
+          if (taken[p] || !tight.Allows(was, now) || !(distance2(was, now) < reach2) ||
               gate.Allows(at_point(previous_transforms[p], before, centre), now))
           {
             continue;
@@ -4504,6 +4524,63 @@ bool MatchWithPrevious(Frame& frame, Frame& previous, const MatchOptions& option
           e->shape = e->mesh = e->form = e->place_shape = 0;
         }
       }
+    };
+    if (!moved.empty())
+    {
+      // The previous draws by material, before the first round takes its pairs out.
+      std::vector<std::pair<u64, u32>> by_material;
+      for (u32 p = 0; p < previous_entries.size(); ++p)
+      {
+        if (!previous_entries[p].indexed && previous_entries[p].stable != 0)
+          by_material.emplace_back(previous_entries[p].stable, p);
+      }
+      std::ranges::sort(by_material);
+      const auto mesh_key = [](const MatchEntry& e) -> u64 {
+        return e.indexed ? 0 : e.geometry != 0 ? e.geometry : e.combined;
+      };
+      pair_in_view([&](u32 p) { return mesh_key(previous_entries[p]); },
+                   [&](u32 i) { return mesh_key(current_entries[i]); },
+                   [](u32, u64) { return std::numeric_limits<float>::infinity(); });
+      // By material: only a draw whose vertices the other frame does not draw (a still object
+      // keeps its vertices), and closer to where it was in view space than to any look-alike
+      // where the pairing below expects the previous frame's draws. The cannon's billboards, a
+      // row of them about 450 units apart drawn again each frame, while the camera flew 495
+      // units a frame: each one was in view space 45 units from where the next one had been, and
+      // stuck to the camera in between, where it stood still in the world. The kart's front
+      // wheel, as it was thrown: its rear wheel's expected place 289 units away, inside the
+      // gate, where it was in view space under a unit.
+      std::unordered_set<u64> previous_geometry, current_geometry;
+      for (const RetainedDraw& d : previous.draws)
+        previous_geometry.insert(d.geometry_id);
+      for (const RetainedDraw& d : frame.draws)
+        current_geometry.insert(d.geometry_id);
+      const auto material_key = [](const MatchEntry& e, const RetainedDraw& d,
+                                   const std::unordered_set<u64>& other_frame) -> u64 {
+        return e.indexed || d.geometry_id == 0 || other_frame.contains(d.geometry_id) ? 0 :
+                                                                                        e.stable;
+      };
+      pair_in_view(
+          [&](u32 p) {
+            return material_key(previous_entries[p], previous.draws[p], current_geometry);
+          },
+          [&](u32 i) {
+            return material_key(current_entries[i], frame.draws[i], previous_geometry);
+          },
+          [&](u32 i, u64 key) {
+            const Affine& at = current_entries[i].transform;
+            const std::array<float, 3> now{at[3], at[7], at[11]};
+            float nearest2 = std::numeric_limits<float>::infinity();
+            for (auto it = std::ranges::lower_bound(by_material, std::pair<u64, u32>{key, 0});
+                 it != by_material.end() && it->first == key; ++it)
+            {
+              const MatchEntry& e = previous_entries[it->second];
+              const Affine& from = e.has_prediction ? e.predicted : e.transform;
+              const std::array<float, 3> expected{from[3], from[7], from[11]};
+              if (gate.Allows(expected, now))
+                nearest2 = std::min(nearest2, distance2(expected, now));
+            }
+            return nearest2;
+          });
     }
   }
   std::vector<s32> match = MatchFrames(previous_entries, current_entries, gate);
