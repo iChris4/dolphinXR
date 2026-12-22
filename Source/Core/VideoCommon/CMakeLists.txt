@@ -420,5 +420,6 @@ if(ENABLE_VR)
     VR/OpenXRMapperPage.h
     VR/OpenXRUtilityPage.h
     VR/OpenXRUtilitySession.h
+    VR/OpenXRUtilityTextures.h
   )
 endif()

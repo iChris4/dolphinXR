@@ -38,7 +38,6 @@ namespace
 constexpr float PANEL_WIDTH_METERS = 1.2f;
 constexpr float PANEL_DISTANCE_METERS = 1.25f;
 constexpr float PANEL_VERTICAL_OFFSET_METERS = -0.12f;
-constexpr float FONT_SIZE = 28.0f;
 
 // Makes `context` (and `implot_context`) current for the scope and restores the previous ones.
 // The current-context pointers are process-wide, so the caller holds the OSD's ImGui lock.
@@ -124,23 +123,7 @@ bool VRMenu::InitializeContext()
   if (!File::Exists(font_path) || !io.Fonts->AddFontFromFileTTF(font_path.c_str()))
     io.Fonts->AddFontDefault();
 
-  ImGuiStyle& style = ImGui::GetStyle();
-  ImGui::StyleColorsDark(&style);
-  style.ScaleAllSizes(2.0f);
-  style.FontSizeBase = FONT_SIZE;
-  style.WindowPadding = {24.0f, 20.0f};
-  style.FramePadding = {16.0f, 10.0f};
-  style.ItemSpacing = {16.0f, 14.0f};
-  style.ItemInnerSpacing = {12.0f, 10.0f};
-  style.FrameRounding = 10.0f;
-  style.GrabRounding = 10.0f;
-  style.GrabMinSize = 34.0f;
-  style.TabRounding = 10.0f;
-  style.ScrollbarSize = 30.0f;
-  style.ScrollbarRounding = 12.0f;
-  style.WindowRounding = 16.0f;
-  style.Colors[ImGuiCol_WindowBg] = {0.035f, 0.045f, 0.06f, 1.0f};
-  style.Colors[ImGuiCol_PopupBg] = {0.06f, 0.07f, 0.09f, 1.0f};
+  MenuWidgets::SetStyle(&ImGui::GetStyle());
 
   return m_renderer.Initialize();
 }
@@ -259,7 +242,7 @@ void VRMenu::DrawMenu(VRMenuContext& context)
   OpenXRManager* manager = g_openxr.get();
 
   // Header: title and game on the left, Recenter / Close on the right.
-  ImGui::PushFont(nullptr, FONT_SIZE * 1.3f);
+  ImGui::PushFont(nullptr, MenuWidgets::FONT_SIZE * 1.3f);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted("Dolphin VR");
   ImGui::PopFont();

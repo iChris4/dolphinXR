@@ -66,6 +66,26 @@ float StepValue(float value, const FloatRange& range, int direction)
 }
 }  // namespace
 
+void SetStyle(ImGuiStyle* style)
+{
+  ImGui::StyleColorsDark(style);
+  style->ScaleAllSizes(2.0f);
+  style->FontSizeBase = FONT_SIZE;
+  style->WindowPadding = {24.0f, 20.0f};
+  style->FramePadding = {16.0f, 10.0f};
+  style->ItemSpacing = {16.0f, 14.0f};
+  style->ItemInnerSpacing = {12.0f, 10.0f};
+  style->FrameRounding = 10.0f;
+  style->GrabRounding = 10.0f;
+  style->GrabMinSize = 34.0f;
+  style->TabRounding = 10.0f;
+  style->ScrollbarSize = 30.0f;
+  style->ScrollbarRounding = 12.0f;
+  style->WindowRounding = 16.0f;
+  style->Colors[ImGuiCol_WindowBg] = {0.035f, 0.045f, 0.06f, 1.0f};
+  style->Colors[ImGuiCol_PopupBg] = {0.06f, 0.07f, 0.09f, 1.0f};
+}
+
 void SectionHeader(const char* text)
 {
   ImGui::Spacing();

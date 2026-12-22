@@ -2509,7 +2509,11 @@ void OpenXRManager::UpdateMenuGate(
   const bool capture = menu.open && m_menu_binding_capture.load(std::memory_order_acquire);
   menu.binding_capture = capture;
   bool open = menu.open;
-  if (!open)
+  if (m_menu_kept_open.load(std::memory_order_acquire))
+  {
+    open = true;
+  }
+  else if (!open)
   {
     // The panel is drawn at present time: refuse to open over a paused or stalled game, it
     // would never appear.
@@ -3128,6 +3132,13 @@ bool OpenXRManager::CreateReferenceSpace()
   return true;
 }
 
+static std::atomic<bool> s_game_session_started = false;
+
+bool OpenXRManager::TakeGameSessionStarted()
+{
+  return s_game_session_started.exchange(false);
+}
+
 bool OpenXRManager::PollEvents()
 {
   XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
@@ -3192,6 +3203,8 @@ void OpenXRManager::HandleSessionStateChange(XrSessionState new_state)
     if (XR_SUCCEEDED(xrBeginSession(m_session, &begin_info)))
     {
       m_session_running = true;
+      if (g_openxr.get() == this)
+        s_game_session_started = true;
       INFO_LOG_FMT(OPENXR, "OpenXR: Session running.");
 #if defined(ANDROID)
       // Quest 3/3S expose the extra sustained CPU level through the manifest
@@ -3280,10 +3293,11 @@ void OpenXRManager::NoteSessionEnd(SessionEnd end)
 
   // The game goes on: stopping it could lose progress, and a new session on the same graphics
   // device is not something every runtime and backend survives. A new start returns to VR.
-  WARN_LOG_FMT(OPENXR, "OpenXR: VR ended: {}. The game goes on without VR.",
-               DescribeSessionEnd(end));
-  // Not for the controller mapping dialogs' session, which runs without a game.
-  if (g_openxr.get() == this)
+  const bool in_game = g_openxr.get() == this;
+  WARN_LOG_FMT(OPENXR, "OpenXR: VR ended: {}.{}", DescribeSessionEnd(end),
+               in_game ? " The game goes on without VR." : "");
+  // Not for a session without a game, such as the controller mapping dialogs'.
+  if (in_game)
   {
     // Rendered as without VR from the next frame: without a session the frames were black.
     SetVRStopped(true);
@@ -3386,7 +3400,8 @@ XrEnvironmentBlendMode OpenXRManager::GetActiveBlendMode() const
 {
   // XR_FB_passthrough composites its own layer behind an OPAQUE projection layer, so
   // ALPHA_BLEND is only the fallback for runtimes without the extension.
-  if (g_ActiveConfig.VRPassthroughLayerActive() && !IsFBPassthroughUsable() && SupportsAlphaBlend())
+  const bool active = m_panel_passthrough.value_or(g_ActiveConfig.VRPassthroughLayerActive());
+  if (active && !IsFBPassthroughUsable() && SupportsAlphaBlend())
   {
     return XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
   }
@@ -3403,6 +3418,16 @@ XrCompositionLayerFlags OpenXRManager::GetProjectionLayerExtraFlags() const
            XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
   }
   return 0;
+}
+
+void OpenXRManager::DisablePassthrough(std::string_view reason)
+{
+  // The panel of a session without a game just stays on black: the setting is the games'.
+  if (m_panel_passthrough)
+    return;
+  OSD::AddMessage(fmt::format("Passthrough disabled: {}", reason), OSD::Duration::VERY_LONG);
+  Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH, false);
+  g_ActiveConfig.vr_passthrough = false;
 }
 
 void OpenXRManager::UpdateFBPassthrough(bool enable)
@@ -3427,10 +3452,7 @@ void OpenXRManager::UpdateFBPassthrough(bool enable)
                     static_cast<int>(result));
       m_fb_passthrough = XR_NULL_HANDLE;
       m_fb_passthrough_create_failed = true;
-      OSD::AddMessage("Passthrough disabled: the OpenXR runtime rejected passthrough creation.",
-                      OSD::Duration::VERY_LONG);
-      Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH, false);
-      g_ActiveConfig.vr_passthrough = false;
+      DisablePassthrough("the OpenXR runtime rejected passthrough creation.");
       return;
     }
 
@@ -3447,10 +3469,7 @@ void OpenXRManager::UpdateFBPassthrough(bool enable)
       m_fb_passthrough = XR_NULL_HANDLE;
       m_fb_passthrough_layer = XR_NULL_HANDLE;
       m_fb_passthrough_create_failed = true;
-      OSD::AddMessage("Passthrough disabled: the OpenXR runtime rejected the passthrough layer.",
-                      OSD::Duration::VERY_LONG);
-      Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH, false);
-      g_ActiveConfig.vr_passthrough = false;
+      DisablePassthrough("the OpenXR runtime rejected the passthrough layer.");
       return;
     }
 
@@ -3478,10 +3497,7 @@ void OpenXRManager::UpdateFBPassthrough(bool enable)
       if (!m_fb_passthrough_create_failed)
       {
         m_fb_passthrough_create_failed = true;
-        OSD::AddMessage("Passthrough disabled: the OpenXR runtime stopped passthrough support.",
-                        OSD::Duration::VERY_LONG);
-        Config::SetBaseOrCurrent(Config::GFX_VR_PASSTHROUGH, false);
-        g_ActiveConfig.vr_passthrough = false;
+        DisablePassthrough("the OpenXR runtime stopped passthrough support.");
       }
     }
   }
@@ -3523,7 +3539,8 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
 {
   // Keep the FB passthrough feed in sync with the Passthrough setting. Gated on a
   // registered swapchain so the controller-binding utility session never starts it.
-  UpdateFBPassthrough(g_ActiveConfig.VRPassthroughLayerActive() && m_swapchain != nullptr);
+  UpdateFBPassthrough(m_panel_passthrough.value_or(g_ActiveConfig.VRPassthroughLayerActive() &&
+                                                   m_swapchain != nullptr));
 
   // The passthrough layer composites first (behind the game layers), replacing the black void
   // with the camera feed wherever the projection layer's alpha is 0, or around the opaque flat

@@ -249,6 +249,9 @@ public:
 
   // ---- Per-frame interface ----
 
+  // Whether a game's session (g_openxr) began since the last call: the game showed in the headset.
+  static bool TakeGameSessionStarted();
+
   // Poll XrEvents and drive the session state machine.
   // Returns false if the render loop should stop.
   bool PollEvents();
@@ -446,6 +449,9 @@ public:
   {
     m_menu_binding_capture.store(active, std::memory_order_release);
   }
+  // Keeps the menu open as long as the session runs: its buttons do not close it, and no present is
+  // awaited. For a session that shows nothing but a panel (the game library). Any thread.
+  void KeepMenuOpen() { m_menu_kept_open.store(true, std::memory_order_release); }
   // Increments whenever a recenter is applied. Video thread only, like LocateViews.
   u64 GetRecenterGeneration() const { return m_recenter_generation; }
   // Debug hook (Android adb): a pointer on the menu panel (u, v in 0..1 from the top left) the
@@ -788,6 +794,10 @@ public:
   // ALPHA_BLEND environment blend mode (Varjo, HoloLens, ...).
   bool SupportsPassthrough() const;
 
+  // Whether a session without a game shows the camera feed around its panel. Without this call the
+  // feed follows the game's settings, and only starts with a game. Same thread as EndFrame().
+  void SetPanelPassthrough(bool enable) { m_panel_passthrough = enable; }
+
   // Blend mode for xrEndFrame. ALPHA_BLEND only when passthrough is on and the runtime
   // has no XR_FB_passthrough (the FB layer composites behind an OPAQUE projection layer).
   XrEnvironmentBlendMode GetActiveBlendMode() const;
@@ -830,6 +840,8 @@ private:
   // Create/start or pause the FB passthrough feed to match the Passthrough setting.
   // Requires an XrSession; called once per submitted frame from EndFrameDetached.
   void UpdateFBPassthrough(bool enable);
+  // Turns the Passthrough setting off after the runtime refused it, and says why.
+  void DisablePassthrough(std::string_view reason);
   void DestroyFBPassthrough();
 
   bool InitializeInputActions();
@@ -993,6 +1005,7 @@ private:
   XrPassthroughLayerFB m_fb_passthrough_layer = XR_NULL_HANDLE;
   bool m_fb_passthrough_running = false;
   bool m_fb_passthrough_create_failed = false;
+  std::optional<bool> m_panel_passthrough;
   XrCompositionLayerPassthroughFB m_fb_passthrough_composition_layer{
       XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
 
@@ -1151,6 +1164,7 @@ private:
   };
   std::atomic<MenuRequest> m_menu_request{MenuRequest::None};
   std::atomic<bool> m_menu_binding_capture{false};
+  std::atomic<bool> m_menu_kept_open{false};
   std::atomic<u64> m_menu_last_present_us{0};
   // Panel layer shown by EndFrameDetached. m_menu_layer_serial is the open serial the layer may
   // be shown for (0 = closed); SetMenuLayer calls for an older serial are dropped.

@@ -75,6 +75,7 @@ if(ENABLE_VR)
     VulkanOpenXR.h
     ${CMAKE_SOURCE_DIR}/Source/Core/VideoCommon/VR/OpenXRMapperPage.cpp
     ${CMAKE_SOURCE_DIR}/Source/Core/VideoCommon/VR/OpenXRUtilitySession.cpp
+    ${CMAKE_SOURCE_DIR}/Source/Core/VideoCommon/VR/OpenXRUtilityTextures.cpp
     ${CMAKE_SOURCE_DIR}/Externals/imgui/imgui/backends/imgui_impl_vulkan.cpp
   )
   target_compile_definitions(videovulkan PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)

@@ -245,6 +245,28 @@ TEST(VRPanelHandle, DraggedPanelFacesTheHeadAndKeepsItsApparentSize)
               1e-5f);
 }
 
+TEST(VRPanelMath, PanelNobodyUsedYetIsAstrayOnceTheHeadIsElsewhere)
+{
+  constexpr float DISTANCE = 1.8f;
+  const PanelMath::YawAnchor placed{{0.3f, 1.2f, -0.4f}, 0.7f};
+  const XrVector3f panel = PanelMath::PoseInFront(placed, DISTANCE, -0.1f).position;
+  EXPECT_FALSE(PanelMath::IsAstray(placed, panel, DISTANCE));
+  // Looking a little aside, or leaning, keeps it.
+  EXPECT_FALSE(PanelMath::IsAstray({placed.center, placed.yaw + 0.5f}, panel, DISTANCE));
+  EXPECT_FALSE(PanelMath::IsAstray({placed.center, placed.yaw - 0.5f}, panel, DISTANCE));
+  EXPECT_FALSE(PanelMath::IsAstray({{0.5f, 1.4f, -0.5f}, placed.yaw}, panel, DISTANCE));
+
+  // To the side, behind (also across the half turn), too low, too far, too near.
+  EXPECT_TRUE(PanelMath::IsAstray({placed.center, placed.yaw + 1.2f}, panel, DISTANCE));
+  EXPECT_TRUE(PanelMath::IsAstray({placed.center, placed.yaw - 1.2f}, panel, DISTANCE));
+  EXPECT_TRUE(PanelMath::IsAstray({placed.center, placed.yaw + PI}, panel, DISTANCE));
+  EXPECT_TRUE(PanelMath::IsAstray({{0.3f, 2.1f, -0.4f}, placed.yaw}, panel, DISTANCE));
+  const XrVector3f back = PanelMath::PoseInFront(placed, -1.0f, 0.0f).position;
+  EXPECT_TRUE(PanelMath::IsAstray({back, placed.yaw}, panel, DISTANCE));
+  const XrVector3f ahead = PanelMath::PoseInFront(placed, 1.0f, 0.0f).position;
+  EXPECT_TRUE(PanelMath::IsAstray({ahead, placed.yaw}, panel, DISTANCE));
+}
+
 TEST(VRPanelHandle, ThumbstickPushesThePanelAway)
 {
   const XrVector3f bar = PointOnPanel(PANEL, 0.0f, PanelHandle::GetBarCenter(SIZE).y);

@@ -52,6 +52,12 @@ struct FloatRange
   bool logarithmic = false;
 };
 
+// Of the UI text, in pixels of the panel.
+constexpr float FONT_SIZE = 28.0f;
+
+// The look of the panels these rows are on (the in-game menu, the game library).
+void SetStyle(ImGuiStyle* style);
+
 void SectionHeader(const char* text);
 
 // Each returns true when the stored config value changed.

@@ -103,6 +103,20 @@ inline XrPosef PoseInFront(const YawAnchor& anchor, float distance, float y_offs
   return pose;
 }
 
+// Whether a panel placed `distance` meters in front of the head is now far to its side, behind it,
+// or much nearer or farther, for a panel nobody used yet: the headset may have lain on a desk when
+// the panel was placed.
+inline bool IsAstray(const YawAnchor& head, const XrVector3f& panel, float distance)
+{
+  const XrVector3f offset{panel.x - head.center.x, panel.y - head.center.y,
+                          panel.z - head.center.z};
+  // In the head's axes: +X to its right, -Z ahead.
+  const XrVector3f local = RotateYaw(offset, -head.yaw);
+  constexpr float MAX_ANGLE = 0.8f;
+  return std::abs(std::atan2(local.x, -local.z)) > MAX_ANGLE ||
+         std::abs(std::hypot(local.x, local.z) - distance) > 0.6f || std::abs(local.y) > 0.6f;
+}
+
 // Which way a panel faces, without roll: its +Z axis is turned `yaw` about +Y (0 = toward +Z,
 // as YawOf) and raised `pitch` above the horizon (positive = facing up, leaning back).
 struct Heading

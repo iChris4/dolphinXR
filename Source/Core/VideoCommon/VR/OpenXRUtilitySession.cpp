@@ -54,10 +54,12 @@
 #include "Common/VR/OpenXRInputState.h"
 #include "Core/Core.h"
 #include "Core/System.h"
+#include "VideoBackends/Vulkan/VKTexture.h"
 #include "VideoBackends/Vulkan/VulkanContext.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/OpenXRMapperPage.h"
 #include "VideoCommon/VR/OpenXRUtilityPage.h"
+#include "VideoCommon/VR/OpenXRUtilityTextures.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace VR
@@ -250,12 +252,15 @@ struct OpenXRUtilitySession::Impl
   bool vulkan_device_lost = false;
   XrSwapchain swapchain = XR_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
+  // Of the images' views: the format, without its sRGB encoding for ImageDesc::raw_colors.
+  VkFormat view_format = VK_FORMAT_UNDEFINED;
   VkRenderPass render_pass = VK_NULL_HANDLE;
   std::vector<XrSwapchainImageVulkanKHR> xr_images;
   std::vector<RenderImage> render_images;
   ImGuiContext* imgui_context = nullptr;
   ImGuiContext* previous_imgui_context = nullptr;
   bool imgui_backend_initialized = false;
+  OpenXRUtilityTextures textures;
 
   void Fail(OpenXRUtilitySessionFailure reason, std::string_view message)
   {
@@ -277,8 +282,26 @@ struct OpenXRUtilitySession::Impl
 #endif
     const auto controller_extensions = OpenXRManager::GetAvailableControllerExtensions();
     extensions.insert(extensions.end(), controller_extensions.begin(), controller_extensions.end());
-    return manager->CreateInstance(extensions) && manager->InitializeSystem() &&
-           manager->EnumerateViewConfigurations();
+    if (image_desc.raw_colors && OpenXRManager::IsRuntimeExtensionSupported(
+                                     XR_KHR_VULKAN_SWAPCHAIN_FORMAT_LIST_EXTENSION_NAME))
+    {
+      extensions.push_back(XR_KHR_VULKAN_SWAPCHAIN_FORMAT_LIST_EXTENSION_NAME);
+    }
+    if (!manager->CreateInstance(extensions))
+    {
+      Fail(OpenXRUtilitySessionFailure::RuntimeUnavailable,
+           Common::GetStringT("No usable OpenXR runtime was found. Install your headset's runtime "
+                              "and make it the active one."));
+      return false;
+    }
+    if (!manager->InitializeSystem() || !manager->EnumerateViewConfigurations())
+    {
+      Fail(OpenXRUtilitySessionFailure::NoHeadset,
+           Common::GetStringT("The OpenXR runtime sees no headset. Connect and turn on the "
+                              "headset, wait until its software shows it, then try again."));
+      return false;
+    }
+    return true;
   }
 
   bool InitializeVulkan()
@@ -457,7 +480,7 @@ struct OpenXRUtilitySession::Impl
   bool CreateRenderPass()
   {
     VkAttachmentDescription attachment{};
-    attachment.format = format;
+    attachment.format = view_format;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -514,6 +537,21 @@ struct OpenXRUtilitySession::Impl
     info.faceCount = 1;
     info.arraySize = 1;
     info.mipCount = 1;
+
+    view_format = image_desc.raw_colors ? Vulkan::VKTexture::GetLinearFormat(format) : format;
+    const std::array<VkFormat, 2> view_formats = {format, view_format};
+    XrVulkanSwapchainFormatListCreateInfoKHR format_list{
+        XR_TYPE_VULKAN_SWAPCHAIN_FORMAT_LIST_CREATE_INFO_KHR};
+    if (view_format != format)
+    {
+      info.usageFlags |= XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT;
+      if (manager->IsExtensionEnabled(XR_KHR_VULKAN_SWAPCHAIN_FORMAT_LIST_EXTENSION_NAME))
+      {
+        format_list.viewFormatCount = static_cast<uint32_t>(view_formats.size());
+        format_list.viewFormats = view_formats.data();
+        info.next = &format_list;
+      }
+    }
     const XrResult create_result = xrCreateSwapchain(manager->GetSession(), &info, &swapchain);
     if (XR_FAILED(create_result))
     {
@@ -554,7 +592,7 @@ struct OpenXRUtilitySession::Impl
       VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
       view_info.image = image.image;
       view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-      view_info.format = format;
+      view_info.format = view_format;
       view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
       view_info.subresourceRange.levelCount = 1;
       view_info.subresourceRange.layerCount = 1;
@@ -665,7 +703,9 @@ struct OpenXRUtilitySession::Impl
     info.MinImageCount = std::max(2u, static_cast<uint32_t>(render_images.size()));
     info.ImageCount = info.MinImageCount;
     info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE;
+    info.DescriptorPoolSize =
+        IMGUI_IMPL_VULKAN_MINIMUM_IMAGE_SAMPLER_POOL_SIZE +
+        image_desc.max_pictures * OpenXRUtilityTextures::DESCRIPTORS_PER_PICTURE;
     info.CheckVkResultFn = RecordImGuiVulkanResult;
     s_imgui_vulkan_error = VK_SUCCESS;
     if (!ImGui_ImplVulkan_Init(&info))
@@ -676,6 +716,8 @@ struct OpenXRUtilitySession::Impl
     if (s_imgui_vulkan_error != VK_SUCCESS)
       return false;
     imgui_backend_initialized = true;
+    if (!textures.Initialize(vulkan.get(), image_desc.max_pictures))
+      return false;
 
     ImGuiStyle& style = ImGui::GetStyle();
     page->SetStyle(&style);
@@ -721,6 +763,7 @@ struct OpenXRUtilitySession::Impl
     }
 
     ImGui::SetCurrentContext(imgui_context);
+    textures.BeginFrame(image.command_buffer);
     page->Update(frame);
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
@@ -756,8 +799,13 @@ struct OpenXRUtilitySession::Impl
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &image.command_buffer;
-    return CheckVulkan(vkQueueSubmit(vulkan->GetGraphicsQueue(), 1, &submit, image.fence)) &&
-           CheckVulkan(vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX));
+    if (!CheckVulkan(vkQueueSubmit(vulkan->GetGraphicsQueue(), 1, &submit, image.fence)) ||
+        !CheckVulkan(vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX)))
+    {
+      return false;
+    }
+    textures.EndFrame();
+    return true;
   }
 
   bool RunFrame()
@@ -769,7 +817,7 @@ struct OpenXRUtilitySession::Impl
     if (manager->ShouldRender())
     {
       manager->LocateViews();
-      const OpenXRUtilityPage::Frame frame{*manager, swapchain};
+      const OpenXRUtilityPage::Frame frame{*manager, textures, swapchain};
       uint32_t index = 0;
       XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
       if (XR_FAILED(xrAcquireSwapchainImage(swapchain, &acquire, &index)))
@@ -793,6 +841,7 @@ struct OpenXRUtilitySession::Impl
     if (imgui_context)
     {
       ImGui::SetCurrentContext(imgui_context);
+      textures.Shutdown();
       if (imgui_backend_initialized)
         ImGui_ImplVulkan_Shutdown();
       ImGui::DestroyContext(imgui_context);
@@ -844,7 +893,6 @@ struct OpenXRUtilitySession::Impl
     image_desc = page->GetImage();
     if (!InitializeOpenXR())
     {
-      Fail(OpenXRUtilitySessionFailure::RuntimeUnavailable, "OpenXR runtime initialization failed");
       Cleanup();
       return;
     }
@@ -892,9 +940,9 @@ struct OpenXRUtilitySession::Impl
       if (!manager->IsSessionRunning())
       {
         // READY is asynchronous, so an initially non-running session is expected. Once a
-        // session has begun, however, STOPPING must end the utility rather than leaving it
+        // session has begun, however, STOPPING must end the mapper rather than leaving it
         // indefinitely in the Running state without a frame loop.
-        if (session_was_running)
+        if (session_was_running && !page->WaitsWhileStopped())
         {
           session_failed = true;
           break;
@@ -1006,7 +1054,7 @@ void OpenXRUtilitySession::StopRunningSession()
   std::lock_guard lock(s_running_session_mutex);
   if (!s_running_session)
     return;
-  INFO_LOG_FMT(OPENXR, "OpenXR utility session: closed, a game starts.");
+  INFO_LOG_FMT(OPENXR, "OpenXR utility session: closed, another one starts.");
   s_running_session->StopThread();
 }
 
@@ -1045,14 +1093,16 @@ std::string OpenXRUtilitySession::GetFailureMessage() const
     return {};
   case OpenXRUtilitySessionFailure::RuntimeUnavailable:
     return Common::GetStringT("No usable OpenXR runtime was found.");
+  case OpenXRUtilitySessionFailure::NoHeadset:
+    return Common::GetStringT("The OpenXR runtime sees no headset.");
   case OpenXRUtilitySessionFailure::VulkanUnavailable:
     return Common::GetStringT("The OpenXR runtime could not create a compatible Vulkan device.");
   case OpenXRUtilitySessionFailure::SessionBusy:
     return Common::GetStringT("Another game or OpenXR session is already running.");
   case OpenXRUtilitySessionFailure::InitializationFailed:
-    return Common::GetStringT("The OpenXR controller mapper could not be initialized.");
+    return Common::GetStringT("The OpenXR session could not be initialized.");
   case OpenXRUtilitySessionFailure::SessionLost:
-    return Common::GetStringT("The OpenXR controller mapper session was lost.");
+    return Common::GetStringT("The OpenXR session was lost.");
   }
   return {};
 }

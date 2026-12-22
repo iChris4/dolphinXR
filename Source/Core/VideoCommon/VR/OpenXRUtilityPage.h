@@ -5,6 +5,7 @@
 
 #ifdef ENABLE_VR
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,21 @@
 namespace VR
 {
 class OpenXRManager;
+
+// Pictures a page draws with ImGui::Image() and the like. The session frees what is left of them
+// when it ends.
+class OpenXRUtilityPictures
+{
+public:
+  // From RGBA pixels without padding between the rows. ImTextureID_Invalid when it cannot be made.
+  // Only during OpenXRUtilityPage::Update().
+  virtual ImTextureID Create(std::span<const u8> pixels, u32 width, u32 height) = 0;
+  // Must not be drawn in this frame anymore.
+  virtual void Destroy(ImTextureID picture) = 0;
+
+protected:
+  ~OpenXRUtilityPictures() = default;
+};
 
 // What an OpenXRUtilitySession shows in the headset while no game runs: a page drawn with ImGui
 // into one swapchain, shown as quad layers. The session owns OpenXR, Vulkan, the ImGui context and
@@ -43,11 +59,17 @@ public:
     ImVec4 clear_color{};
     // Of the UI font (OSD_Font.ttf), in pixels.
     float font_size = 0.0f;
+    // Shows ImGui's colours and pictures as they are, as in the in-game menu. Without it they are
+    // taken for linear colours, which makes them lighter.
+    bool raw_colors = false;
+    // How many pictures the page keeps at most (Frame::pictures).
+    u32 max_pictures = 0;
   };
 
   struct Frame
   {
     OpenXRManager& manager;
+    OpenXRUtilityPictures& pictures;
     XrSwapchain swapchain = XR_NULL_HANDLE;
   };
 
@@ -58,6 +80,10 @@ public:
   virtual ImageDesc GetImage() const = 0;
   // Sets the style of the new, current ImGui context.
   virtual void SetStyle(ImGuiStyle* style) = 0;
+
+  // Whether the session waits when the runtime stops it, which may start it again (a headset taken
+  // off), instead of ending with OpenXRUtilitySessionFailure::SessionLost.
+  virtual bool WaitsWhileStopped() const { return false; }
 
   // The steps of a frame, in this order. Only for the frames the runtime shows.
   // Placement and input, before ImGui::NewFrame().

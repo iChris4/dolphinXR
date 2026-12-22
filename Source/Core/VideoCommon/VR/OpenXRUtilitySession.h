@@ -33,6 +33,7 @@ enum class OpenXRUtilitySessionFailure : uint8_t
 {
   None,
   RuntimeUnavailable,
+  NoHeadset,
   VulkanUnavailable,
   SessionBusy,
   InitializationFailed,
