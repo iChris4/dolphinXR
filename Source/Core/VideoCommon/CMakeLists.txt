@@ -358,6 +358,8 @@ if(ENABLE_VR)
     VR/FrameInterpolation.h
     VR/HeadsetRuntime.cpp
     VR/HeadsetRuntime.h
+    VR/VRControllerProfiles.cpp
+    VR/VRControllerProfiles.h
     VR/VRInputVisuals.cpp
     VR/VRInputVisuals.h
     VR/VRLaser.cpp
