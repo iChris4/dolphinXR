@@ -126,6 +126,20 @@ void SectionHeader(const char* text)
   ImGui::SeparatorText(text);
 }
 
+bool BeginPage(const char* name, ImGuiTabItemFlags flags)
+{
+  if (!ImGui::BeginTabItem(name, nullptr, flags))
+    return false;
+  ImGui::BeginChild("##page");
+  return true;
+}
+
+void EndPage()
+{
+  ImGui::EndChild();
+  ImGui::EndTabItem();
+}
+
 void BeginRow(const char* label, const char* tooltip, Config::LayerType active_layer)
 {
   ImGui::AlignTextToFramePadding();

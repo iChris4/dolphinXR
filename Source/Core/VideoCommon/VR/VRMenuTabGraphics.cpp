@@ -61,16 +61,32 @@ public:
   void Draw(VRMenuContext& context) override
   {
     MenuWidgets::TouchedKeys* touched = &context.touched;
-    DrawEnhancements(context, touched);
-    DrawShaderCompilation(touched);
-    DrawHacks(context, touched);
-    DrawSaveForGameSection(context);
+    DrawSaveForGameButton(context);
+    if (!ImGui::BeginTabBar("##pages"))
+      return;
+    if (MenuWidgets::BeginPage("Enhancements"))
+    {
+      DrawEnhancements(context, touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Frame Buffers"))
+    {
+      DrawFrameBuffers(touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Advanced"))
+    {
+      DrawShaderCompilation(touched);
+      DrawTextureCache(touched);
+      DrawOther(context, touched);
+      MenuWidgets::EndPage();
+    }
+    ImGui::EndTabBar();
   }
 
 private:
   static void DrawEnhancements(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
-    MenuWidgets::SectionHeader("Enhancements");
     MenuWidgets::InternalResolutionCombo(touched);
     DrawAntiAliasing(context, touched);
     MenuWidgets::Combo<AnisotropicFilteringMode>(
@@ -190,7 +206,8 @@ private:
         Config::GFX_SHADER_COMPILATION_MODE, SHADER_COMPILATION_MODES, touched);
   }
 
-  static void DrawHacks(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
+  // The desktop's Hacks, on two pages: the frame buffers here, the others below.
+  static void DrawFrameBuffers(MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("Embedded Frame Buffer (EFB)");
     MenuWidgets::CheckboxInverted("Skip EFB Access from CPU",
@@ -205,13 +222,6 @@ private:
     MenuWidgets::Checkbox("Defer EFB Copies to RAM", nullptr, Config::GFX_HACK_DEFER_EFB_COPIES,
                           touched);
 
-    MenuWidgets::SectionHeader("Texture Cache");
-    MenuWidgets::Combo<int>("Accuracy", "Safe fixes some missing or glitched textures.",
-                            Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, TEXTURE_CACHE_ACCURACY,
-                            touched);
-    MenuWidgets::Checkbox("GPU Texture Decoding", nullptr,
-                          Config::GFX_ENABLE_GPU_TEXTURE_DECODING, touched);
-
     MenuWidgets::SectionHeader("External Frame Buffer (XFB)");
     MenuWidgets::Checkbox("Store XFB Copies to Texture Only", nullptr,
                           Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM, touched);
@@ -220,7 +230,20 @@ private:
                           Config::GFX_HACK_IMMEDIATE_XFB, touched);
     MenuWidgets::Checkbox("Skip Presenting Duplicate Frames", nullptr,
                           Config::GFX_HACK_SKIP_DUPLICATE_XFBS, touched);
+  }
 
+  static void DrawTextureCache(MenuWidgets::TouchedKeys* touched)
+  {
+    MenuWidgets::SectionHeader("Texture Cache");
+    MenuWidgets::Combo<int>("Accuracy", "Safe fixes some missing or glitched textures.",
+                            Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, TEXTURE_CACHE_ACCURACY,
+                            touched);
+    MenuWidgets::Checkbox("GPU Texture Decoding", nullptr, Config::GFX_ENABLE_GPU_TEXTURE_DECODING,
+                          touched);
+  }
+
+  static void DrawOther(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
+  {
     MenuWidgets::SectionHeader("Other");
     MenuWidgets::Checkbox("Fast Depth Calculation", nullptr, Config::GFX_FAST_DEPTH_CALC,
                           touched);

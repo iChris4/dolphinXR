@@ -351,22 +351,87 @@ public:
     if (!m_loaded || m_game_id != game_id)
       Load(game_id);
     TakePickedHideCode();
+    m_patches.Update(context);
 
+    if (!ImGui::BeginTabBar("##pages"))
+      return;
+    if (BeginListPage("Shaders", m_shaders.size(), ShaderHunter::GetInstance().IsEnabled()))
+    {
+      DrawShaders(context);
+      MenuWidgets::EndPage();
+    }
+    const ElementsGroupManager& elements = ElementsGroupManager::GetInstance();
+    if (BeginListPage("Elements", m_elements.size(),
+                      elements.IsPopupOpen() && elements.IsHuntEnabled()))
+    {
+      DrawElements(context);
+      MenuWidgets::EndPage();
+    }
+    if (BeginListPage("Textures", m_textures.size(),
+                      TextureElementManager::GetInstance().IsHunterActive()))
+    {
+      DrawTextures(context);
+      MenuWidgets::EndPage();
+    }
+    // Editing a code or picking one on the screen shows the page it is edited on.
+    if (BeginListPage("Hide Codes", m_hide_objects.size(), m_hide_hunting,
+                      m_open_hide_hunting ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None))
+    {
+      DrawHideCodes(context);
+      MenuWidgets::EndPage();
+    }
+    if (BeginListPage("VR Patches", m_patches.GetCount(), false))
+    {
+      m_patches.Draw();
+      MenuWidgets::EndPage();
+    }
+    ImGui::EndTabBar();
+  }
+
+private:
+  // A page with how many entries its list has in its name, and whether it hunts for more: hunting
+  // goes on while another page is shown.
+  static bool BeginListPage(const char* name, size_t count, bool hunting,
+                            ImGuiTabItemFlags flags = ImGuiTabItemFlags_None)
+  {
+    std::string label = name;
+    if (hunting)
+      label += count > 0 ? fmt::format(" ({}, hunting)", count) : " (hunting)";
+    else if (count > 0)
+      label += fmt::format(" ({})", count);
+    // "###" keeps one ID for all of these.
+    return MenuWidgets::BeginPage(fmt::format("{}###{}", label, name).c_str(), flags);
+  }
+
+  static constexpr char OVERRIDES_HELP[] =
+      "Changes apply at once and are saved to this game's VR settings. Hunting finds new "
+      "overrides; the other settings of an override are in the game's Properties on the desktop.";
+
+  static void DrawPageHelp(const char* text)
+  {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("Changes apply at once and are saved to this game's VR settings. The "
-                       "hunting sections find new overrides and hide codes; the other settings "
-                       "of an override are in the game's Properties on the desktop.");
+    ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
     ImGui::Spacing();
+  }
 
-    // Each hunting section sits right above the list it saves into.
+  // On each page, the hunting section sits right above the list it saves into.
+  void DrawShaders(VRMenuContext& context)
+  {
+    const std::string& game_id = context.game_id;
+    DrawPageHelp(OVERRIDES_HELP);
     DrawShaderHunting(context);
     DrawEditableList(context, EditableList::Shaders, "Shader Overrides", "shader", m_shaders,
                      &ShaderHunter::ShaderOverride::enabled, ShaderDetail, [&] {
                        ShaderHunter::SaveOverridesToINI(game_id, m_shaders);
                        ShaderHunter::GetInstance().LoadOverrides(game_id);
                      });
+  }
 
+  void DrawElements(VRMenuContext& context)
+  {
+    const std::string& game_id = context.game_id;
+    DrawPageHelp(OVERRIDES_HELP);
     DrawElementsHunting(context);
     DrawEditableList(context, EditableList::Elements, "Elements Group Overrides", "element",
                      m_elements, &ElementsGroupManager::ElementGroupOverride::enabled,
@@ -374,7 +439,12 @@ public:
                        ElementsGroupManager::SaveOverridesToINI(game_id, m_elements);
                        ElementsGroupManager::GetInstance().LoadOverrides(game_id);
                      });
+  }
 
+  void DrawTextures(VRMenuContext& context)
+  {
+    const std::string& game_id = context.game_id;
+    DrawPageHelp(OVERRIDES_HELP);
     DrawTextureHunting(context);
     DrawEditableList(context, EditableList::Textures, "Texture Element Overrides", "texture",
                      m_textures, &TextureElementManager::TextureElementOverride::enabled,
@@ -382,7 +452,14 @@ public:
                        TextureElementManager::SaveOverridesToINI(game_id, m_textures);
                        TextureElementManager::GetInstance().LoadOverrides(game_id);
                      });
+  }
 
+  void DrawHideCodes(VRMenuContext& context)
+  {
+    const std::string& game_id = context.game_id;
+    DrawPageHelp(
+        "Changes apply at once and are saved to this game's VR settings. Hide Code Hunting "
+        "makes new codes and edits the ones in the list.");
     DrawHideCodeHunting(context);
     DrawEditableList(
         context, EditableList::HideCodes, "Hide Object Codes", "hide code", m_hide_objects,
@@ -398,11 +475,8 @@ public:
           ApplyHideCodes();
         },
         "Edit in Hide Code Hunting", [&](size_t index) { EditHideCode(context, index); });
-
-    m_patches.Draw(context);
   }
 
-private:
   // The lists whose overrides can be edited and deleted here.
   enum class EditableList
   {
@@ -1268,6 +1342,7 @@ private:
     if (m_open_hide_hunting)
     {
       ImGui::SetNextItemOpen(true);
+      ImGui::SetScrollY(0.0f);
       m_open_hide_hunting = false;
     }
     const char* header = m_hide_hunting ? "Hide Code Hunting  (on)###Hide Code Hunting" :

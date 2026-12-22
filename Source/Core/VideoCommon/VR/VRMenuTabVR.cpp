@@ -79,21 +79,39 @@ public:
   void Draw(VRMenuContext& context) override
   {
     MenuWidgets::TouchedKeys* touched = &context.touched;
-    DrawMode(context, touched);
-    DrawRendering(context, touched);
-    DrawPassthrough(context, touched);
-    DrawScreen(context, touched);
-    if (!context.flat_screen)
+    DrawSaveForGameButton(context);
+    if (!ImGui::BeginTabBar("##pages"))
+      return;
+    if (MenuWidgets::BeginPage("General"))
+    {
+      DrawMode(context, touched);
+      DrawRendering(context, touched);
+      DrawPassthrough(context, touched);
+      DrawMenuOptions(touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Screen"))
+    {
+      DrawScreen(context, touched);
+      MenuWidgets::EndPage();
+    }
+    if (!context.flat_screen && MenuWidgets::BeginPage("Camera"))
+    {
       DrawCamera(touched);
-    MenuWidgets::SectionHeader("Menu");
-    MenuWidgets::Combo<VRMenuToggleButton>(
-        "Open Menu With",
-        "Controller button that opens and closes this menu. With \"Disabled\" it can only be "
-        "reopened from the desktop or 2D settings.",
-        Config::GFX_VR_MENU_TOGGLE_BUTTON, MENU_BUTTONS, touched);
-
-    DrawSaveForGameSection(context);
-    DrawVRHacks(context, touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Performance"))
+    {
+      DrawFramerate(touched);
+      DrawOptimizations(context, touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Hacks"))
+    {
+      DrawVRHacks(touched);
+      MenuWidgets::EndPage();
+    }
+    ImGui::EndTabBar();
   }
 
 private:
@@ -163,11 +181,47 @@ private:
     MenuWidgets::Checkbox("Swap Eyes", nullptr, Config::GFX_STEREO_SWAP_EYES, touched);
   }
 
-  // The "VR Hacks" group of the desktop VR settings.
-  static void DrawVRHacks(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
+  // The desktop's "Framerate" group.
+  static void DrawFramerate(MenuWidgets::TouchedKeys* touched)
   {
-    MenuWidgets::SectionHeader("VR Hacks");
+    MenuWidgets::SectionHeader("Framerate");
+    if (MenuWidgets::Combo<int>(
+            "Forced VBI Frequency",
+            "Runs the console's video timing (and its CPU with it) at this rate instead of 60 Hz "
+            "while in VR, overriding the Advanced settings' VBI Frequency Override. Games that "
+            "time themselves by the clock render more frames; games that count frames run faster. "
+            "Auto picks the rate closest to the headset's refresh rate when the VR session "
+            "starts. Set it per game.",
+            Config::GFX_VR_FORCED_VBI_FREQUENCY, FORCED_VBI_FREQUENCIES, touched) &&
+        Config::Get(Config::GFX_VR_AUTO_VBI_FROM_HMD))
+    {
+      // The legacy switch would turn Off back into 90 Hz; the desktop panes clear it too.
+      Config::SetBaseOrCurrent(Config::GFX_VR_AUTO_VBI_FROM_HMD, false);
+      if (touched)
+        touched->Add(Config::GFX_VR_AUTO_VBI_FROM_HMD.GetLocation());
+    }
+    MenuWidgets::Checkbox(
+        "Eager Frame Heartbeat",
+        "How the VR pacing thread fills the headset's refresh rate when the game renders slower "
+        "than the display. On resubmits the last frame at every headset refresh, which fills "
+        "every display slot, and on PC keeps the runtime's motion smoothing (SteamVR "
+        "reprojection, ASW, SSW) and its artifacts from starting. Off (the default) paces "
+        "submissions to the game's frame rate so the PC runtime's motion smoothing can remove "
+        "head-tracking judder.",
+        Config::GFX_VR_EAGER_HEARTBEAT, touched);
+    MenuWidgets::Checkbox(
+        "Frame Interpolation",
+        "Gives every headset refresh a new image: the last game frame drawn again from the head "
+        "pose of that refresh, with moving objects blended between the game's last two frames. "
+        "Costs one more drawing of the scene per refresh. The Stats tab displays its images per "
+        "second (IFPS). D3D12 and Vulkan (PC), without passthrough.",
+        Config::GFX_VR_FRAME_INTERPOLATION, touched);
+  }
 
+  // What the desktop's "VR Hacks" group has to make games run faster.
+  static void DrawOptimizations(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
+  {
+    MenuWidgets::SectionHeader("Optimizations");
     if (context.backend_info.api_type == APIType::Vulkan)
     {
       // The renderer reads this live, but the eye swapchains were created for one mode: like the
@@ -183,12 +237,6 @@ private:
           Config::GFX_VR_USE_VULKAN_MULTIVIEW, touched);
       ImGui::EndDisabled();
     }
-    MenuWidgets::Checkbox(
-        "Don't Clear Screen",
-        "Prevents clearing the VR eye framebuffers before rendering each frame. By default the "
-        "screen is cleared to black, which prevents image trails when looking outside the "
-        "rendered area. Enable this if clearing causes visual glitches in specific games.",
-        Config::GFX_VR_DONT_CLEAR_SCREEN, touched);
     MenuWidgets::Checkbox(
         "Head-Rotated CPU Culling",
         "Skips draw calls that are entirely outside the view cone that follows your head, before "
@@ -216,6 +264,17 @@ private:
         "previous frame instead of waiting. Uncheck it if a visibility effect (glare, flares) "
         "flickers or lags.",
         Config::GFX_VR_NONBLOCKING_PERF_QUERIES, touched);
+  }
+
+  // The rest of that group: what the picture of some games needs.
+  static void DrawVRHacks(MenuWidgets::TouchedKeys* touched)
+  {
+    MenuWidgets::Checkbox(
+        "Don't Clear Screen",
+        "Prevents clearing the VR eye framebuffers before rendering each frame. By default the "
+        "screen is cleared to black, which prevents image trails when looking outside the "
+        "rendered area. Enable this if clearing causes visual glitches in specific games.",
+        Config::GFX_VR_DONT_CLEAR_SCREEN, touched);
     MenuWidgets::Checkbox(
         "Remove Cinematic Bars",
         "Expands the scissor and viewport to fill the full rendering area for perspective draws, "
@@ -281,40 +340,6 @@ private:
         "back over it, distorted (the warp around Metroid Prime's charged shots). This takes and "
         "draws each eye's block where that eye sees the point. Turn it on per game.",
         Config::GFX_VR_PER_EYE_SCREEN_COPIES, touched);
-
-    // The desktop's "Framerate" group.
-    MenuWidgets::SectionHeader("Framerate");
-    if (MenuWidgets::Combo<int>(
-            "Forced VBI Frequency",
-            "Runs the console's video timing (and its CPU with it) at this rate instead of 60 Hz "
-            "while in VR, overriding the Advanced settings' VBI Frequency Override. Games that "
-            "time themselves by the clock render more frames; games that count frames run faster. "
-            "Auto picks the rate closest to the headset's refresh rate when the VR session "
-            "starts. Set it per game.",
-            Config::GFX_VR_FORCED_VBI_FREQUENCY, FORCED_VBI_FREQUENCIES, touched) &&
-        Config::Get(Config::GFX_VR_AUTO_VBI_FROM_HMD))
-    {
-      // The legacy switch would turn Off back into 90 Hz; the desktop panes clear it too.
-      Config::SetBaseOrCurrent(Config::GFX_VR_AUTO_VBI_FROM_HMD, false);
-      if (touched)
-        touched->Add(Config::GFX_VR_AUTO_VBI_FROM_HMD.GetLocation());
-    }
-    MenuWidgets::Checkbox(
-        "Eager Frame Heartbeat",
-        "How the VR pacing thread fills the headset's refresh rate when the game renders slower "
-        "than the display. On resubmits the last frame at every headset refresh, which fills "
-        "every display slot, and on PC keeps the runtime's motion smoothing (SteamVR "
-        "reprojection, ASW, SSW) and its artifacts from starting. Off (the default) paces "
-        "submissions to the game's frame rate so the PC runtime's motion smoothing can remove "
-        "head-tracking judder.",
-        Config::GFX_VR_EAGER_HEARTBEAT, touched);
-    MenuWidgets::Checkbox(
-        "Frame Interpolation",
-        "Gives every headset refresh a new image: the last game frame drawn again from the head "
-        "pose of that refresh, with moving objects blended between the game's last two frames. "
-        "Costs one more drawing of the scene per refresh. The Stats tab displays its images per "
-        "second (IFPS). D3D12 and Vulkan (PC), without passthrough.",
-        Config::GFX_VR_FRAME_INTERPOLATION, touched);
   }
 
   static void DrawRendering(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
@@ -355,7 +380,6 @@ private:
 
   static void DrawScreen(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
-    MenuWidgets::SectionHeader(context.flat_screen ? "Screen" : "Virtual Screen");
     if (!context.flat_screen)
     {
       MenuWidgets::Checkbox("Virtual Screen for 2D",
@@ -404,7 +428,6 @@ private:
 
   static void DrawCamera(MenuWidgets::TouchedKeys* touched)
   {
-    MenuWidgets::SectionHeader("Camera");
     MenuWidgets::SliderFloat("Units per Meter",
                              "World scale: game units that make one real meter. Lower makes "
                              "the world look bigger.",
@@ -487,6 +510,16 @@ private:
         Config::GFX_ASPECT_RATIO, ASPECT_MODES, touched);
   }
 
+  static void DrawMenuOptions(MenuWidgets::TouchedKeys* touched)
+  {
+    MenuWidgets::SectionHeader("Menu");
+    MenuWidgets::Combo<VRMenuToggleButton>(
+        "Open Menu With",
+        "Controller button that opens and closes this menu. With \"Disabled\" it can only be "
+        "reopened from the desktop or 2D settings.",
+        Config::GFX_VR_MENU_TOGGLE_BUTTON, MENU_BUTTONS, touched);
+  }
+
   static void DrawPassthrough(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     const bool flat_screen = context.flat_screen;
@@ -549,18 +582,17 @@ void SaveGraphicsSettingsForGame(const std::vector<Config::Location>& locations)
 }
 }  // namespace
 
-void DrawSaveForGameSection(VRMenuContext& context)
+void DrawSaveForGameButton(VRMenuContext& context)
 {
   if (context.game_id.empty())
     return;
 
-  MenuWidgets::SectionHeader("This Game");
-  ImGui::TextWrapped("Changes here apply to every game. \"Save for This Game\" keeps the VR and "
-                     "graphics settings you changed in this menu as this game's own settings "
-                     "(GameSettingsVR/%s.ini and GameSettings/%s.ini).",
-                     context.game_id.c_str(), context.game_id.c_str());
+  constexpr char SAVE[] = "Save for This Game";
+  const ImVec2 line = ImGui::GetCursorPos();
+  const float width = ImGui::CalcTextSize(SAVE).x + 2.0f * ImGui::GetStyle().FramePadding.x;
+  ImGui::SetCursorPosX(line.x + ImGui::GetContentRegionAvail().x - width);
   ImGui::BeginDisabled(context.touched.Empty());
-  if (ImGui::Button("Save for This Game"))
+  if (ImGui::Button(SAVE))
   {
     std::vector<Config::Location> locations(context.touched.Get().begin(),
                                             context.touched.Get().end());
@@ -581,6 +613,12 @@ void DrawSaveForGameSection(VRMenuContext& context)
                         });
   }
   ImGui::EndDisabled();
+  const std::string tooltip = fmt::format(
+      "Changes here apply to every game. This keeps the VR and graphics settings you changed in "
+      "this menu as this game's own settings (GameSettingsVR/{0}.ini and GameSettings/{0}.ini).",
+      context.game_id);
+  MenuWidgets::ItemTooltip(tooltip.c_str());
+  ImGui::SetCursorPos(line);
 }
 
 std::unique_ptr<VRMenuTab> CreateVRSettingsTab()

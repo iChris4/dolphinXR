@@ -61,7 +61,7 @@ void VRMenuPatches::Flush()
   m_unsaved.clear();
 }
 
-void VRMenuPatches::Draw(VRMenuContext& context)
+void VRMenuPatches::Update(VRMenuContext& context)
 {
   const u64 now = Common::Timer::NowMs();
   if (context.game_id != m_game_id || now - m_refreshed_ms > REFRESH_MS)
@@ -70,7 +70,6 @@ void VRMenuPatches::Draw(VRMenuContext& context)
       Flush();
     Refresh(context.game_id);
   }
-  // Save the sliders the hand let go of.
   for (auto it = m_unsaved.begin(); it != m_unsaved.end();)
   {
     if (now - it->second.second < SAVE_DELAY_MS)
@@ -81,8 +80,10 @@ void VRMenuPatches::Draw(VRMenuContext& context)
     VRPatch::SetPatchSetting(m_game_id, it->first.first, it->first.second, it->second.first, true);
     it = m_unsaved.erase(it);
   }
+}
 
-  MenuWidgets::SectionHeader("VR Patches");
+void VRMenuPatches::Draw()
+{
   if (m_patches.empty())
   {
     ImGui::TextDisabled("No VR patch for this game. Patches go in");
@@ -162,7 +163,7 @@ void VRMenuPatches::Draw(VRMenuContext& context)
         {
           // Applied at once, saved shortly after the last change.
           VRPatch::SetPatchSetting(m_game_id, info.id, def.name, value, false);
-          m_unsaved[{info.id, def.name}] = {value, now};
+          m_unsaved[{info.id, def.name}] = {value, Common::Timer::NowMs()};
         }
         ImGui::PopID();
       }

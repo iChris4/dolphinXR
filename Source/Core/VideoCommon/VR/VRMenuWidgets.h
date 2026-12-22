@@ -79,6 +79,12 @@ bool AddElidedText(ImDrawList* list, float size, const ImVec2& position, ImU32 c
 
 void SectionHeader(const char* text);
 
+// A page of a tab that has several: a sub-tab, between ImGui::BeginTabBar and EndTabBar. The
+// sub-tabs' names stay in place above the page, which scrolls by itself in the rest of the tab.
+// EndPage only when BeginPage returned true.
+bool BeginPage(const char* name, ImGuiTabItemFlags flags = ImGuiTabItemFlags_None);
+void EndPage();
+
 // Each returns true when the stored config value changed.
 bool SliderFloat(const char* label, const char* tooltip, const Config::Info<float>& info,
                  const FloatRange& range, Apply apply, TouchedKeys* touched);

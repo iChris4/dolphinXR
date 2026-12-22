@@ -69,9 +69,10 @@ std::unique_ptr<VRMenuTab> CreateAudioTab();
 std::unique_ptr<VRMenuTab> CreateSavestatesTab();
 std::unique_ptr<VRMenuTab> CreateStatsTab();
 
-// "Save for This Game": stores the VR and graphics settings changed in the menu as the running
-// game's own settings. Shared by the VR and Graphics tabs.
-void DrawSaveForGameSection(VRMenuContext& context);
+// "Save for This Game", at the right end of the line the sub-tabs' names are then drawn on: stores
+// the VR and graphics settings changed in the menu as the running game's own settings. Shared by
+// the VR and Graphics tabs.
+void DrawSaveForGameButton(VRMenuContext& context);
 }  // namespace VR
 
 #endif  // ENABLE_VR

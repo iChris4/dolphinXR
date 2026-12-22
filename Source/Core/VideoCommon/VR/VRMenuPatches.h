@@ -17,14 +17,18 @@ namespace VR
 {
 struct VRMenuContext;
 
-// The VR Patches section of the in-headset Overrides tab: the running game's VR game patches
+// The VR Patches page of the in-headset Overrides tab: the running game's VR game patches
 // (Core/VRPatch), on or off, with the settings of the enabled ones. Changes reach the patch at
 // the next field and are saved to the game's GameSettingsVR ini (slider values shortly after the
 // last change). Video thread.
 class VRMenuPatches
 {
 public:
-  void Draw(VRMenuContext& context);
+  // Reads the patches again now and then, and saves the sliders the hand let go of. Each frame the
+  // Overrides tab is shown, on any of its pages.
+  void Update(VRMenuContext& context);
+  size_t GetCount() const { return m_patches.size(); }
+  void Draw();
   // Saves the slider values not saved yet.
   void Flush();
 
