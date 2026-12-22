@@ -124,6 +124,9 @@ bool VRMenu::InitializeContext()
     io.Fonts->AddFontDefault();
 
   MenuWidgets::SetStyle(&ImGui::GetStyle());
+  // ImGuiRenderer samples textures without filtering, which breaks the outlines that ImGui would
+  // otherwise draw from its font texture.
+  ImGui::GetStyle().AntiAliasedLinesUseTex = false;
 
   return m_renderer.Initialize();
 }
