@@ -298,6 +298,13 @@ bool GameListModel::ShouldDisplayGameListItem(int index) const
     }
   }
 
+  return PassesFilters(index);
+}
+
+bool GameListModel::PassesFilters(int index) const
+{
+  const UICommon::GameFile& game = *m_games[index];
+
   const bool show_platform = [&game] {
     switch (game.GetPlatform())
     {

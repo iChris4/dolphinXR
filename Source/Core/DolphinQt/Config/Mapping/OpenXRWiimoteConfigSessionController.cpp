@@ -84,6 +84,8 @@ void OpenXRWiimoteConfigSessionController::Start()
     return;
   }
 
+  // The game library's. It notices and closes.
+  VR::OpenXRUtilitySession::StopRunningSession();
   m_session = std::make_unique<VR::OpenXRUtilitySession>();
   const VR::OpenXRUtilitySessionTarget target{ToUtilityTargetType(m_target_type), m_port};
   if (!m_session->Start(target))

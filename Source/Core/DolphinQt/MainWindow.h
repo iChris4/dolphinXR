@@ -55,6 +55,7 @@ class ThreadWidget;
 class ToolBar;
 class WatchWidget;
 class WiiTASInputWindow;
+class VRLibraryController;
 class WiimoteMotionTesterWindow;
 class IssueReportWindow;
 class WiiSpeakWindow;
@@ -185,6 +186,7 @@ private:
   void ShowWiimoteMotionTester();
   // Tools > Issue Report. capture: report the frame shown now (the hotkey).
   void CreateIssueReportWindow();
+  void CreateVRLibrary();
   void ShowIssueReport(bool capture);
   void RecordIssue();
   void ShowAboutDialog();
@@ -281,6 +283,8 @@ private:
   MappingWindow* m_hotkey_window = nullptr;
   FreeLookWindow* m_freelook_window = nullptr;
   WiimoteMotionTesterWindow* m_wiimote_motion_tester = nullptr;
+  // Null in builds without VR or Vulkan.
+  VRLibraryController* m_vr_library = nullptr;
   IssueReportWindow* m_issue_report = nullptr;
 
   HotkeyScheduler* m_hotkey_scheduler;

@@ -79,6 +79,10 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
 
   m_enable_openxr = new ConfigBool(tr("Enable VR"), Config::GFX_VR_ENABLE_OPENXR);
   m_flat_screen = new ConfigBool(tr("Flat Screen"), Config::GFX_VR_FLAT_SCREEN);
+  m_library_at_start =
+      new ConfigBool(tr("Open the Game Library at Start"), Config::GFX_VR_LIBRARY_AT_START);
+  m_library_after_game = new ConfigBool(tr("Return to the Game Library After a VR Game"),
+                                        Config::GFX_VR_LIBRARY_AFTER_GAME);
   m_reference_space_mode = new ConfigChoiceMap<OpenXRReferenceSpaceMode>(
       {{tr("LOCAL"), OpenXRReferenceSpaceMode::Local},
        {tr("STAGE + Height"), OpenXRReferenceSpaceMode::StageHeight},
@@ -189,6 +193,14 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
   openxr_layout->addWidget(m_mirror_view, 2, 1, 1, 2);
 
   openxr_layout->addWidget(m_flat_screen, 3, 0, 1, 3);
+#if defined(ENABLE_VR) && defined(HAS_VULKAN) && defined(_WIN32)
+  openxr_layout->addWidget(m_library_at_start, 4, 0, 1, 3);
+  openxr_layout->addWidget(m_library_after_game, 5, 0, 1, 3);
+#else
+  // The library only opens from the Tools menu (VR::WouldOpenXRStartSteamVR).
+  m_library_at_start->hide();
+  m_library_after_game->hide();
+#endif
 
   camera_layout->addWidget(m_enable_lean_back_angle, 0, 0);
   camera_layout->addWidget(m_lean_back_angle, 0, 1);
@@ -700,6 +712,15 @@ void VRPane::AddDescriptions()
       "<br><br>This setting cannot be changed here while emulation is active. In the headset, "
       "the in-game VR menu switches it right away (VR tab, Mode), except on OpenGL."
       "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
+  static constexpr char TR_LIBRARY_AT_START_DESCRIPTION[] = QT_TR_NOOP(
+      "Shows your games in the headset when Dolphin starts: point at a cover and pull the "
+      "trigger to play it. The settings and controls are there too."
+      "<br><br>Requires Enable VR. Opens only if a headset is ready, and never starts SteamVR "
+      "by itself. Tools &gt; Open VR Game Library opens it at any time while no game runs."
+      "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
+  static constexpr char TR_LIBRARY_AFTER_GAME_DESCRIPTION[] =
+      QT_TR_NOOP("Comes back to the VR game library when a game played in the headset ends."
+                 "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
   static constexpr char TR_USE_VULKAN_MULTIVIEW_DESCRIPTION[] = QT_TR_NOOP(
       "Uses Vulkan multiview for OpenXR stereo rendering, and for the 3D of the Flat Screen, "
       "when the GPU and runtime support it."
@@ -949,6 +970,8 @@ void VRPane::AddDescriptions()
 
   m_enable_openxr->SetDescription(tr(TR_ENABLE_OPENXR_DESCRIPTION));
   m_flat_screen->SetDescription(tr(TR_FLAT_SCREEN_DESCRIPTION));
+  m_library_at_start->SetDescription(tr(TR_LIBRARY_AT_START_DESCRIPTION));
+  m_library_after_game->SetDescription(tr(TR_LIBRARY_AFTER_GAME_DESCRIPTION));
   m_use_vulkan_multiview->SetDescription(tr(TR_USE_VULKAN_MULTIVIEW_DESCRIPTION));
   m_reference_space_mode->SetDescription(tr(TR_REFERENCE_SPACE_MODE_DESCRIPTION));
   m_tracking_mode->SetDescription(tr(TR_TRACKING_MODE_DESCRIPTION));
@@ -1071,6 +1094,10 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_ENABLE_OPENXR.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_FLAT_SCREEN,
                            Config::GFX_VR_FLAT_SCREEN.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_LIBRARY_AT_START,
+                           Config::GFX_VR_LIBRARY_AT_START.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_LIBRARY_AFTER_GAME,
+                           Config::GFX_VR_LIBRARY_AFTER_GAME.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_REFERENCE_SPACE_MODE,
                            Config::GFX_VR_REFERENCE_SPACE_MODE.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_TRACKING_MODE,

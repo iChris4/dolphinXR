@@ -429,6 +429,8 @@ def cmd_selftest(args):
         "[Analytics]\nEnabled = False\nPermissionAsked = True\n"
         f"[AutoUpdate]\nDolphinXRTrack = updater-test\nHashOverride = {old_hash}\n"
     )
+    # The test must not take over a connected headset.
+    (config.parent / "GFX.ini").write_text("[VR]\nLibraryAtStart = False\n")
 
     done = threading.Event()
     reported = {}

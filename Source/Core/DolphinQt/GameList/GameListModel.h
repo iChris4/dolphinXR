@@ -40,6 +40,8 @@ public:
   std::shared_ptr<const UICommon::GameFile> GetGameFile(int index) const;
   std::string GetNetPlayName(const UICommon::GameFile& game) const;
   bool ShouldDisplayGameListItem(int index) const;
+  // The View menu's platforms and regions, without the search.
+  bool PassesFilters(int index) const;
   void SetSearchTerm(const QString& term);
 
   // Using a custom sort role as it sometimes differs slightly from the default Qt::DisplayRole.

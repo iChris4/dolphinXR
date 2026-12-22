@@ -372,6 +372,10 @@ void MenuBar::AddToolsMenu()
 #ifdef ENABLE_VR
   tools_menu->addAction(tr("&Issue Report..."), this, &MenuBar::ShowIssueReport);
 #endif
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+  m_vr_library_action = tools_menu->addAction(QString{}, this, &MenuBar::ToggleVRLibrary);
+  SetVRLibraryOpen(false);
+#endif
 
   for (int i = 0; i < 4; i++)
   {
@@ -385,6 +389,12 @@ void MenuBar::AddToolsMenu()
   m_wii_remotes[4] = connect_wii_remotes_menu->addAction(tr("Connect &Balance Board"), this,
                                                          [this] { emit ConnectWiiRemote(4); });
   m_wii_remotes[4]->setCheckable(true);
+}
+
+void MenuBar::SetVRLibraryOpen(bool open)
+{
+  if (m_vr_library_action)
+    m_vr_library_action->setText(open ? tr("Close &VR Game Library") : tr("Open &VR Game Library"));
 }
 
 void MenuBar::AddEmulationMenu()

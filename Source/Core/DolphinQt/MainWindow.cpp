@@ -128,6 +128,7 @@
 #include "DolphinQt/TAS/GCTASInputWindow.h"
 #include "DolphinQt/TAS/WiiTASInputWindow.h"
 #include "DolphinQt/ToolBar.h"
+#include "DolphinQt/VRLibrary/VRLibraryController.h"
 #include "DolphinQt/WiiUpdate.h"
 #include "DolphinQt/WiimoteMotionTester/WiimoteMotionTesterWindow.h"
 #ifdef ENABLE_VR
@@ -311,6 +312,8 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
   AgentServer::Server::GetInstance().SetFrontendActions(std::move(agent_actions));
 #endif
 
+  CreateVRLibrary();
+
 #ifdef USE_RETRO_ACHIEVEMENTS
   AchievementManager::GetInstance().Init(reinterpret_cast<void*>(winId()));
   if (AchievementManager::GetInstance().IsHardcoreModeActive())
@@ -385,6 +388,10 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
 
 MainWindow::~MainWindow()
 {
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+  // Its thread uses the controllers and the settings.
+  delete m_vr_library;
+#endif
 #ifdef ENABLE_VR
   AgentServer::Server::GetInstance().SetGameCodesChangedCallback(nullptr);
   AgentServer::Server::GetInstance().SetFrontendActions({});
@@ -1012,6 +1019,12 @@ void MainWindow::OnStopComplete()
     StartGame(std::move(m_pending_boot));
     m_pending_boot.reset();
   }
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+  else if (!m_exit_requested && !Settings::Instance().IsBatchModeEnabled())
+  {
+    m_vr_library->OpenAfterGame();
+  }
+#endif
 }
 
 bool MainWindow::RequestStop()
@@ -1483,6 +1496,27 @@ void MainWindow::RecordIssue()
   CreateIssueReportWindow();
   // The window stays hidden while recording, and shows itself with the capture.
   m_issue_report->ToggleRecording();
+#endif
+}
+
+void MainWindow::CreateVRLibrary()
+{
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+  m_vr_library = new VRLibraryController(
+      m_game_list->GetGameListModel(),
+      [this](const std::string& path) { StartGame(path, ScanForSecondDisc::Yes); },
+      [this] { return GetWindowSystemInfo(); }, this);
+  connect(m_menu_bar, &MenuBar::ToggleVRLibrary, m_vr_library, &VRLibraryController::Toggle);
+  connect(m_vr_library, &VRLibraryController::OpenChanged, m_menu_bar, &MenuBar::SetVRLibraryOpen);
+  connect(m_menu_bar, &MenuBar::GameListPlatformVisibilityToggled, m_vr_library,
+          &VRLibraryController::UpdateGames);
+  connect(m_menu_bar, &MenuBar::GameListRegionVisibilityToggled, m_vr_library,
+          &VRLibraryController::UpdateGames);
+  // Once this window is ready. A game given on the command line runs by then.
+  QTimer::singleShot(0, m_vr_library, [this] {
+    if (!Settings::Instance().IsBatchModeEnabled())
+      m_vr_library->OpenAtStart();
+  });
 #endif
 }
 

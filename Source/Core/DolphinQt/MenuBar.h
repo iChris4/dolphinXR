@@ -47,6 +47,7 @@ public:
   explicit MenuBar(QWidget* parent = nullptr);
 
   void UpdateToolsMenu(Core::State state);
+  void SetVRLibraryOpen(bool open);
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
   void UpdateAchievementDevelopmentMenu();
 #endif  // RC_CLIENT_SUPPORTS_RAINTEGRATION
@@ -104,6 +105,7 @@ signals:
   void ConnectWiiRemote(int id);
   void ShowWiimoteMotionTester();
   void ShowIssueReport();
+  void ToggleVRLibrary();
 
 #ifdef USE_RETRO_ACHIEVEMENTS
   void ShowAchievementsWindow();
@@ -248,6 +250,7 @@ private:
   QAction* m_frame_advance_action;
   QAction* m_screenshot_action;
   QAction* m_boot_sysmenu;
+  QAction* m_vr_library_action = nullptr;
   QMenu* m_state_load_menu;
   QMenu* m_state_save_menu;
   QMenu* m_state_slot_menu;

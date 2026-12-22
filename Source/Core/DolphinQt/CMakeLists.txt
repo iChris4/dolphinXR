@@ -469,6 +469,8 @@ add_executable(dolphin-emu
   IssueReport/IssueReportWindow.h
   IssueReport/ReportImageView.cpp
   IssueReport/ReportImageView.h
+  VRLibrary/VRLibraryController.cpp
+  VRLibrary/VRLibraryController.h
   WiimoteMotionTester/WiimoteMotionPlot.cpp
   WiimoteMotionTester/WiimoteMotionPlot.h
   WiimoteMotionTester/WiimoteMotionTesterWindow.cpp
