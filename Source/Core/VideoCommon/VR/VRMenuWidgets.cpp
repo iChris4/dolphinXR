@@ -21,9 +21,17 @@ constexpr ImVec4 ARMED_COLOR{0.70f, 0.18f, 0.15f, 1.0f};
 constexpr ImVec4 ARMED_HOVERED_COLOR{0.85f, 0.25f, 0.20f, 1.0f};
 constexpr ImVec4 ARMED_ACTIVE_COLOR{0.95f, 0.32f, 0.26f, 1.0f};
 
-float LabelColumnWidth()
+// Where the controls of this window's rows start, after a row's label was drawn: one column for all
+// of them, that leaves room for the longest label seen so far (up to half of the window).
+float GetControlColumn()
 {
-  return ImGui::GetFontSize() * 16.0f;
+  constexpr ImGuiID COLUMN_ID = 0x4C41424C;
+  const float needed =
+      ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetStyle().ItemSpacing.x;
+  float* const column =
+      ImGui::GetStateStorage()->GetFloatRef(COLUMN_ID, ImGui::GetFontSize() * 16.0f);
+  *column = std::max(*column, std::min(needed, ImGui::GetWindowWidth() * 0.5f));
+  return *column;
 }
 
 float StepButtonWidth()
@@ -152,7 +160,7 @@ void BeginRow(const char* label, const char* tooltip, Config::LayerType active_l
     Tooltip("This game (or a hotkey) overrides this setting. Changes here last until the game "
             "stops; use \"Save for This Game\" to keep them.");
   }
-  ImGui::SameLine(LabelColumnWidth());
+  ImGui::SameLine(GetControlColumn());
 }
 
 float ControlWidth()
