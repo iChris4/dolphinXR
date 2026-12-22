@@ -106,11 +106,25 @@ TEST(OpenXRBindingWizardModel, CountsTheChangesApplyMakes)
   EXPECT_EQ(model.GetChangeCount(), 1u);
 }
 
+TEST(OpenXRBindingWizardModel, CountsTheChangesOfALoadedProfile)
+{
+  VR::OpenXRBindingWizardModel model({"A", "X", ""}, {"A", "B", "C"});
+  EXPECT_EQ(model.GetExpressions(), (std::vector<std::string>{"A", "X", ""}));
+  EXPECT_FALSE(model.IsChanged(0));
+  EXPECT_TRUE(model.IsChanged(1));
+  EXPECT_TRUE(model.IsChanged(2));
+  EXPECT_EQ(model.GetChangeCount(), 2u);
+}
+
 TEST(OpenXRBindingWizardModel, ShowsExpressionsWithoutQuotes)
 {
   EXPECT_EQ(VR::GetBindingText("`Right Button Squeeze`&`Right Squeeze`"),
             "Right Button Squeeze&Right Squeeze");
   EXPECT_EQ(VR::GetBindingText("@(Ctrl+O)"), "@(Ctrl+O)");
+  // In a mapping for another device.
+  EXPECT_EQ(VR::GetBindingText("`OpenXR/0/OpenXR Controller:Left Trigger`|`XInput/0/Gamepad:Start`|"
+                               "`OpenXR/0/OpenXR Controller:Left Button X`"),
+            "Left Trigger|XInput/0/Gamepad:Start|Left Button X");
   EXPECT_EQ(VR::GetBindingText(""), "");
 }
 

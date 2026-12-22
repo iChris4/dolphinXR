@@ -13,9 +13,9 @@
 #include "Core/System.h"
 #include "DolphinQt/Config/Mapping/MappingWindow.h"
 #include "DolphinQt/Settings.h"
-#include "InputCommon/ControlReference/ControlReference.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
+#include "InputCommon/InputConfig.h"
 #if defined(ENABLE_VR) && defined(HAS_VULKAN)
 #include "VideoCommon/VR/OpenXRUtilitySession.h"
 
@@ -180,18 +180,9 @@ void OpenXRWiimoteConfigSessionController::FinishSession()
     return;
   }
 
-  {
-    const auto lock = controller->GetStateLock();
-    ciface::Core::DeviceQualifier device;
-    device.FromString(pending.default_device);
-    controller->SetDefaultDevice(device);
-    for (auto& binding : pending.bindings)
-    {
-      if (binding.reference)
-        binding.reference->SetExpression(std::move(binding.expression));
-    }
-    controller->UpdateReferences(g_controller_interface);
-  }
+  controller->LoadConfig(&pending.config);
+  controller->UpdateReferences(g_controller_interface);
+  controller->GetConfig()->GenerateControllerTextures();
 
   emit m_window->ConfigChanged();
   emit m_window->Save();

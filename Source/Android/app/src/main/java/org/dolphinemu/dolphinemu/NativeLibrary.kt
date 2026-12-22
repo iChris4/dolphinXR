@@ -18,6 +18,7 @@ import org.dolphinemu.dolphinemu.dialogs.AlertMessage
 import org.dolphinemu.dolphinemu.ui.main.MainActivity
 import org.dolphinemu.dolphinemu.utils.CompressCallback
 import org.dolphinemu.dolphinemu.utils.Log
+import org.dolphinemu.dolphinemu.utils.VRMenuKeyboard
 import java.lang.ref.WeakReference
 import java.util.concurrent.Semaphore
 
@@ -387,14 +388,19 @@ object NativeLibrary {
 
     /**
      * Shows the system keyboard (the Quest keyboard overlay) to edit a text field of the in-game
-     * VR menu, starting from [text]. Called from native code; each edit goes back through
-     * [SetVRMenuText], with done = true when the keyboard's Enter key finished it.
+     * VR menu or of the controller mapper, starting from [text]. Called from native code; each edit
+     * goes back through [SetVRMenuText], with done = true when the keyboard's Enter key finished it.
      */
     @JvmStatic
     @Keep
     fun showVRMenuKeyboard(text: String) {
-        emulationActivityRef.get()?.showVRMenuKeyboard(text)
+        val keyboard = openXRControllerMapperKeyboard ?: emulationActivityRef.get()?.vrMenuKeyboard
+        keyboard?.show(text)
     }
+
+    /** Of the activity that runs the controller mapper, as long as it does. */
+    @Volatile
+    var openXRControllerMapperKeyboard: VRMenuKeyboard? = null
 
     @JvmStatic
     external fun SetVRMenuText(text: String, done: Boolean)

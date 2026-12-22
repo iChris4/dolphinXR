@@ -36,11 +36,15 @@ inline bool IsOpenXRMapperMappableGroup(ControllerEmu::GroupType type)
   }
 }
 
-// An expression as the headset's panels show it: without the quotes around the inputs' names.
+// An expression as the headset's panels show it: without the quotes around the inputs' names, nor
+// the VR controllers' device, which is in front of their inputs in a mapping for another device.
 inline std::string GetBindingText(std::string_view expression)
 {
+  constexpr std::string_view VR_DEVICE = "OpenXR/0/OpenXR Controller:";
   std::string text(expression);
   std::erase(text, '`');
+  for (size_t i = text.find(VR_DEVICE); i != std::string::npos; i = text.find(VR_DEVICE, i))
+    text.erase(i, VR_DEVICE.size());
   return text;
 }
 
@@ -75,6 +79,14 @@ public:
 
   explicit OpenXRBindingWizardModel(std::vector<std::string> expressions)
       : m_expressions(std::move(expressions)), m_original_expressions(m_expressions)
+  {
+  }
+
+  // With changes from the start (a loaded profile). As many `original_expressions`.
+  OpenXRBindingWizardModel(std::vector<std::string> expressions,
+                           std::vector<std::string> original_expressions)
+      : m_expressions(std::move(expressions)),
+        m_original_expressions(std::move(original_expressions))
   {
   }
 

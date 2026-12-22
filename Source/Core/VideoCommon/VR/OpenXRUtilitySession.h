@@ -10,9 +10,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
-class ControlReference;
+#include "Common/IniFile.h"
 
 namespace VR
 {
@@ -53,17 +52,12 @@ struct OpenXRUtilitySessionTarget
   int port = -1;
 };
 
-struct OpenXRPendingBinding
-{
-  ControlReference* reference = nullptr;
-  std::string expression;
-};
-
+// What the controller mapper made, for the GUI thread to load into the controller.
 struct OpenXRPendingBindings
 {
   OpenXRUtilitySessionTarget target;
-  std::string default_device;
-  std::vector<OpenXRPendingBinding> bindings;
+  // As ControllerEmu::EmulatedController::SaveConfig() writes it.
+  Common::IniFile::Section config;
 };
 
 // Owns a small Vulkan-backed OpenXR session used only while emulation is stopped. The session shows

@@ -10,17 +10,17 @@
 
 #include "Common/CommonTypes.h"
 
-// Text entry for the in-game VR menu through a system keyboard shown over the immersive session
+// Text entry for the headset's menus through a system keyboard shown over the immersive session
 // (Android: the Quest keyboard overlay). The frontend provides the keyboard; without one the menu
 // shows no text fields.
 namespace VR::TextInput
 {
-// Frontend: shows the keyboard to edit `text`. Called on the video thread; must not block.
+// Frontend: shows the keyboard to edit `text`. Called on the menu's thread; must not block.
 using ShowKeyboardFunction = void (*)(const std::string& text);
 void SetShowKeyboardFunction(ShowKeyboardFunction function);
 bool IsAvailable();
 
-// Menu (video thread): shows the keyboard to edit `text`. Returns the request TakeEdit reads.
+// Menu, on its thread: shows the keyboard to edit `text`. Returns the request TakeEdit reads.
 u32 Request(const std::string& text);
 // Frontend, any thread: the text of the field after each edit, with `done` when the keyboard's
 // Enter (Done) key finished it.

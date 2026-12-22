@@ -8,9 +8,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.Toast
 import org.dolphinemu.dolphinemu.NativeLibrary
 import org.dolphinemu.dolphinemu.R
+import org.dolphinemu.dolphinemu.utils.VRMenuKeyboard
 
 class OpenXRControllerMapperActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -53,7 +55,9 @@ class OpenXRControllerMapperActivity : Activity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                 View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        setContentView(View(this).apply { setBackgroundColor(Color.BLACK) })
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        setContentView(root)
+        NativeLibrary.openXRControllerMapperKeyboard = VRMenuKeyboard(this, root)
 
         val port = intent.getIntExtra(EXTRA_CONTROLLER_PORT, -1)
         val targetType = intent.getIntExtra(EXTRA_TARGET_TYPE, TARGET_WII_REMOTE)
@@ -69,6 +73,7 @@ class OpenXRControllerMapperActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(pollMapper)
         NativeLibrary.StopOpenXRControllerMapper()
+        NativeLibrary.openXRControllerMapperKeyboard = null
         super.onDestroy()
     }
 

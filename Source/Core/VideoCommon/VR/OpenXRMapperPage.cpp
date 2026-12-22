@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -22,26 +23,27 @@
 #include <fmt/format.h>
 #include <imgui.h>
 
+#include "Common/CommonTypes.h"
 #include "Common/HookableEvent.h"
-#include "Common/MathUtil.h"
+#include "Common/IniFile.h"
 #include "Common/MsgHandler.h"
 #include "Common/VR/OpenXRInputState.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/GCPadEmu.h"
 #include "Core/HW/Wiimote.h"
+#include "Core/HW/WiimoteEmu/WiimoteEmu.h"
 #include "Core/HotkeyManager.h"
 #include "InputCommon/ControlReference/ControlReference.h"
 #include "InputCommon/ControllerEmu/Control/Control.h"
 #include "InputCommon/ControllerEmu/ControlGroup/Attachments.h"
-#include "InputCommon/ControllerEmu/ControlGroup/MixedTriggers.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
-#include "InputCommon/ControllerEmu/StickGate.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/MappingCommon.h"
 #include "InputCommon/InputConfig.h"
 #include "VideoCommon/VR/OpenXRBindingWizardModel.h"
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/OpenXRPanelPage.h"
+#include "VideoCommon/VR/VRControllerProfiles.h"
 #include "VideoCommon/VR/VRInputVisuals.h"
 #include "VideoCommon/VR/VRLaserPanel.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
@@ -79,10 +81,8 @@ constexpr float CARD_TITLE_HEIGHT = 38.0f;
 constexpr float ROW_GAP = 8.0f;
 constexpr ImVec2 ROW_PADDING{12.0f, 7.0f};
 constexpr float STICK_RADIUS = 66.0f;
-constexpr float STICK_CELL_WIDTH = 2.0f * STICK_RADIUS + 34.0f;
-constexpr float INPUTS_HEIGHT =
+constexpr float TOP_CARD_HEIGHT =
     2.0f * CARD_PADDING + CARD_TITLE_HEIGHT + 2.0f * STICK_RADIUS + 8.0f + NAME_FONT_SIZE;
-constexpr float TRIGGERS_WIDTH = 380.0f;
 
 constexpr ImU32 GROUP_COLOR = IM_COL32(115, 209, 255, 255);
 constexpr ImU32 CHANGED_COLOR = IM_COL32(250, 189, 64, 255);
@@ -111,7 +111,6 @@ struct MappableControl
 struct MappableGroup
 {
   std::string name;
-  const ControllerEmu::ControlGroup* group = nullptr;
   size_t first_control = 0;
   size_t control_count = 0;
 };
@@ -166,92 +165,66 @@ const char* GetHotkeyTabName(int hotkey_group)
   }
 }
 
-// What the staged bindings read, as the game will read them once they are applied. The controller's
-// own references keep their expressions until then.
-class StagedInputs
+// A copy of an emulated controller, for the changes made here: the controller itself gets them all
+// at Apply. Its controls read what the controller's will, then.
+class StagedController
 {
 public:
-  StagedInputs()
+  explicit StagedController(std::unique_ptr<ControllerEmu::EmulatedController> copy)
+      : m_controller(std::move(copy))
   {
-    m_default_device.FromString(OPENXR_DEVICE);
     m_devices_changed_hook = g_controller_interface.RegisterDevicesChangedCallback(
         [this] { m_devices_changed.store(true, std::memory_order_relaxed); });
   }
 
-  ~StagedInputs()
+  ControllerEmu::EmulatedController& Get() const { return *m_controller; }
+
+  void CopyFrom(ControllerEmu::EmulatedController* original)
   {
-    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
-    m_references.clear();
+    Common::IniFile::Section config;
+    original->SaveConfig(&config);
+    m_controller->LoadConfig(&config);
+    // The mapper is for the VR controllers.
+    m_controller->SetDefaultDevice(OPENXR_DEVICE);
+    UpdateReferences();
   }
 
-  void Add(const ControlReference& original)
+  Common::IniFile::Section GetConfig() const
   {
-    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
-    auto& reference = m_references.emplace_back(std::make_unique<InputReference>());
-    reference->range = original.range;
-    reference->SetExpression(original.GetExpression());
-    m_values.push_back(0.0);
-    UpdateReference(reference.get());
+    Common::IniFile::Section config;
+    m_controller->SaveConfig(&config);
+    return config;
   }
 
-  void Set(size_t index, const std::string& expression)
+  bool LoadProfile(const std::string& path)
   {
-    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
-    m_references[index]->SetExpression(expression);
-    UpdateReference(m_references[index].get());
+    if (!LoadControllerProfile(path, m_controller.get()))
+      return false;
+    UpdateReferences();
+    return true;
   }
 
+  void SetExpression(ControlReference* reference, std::string expression)
+  {
+    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
+    reference->SetExpression(std::move(expression));
+    m_controller->UpdateSingleControlReference(g_controller_interface, reference);
+  }
+
+  // At each frame, before the controls are read.
   void Update()
   {
-    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
     if (m_devices_changed.exchange(false, std::memory_order_relaxed))
-    {
-      for (const auto& reference : m_references)
-        UpdateReference(reference.get());
-    }
-    for (size_t i = 0; i < m_references.size(); ++i)
-      m_values[i] = m_references[i]->State(0.0);
+      UpdateReferences();
   }
-
-  ControlState Get(size_t index) const { return m_values[index]; }
 
 private:
-  void UpdateReference(InputReference* reference)
-  {
-    ciface::ExpressionParser::ControlEnvironment environment(g_controller_interface,
-                                                             m_default_device, m_variables);
-    reference->UpdateReference(environment);
-  }
+  void UpdateReferences() { m_controller->UpdateReferences(g_controller_interface); }
 
-  ciface::Core::DeviceQualifier m_default_device;
-  ciface::ExpressionParser::ControlEnvironment::VariableContainer m_variables;
-  std::vector<std::unique_ptr<InputReference>> m_references;
-  std::vector<ControlState> m_values;
+  std::unique_ptr<ControllerEmu::EmulatedController> m_controller;
   std::atomic<bool> m_devices_changed{false};
   Common::EventHook m_devices_changed_hook;
 };
-
-// The points of a shape around the center, clockwise on screen.
-template <typename Function>
-std::vector<ImVec2> MakeShape(size_t point_count, const Common::DVec2& center, Function get_radius)
-{
-  std::vector<ImVec2> points;
-  points.reserve(point_count);
-  for (size_t i = 0; i < point_count; ++i)
-  {
-    const double angle =
-        MathUtil::TAU * static_cast<double>(point_count - i) / static_cast<double>(point_count);
-    const double radius = get_radius(angle);
-    points.push_back({static_cast<float>(center.x + std::cos(angle) * radius),
-                      static_cast<float>(center.y + std::sin(angle) * radius)});
-  }
-  return points;
-}
-
-ImVec2 ToImVec2(const Common::DVec2& vector)
-{
-  return {static_cast<float>(vector.x), static_cast<float>(vector.y)};
-}
 
 class MapperPage final : public OpenXRPanelPage
 {
@@ -263,11 +236,20 @@ public:
 
   bool Initialize(std::string* error) override
   {
+    if (!CopyController())
+    {
+      *error = "the selected controller does not exist";
+      return false;
+    }
     FindControls();
-    if (m_model && m_model->IsValid())
-      return true;
-    *error = "selected controller has no bindable controls";
-    return false;
+    if (!m_model->IsValid())
+    {
+      *error = "selected controller has no bindable controls";
+      return false;
+    }
+    m_original_config = m_staged->GetConfig();
+    m_profiles = FindControllerProfiles(*m_config);
+    return true;
   }
 
   Result GetResult() const override
@@ -292,52 +274,89 @@ private:
     Detecting,
   };
 
-  void FindControls()
+  bool CopyController()
   {
-    InputConfig* config = nullptr;
+    std::unique_ptr<ControllerEmu::EmulatedController> copy;
     switch (m_target.type)
     {
     case OpenXRUtilitySessionTargetType::WiiRemote:
-      config = Wiimote::GetConfig();
-      m_title = fmt::format("Wii Remote {}", m_target.port + 1);
+      m_config = Wiimote::GetConfig();
+      copy = std::make_unique<WiimoteEmu::Wiimote>(m_target.port);
       break;
     case OpenXRUtilitySessionTargetType::GameCubeController:
-      config = Pad::GetConfig();
-      m_title = fmt::format("GameCube Controller {}", m_target.port + 1);
+      m_config = Pad::GetConfig();
+      copy = std::make_unique<GCPad>(m_target.port);
       break;
     case OpenXRUtilitySessionTargetType::Hotkeys:
-      config = HotkeyManagerEmu::GetConfig();
-      m_title = "Hotkeys";
+      m_config = HotkeyManagerEmu::GetConfig();
+      copy = std::make_unique<HotkeyManager>();
       break;
     }
-    ControllerEmu::EmulatedController* const controller =
-        config && m_target.port >= 0 && m_target.port < config->GetControllerCount() ?
-            config->GetController(m_target.port) :
+    ControllerEmu::EmulatedController* const original =
+        m_config && m_target.port >= 0 && m_target.port < m_config->GetControllerCount() ?
+            m_config->GetController(m_target.port) :
             nullptr;
-    if (!controller)
-      return;
+    if (!original)
+      return false;
+    m_staged = std::make_unique<StagedController>(std::move(copy));
+    m_staged->CopyFrom(original);
+    RememberExpressions(m_staged->Get());
+    return true;
+  }
 
-    if (m_target.type == OpenXRUtilitySessionTargetType::Hotkeys)
+  // With those of every extension: a profile may select another one.
+  void RememberExpressions(const ControllerEmu::ControlGroupContainer& container)
+  {
+    for (const auto& group : container.groups)
     {
+      for (const auto& control : group->controls)
+        m_original_expressions[control->control_ref.get()] = control->control_ref->GetExpression();
+      if (group->type != ControllerEmu::GroupType::Attachments)
+        continue;
+      for (const auto& attachment :
+           static_cast<const ControllerEmu::Attachments&>(*group).GetAttachmentList())
+      {
+        RememberExpressions(*attachment);
+      }
+    }
+  }
+
+  // Of the staged controller. Again after a profile, which may bring another extension.
+  void FindControls()
+  {
+    m_controls.clear();
+    m_tabs.clear();
+    const ControllerEmu::EmulatedController& controller = m_staged->Get();
+    switch (m_target.type)
+    {
+    case OpenXRUtilitySessionTargetType::WiiRemote:
+      m_title = fmt::format("Wii Remote {}", m_target.port + 1);
+      m_tabs.emplace_back();
+      AddGroups(controller, {});
+      AddExtension(controller);
+      break;
+    case OpenXRUtilitySessionTargetType::GameCubeController:
+      m_title = fmt::format("GameCube Controller {}", m_target.port + 1);
+      m_tabs.emplace_back();
+      AddGroups(controller, {});
+      break;
+    case OpenXRUtilitySessionTargetType::Hotkeys:
+      m_title = "Hotkeys";
       for (int i = 0; i < NUM_HOTKEY_GROUPS; ++i)
         AddHotkeyGroup(i);
+      break;
     }
-    else
-    {
-      m_tabs.emplace_back();
-      AddGroups(*controller, {});
-    }
-    if (m_target.type == OpenXRUtilitySessionTargetType::WiiRemote)
-      AddExtension(*controller);
 
     std::vector<std::string> expressions;
-    expressions.reserve(m_controls.size());
+    std::vector<std::string> original_expressions;
     for (const MappableControl& control : m_controls)
     {
-      expressions.emplace_back(control.reference->GetExpression());
-      m_inputs.Add(*control.reference);
+      expressions.push_back(control.reference->GetExpression());
+      original_expressions.push_back(m_original_expressions[control.reference]);
     }
-    m_model = std::make_unique<OpenXRBindingWizardModel>(std::move(expressions));
+    m_model = std::make_unique<OpenXRBindingWizardModel>(std::move(expressions),
+                                                         std::move(original_expressions));
+    m_values.assign(m_controls.size(), 0.0);
   }
 
   void AddHotkeyGroup(int index)
@@ -356,7 +375,8 @@ private:
     if (tab == m_tabs.end())
       tab = m_tabs.insert(m_tabs.end(), Tab{.name = tab_name});
     const ControllerEmu::ControlGroup* const group =
-        HotkeyManagerEmu::GetHotkeyGroup(static_cast<HotkeyGroup>(index));
+        static_cast<const HotkeyManager&>(m_staged->Get())
+            .GetHotkeyGroup(static_cast<HotkeyGroup>(index));
     AddGroup(*group, name.empty() ? Common::GetStringT(group->ui_name.c_str()) : name, &*tab);
   }
 
@@ -403,24 +423,32 @@ private:
       }
     }
     if (m_controls.size() != first)
-      tab->groups.push_back({std::move(name), &group, first, m_controls.size() - first});
+      tab->groups.push_back({std::move(name), first, m_controls.size() - first});
   }
 
   void DrawPanel() override
   {
     g_controller_interface.UpdateInput();
     UpdateCapture();
-    m_inputs.Update();
+    ReadControls();
 
     ImGui::BeginDisabled(IsCapturing());
     if (DrawHeader("Controller Mapper", m_title.c_str(), "Cancel"))
       m_model->Cancel();
     ImGui::EndDisabled();
 
-    DrawInputs();
+    DrawTopCards();
     DrawTabs();
     DrawFooter();
     PublishOnce();
+  }
+
+  void ReadControls()
+  {
+    m_staged->Update();
+    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
+    for (size_t i = 0; i < m_controls.size(); ++i)
+      m_values[i] = static_cast<float>(m_controls[i].reference->State(0.0));
   }
 
   bool IsCapturing() const { return m_capture_phase != CapturePhase::Idle; }
@@ -432,11 +460,7 @@ private:
     m_published = true;
     OpenXRPendingBindings pending;
     pending.target = m_target;
-    pending.default_device = OPENXR_DEVICE;
-    pending.bindings.reserve(m_controls.size());
-    const auto& expressions = m_model->GetExpressions();
-    for (size_t i = 0; i < m_controls.size(); ++i)
-      pending.bindings.push_back({m_controls[i].reference, expressions[i]});
+    pending.config = m_staged->GetConfig();
     m_publish(std::move(pending));
   }
 
@@ -499,12 +523,11 @@ private:
       EndCapture(fmt::format("{} is unchanged: no input was pressed", name));
       return;
     }
-    ciface::Core::DeviceQualifier default_device;
-    default_device.FromString(OPENXR_DEVICE);
+    // A profile can be for another device: the binding then names the VR controllers.
     const std::string expression = ciface::MappingCommon::BuildExpression(
-        detections, default_device, ciface::MappingCommon::Quote::On);
+        detections, m_staged->Get().GetDefaultDevice(), ciface::MappingCommon::Quote::On);
     m_model->AcceptBinding(expression);
-    m_inputs.Set(m_model->GetIndex(), expression);
+    m_staged->SetExpression(m_controls[m_model->GetIndex()].reference, expression);
     EndCapture(fmt::format("{} is now {}", name, GetBindingText(expression)));
   }
 
@@ -516,28 +539,82 @@ private:
                   title_color, title, size.x - 2.0f * CARD_PADDING);
   }
 
-  // What the VR controllers do, then what the game gets of it.
-  void DrawInputs()
+  // What the VR controllers do, and the profiles.
+  void DrawTopCards()
   {
-    ReadGameInputs();
-    const float game_width =
-        std::max(static_cast<float>(m_game_sticks.size()) * STICK_CELL_WIDTH +
-                     (m_game_triggers ? TRIGGERS_WIDTH : 0.0f) + 2.0f * CARD_PADDING,
-                 220.0f);
-    const bool has_game = !m_game_sticks.empty() || m_game_triggers;
-
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 card{(ImGui::GetContentRegionAvail().x - 2.0f * GAP) / 3.0f, TOP_CARD_HEIGHT};
+    const float step = card.x + GAP;
     ImDrawList* const list = ImGui::GetWindowDrawList();
-    ImVec2 position = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x - (has_game ? game_width + GAP : 0.0f);
-    const ImVec2 controller_size{(width - GAP) * 0.5f, INPUTS_HEIGHT};
-    ImGui::Dummy({0.0f, INPUTS_HEIGHT});
-    for (size_t hand = 0; hand < 2; ++hand)
+    DrawController(list, origin, card, 0);
+    DrawController(list, {origin.x + step, origin.y}, card, 1);
+    DrawProfiles(list, {origin.x + 2.0f * step, origin.y}, card);
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({0.0f, TOP_CARD_HEIGHT});
+  }
+
+  // Loading fills in the panel. Saving takes what the panel shows, applied or not.
+  void DrawProfiles(ImDrawList* list, const ImVec2& min, const ImVec2& size)
+  {
+    DrawCard(list, min, size, "Profile", GROUP_COLOR);
+    const float width = size.x - 2.0f * CARD_PADDING;
+    const float button_width = ImGui::GetFontSize() * 6.0f;
+    ImVec2 row{min.x + CARD_PADDING, min.y + CARD_PADDING + CARD_TITLE_HEIGHT + 4.0f};
+
+    ImGui::PushID("profile");
+    ImGui::BeginDisabled(IsCapturing());
+    ImGui::SetCursorScreenPos(row);
+    const std::optional<ControllerProfile> loaded =
+        m_profile_rows.DrawLoad(m_profiles, width, button_width);
+
+    row.y += ImGui::GetFrameHeight() + 20.0f;
+    ImGui::SetCursorScreenPos(row);
+    const std::optional<ControllerProfile> saved =
+        m_profile_rows.DrawSave(m_profiles, *m_config, width, button_width, &m_status);
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    AddText(list, NAME_FONT_SIZE, {row.x, min.y + size.y - CARD_PADDING - NAME_FONT_SIZE},
+            DIM_COLOR, m_profile_rows.GetSaveHint(m_profiles));
+
+    if (loaded)
+      LoadProfile(*loaded);
+    else if (saved)
+      SaveProfile(*saved);
+  }
+
+  void LoadProfile(const ControllerProfile& profile)
+  {
+    if (!m_staged->LoadProfile(profile.path))
     {
-      DrawController(list, position, controller_size, hand);
-      position.x += controller_size.x + GAP;
+      m_status = fmt::format("Could not read profile \"{}\"", profile.name);
+      return;
     }
-    if (has_game)
-      DrawGameInputs(list, position, {game_width, INPUTS_HEIGHT});
+    FindControls();
+    m_status = fmt::format("Loaded profile \"{}\"", profile.name);
+    if (const std::string device = m_staged->Get().GetDefaultDevice().ToString();
+        device != OPENXR_DEVICE)
+    {
+      m_status += fmt::format(", made for {}", device);
+    }
+    if (HasChanges())
+      m_status += ": Apply to use it";
+  }
+
+  void SaveProfile(const ControllerProfile& profile)
+  {
+    if (!SaveControllerProfile(profile.path, &m_staged->Get()))
+    {
+      m_status = fmt::format("Could not save profile \"{}\"", profile.name);
+      return;
+    }
+    m_status = fmt::format("Saved profile \"{}\"", profile.name);
+    m_profiles = FindControllerProfiles(*m_config);
+  }
+
+  // Of the bindings and of what the panel does not show: a profile has dead zones and the like.
+  bool HasChanges() const
+  {
+    return m_staged->GetConfig().GetValues() != m_original_config.GetValues();
   }
 
   void DrawController(ImDrawList* list, const ImVec2& min, const ImVec2& size, size_t hand)
@@ -573,8 +650,7 @@ private:
       constexpr float BAR_HEIGHT = 28.0f;
       constexpr float BAR_LEFT = 96.0f;
       AddText(list, NAME_FONT_SIZE, {left, y + 4.0f}, TITLE_COLOR, name);
-      InputVisuals::DrawBar(list, {left + BAR_LEFT, y}, {right, y + BAR_HEIGHT}, {.value = value},
-                            color);
+      InputVisuals::DrawBar(list, {left + BAR_LEFT, y}, {right, y + BAR_HEIGHT}, value, color);
       y += BAR_HEIGHT + 12.0f;
     }
 
@@ -619,116 +695,6 @@ private:
     AddText(list, NAME_FONT_SIZE,
             {stick.x - MeasureText(NAME_FONT_SIZE, text) * 0.5f, stick.y + STICK_RADIUS + 8.0f},
             DIM_COLOR, text);
-  }
-
-  struct GameStick
-  {
-    std::string name;
-    InputVisuals::Stick stick;
-  };
-  struct GameTrigger
-  {
-    std::string name;
-    InputVisuals::Bar bar;
-    bool pressed = false;
-  };
-
-  void ReadGameInputs()
-  {
-    // The dead zones and the like can be expressions too.
-    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
-    m_game_sticks.clear();
-    m_game_triggers.reset();
-    for (const Tab& tab : m_tabs)
-    {
-      for (const MappableGroup& group : tab.groups)
-      {
-        if (group.group->type == ControllerEmu::GroupType::Stick)
-          m_game_sticks.push_back({group.name, ReadStick(group)});
-        else if (group.group->type == ControllerEmu::GroupType::MixedTriggers)
-          m_game_triggers = ReadTriggers(group);
-      }
-    }
-  }
-
-  // As ControllerEmu::AnalogStick reads its own controls: up, down, left, right and the modifier.
-  InputVisuals::Stick ReadStick(const MappableGroup& group) const
-  {
-    const auto& input = static_cast<const ControllerEmu::ReshapableInput&>(*group.group);
-    const auto get = [&](size_t control) { return m_inputs.Get(group.first_control + control); };
-    const Common::DVec2 raw{get(3) - get(2), get(0) - get(1)};
-    constexpr size_t POINT_COUNT = 32;
-    return {
-        .gate = MakeShape(POINT_COUNT, {},
-                          [&](double angle) { return input.GetGateRadiusAtAngle(angle); }),
-        .dead_zone = MakeShape(POINT_COUNT, input.GetCenter(),
-                               [&](double angle) { return input.GetDeadzoneRadiusAtAngle(angle); }),
-        .input_range = MakeShape(2 * POINT_COUNT, input.GetCenter(),
-                                 [&](double angle) { return input.GetInputRadiusAtAngle(angle); }),
-        .raw = ToImVec2(raw),
-        .adjusted = ToImVec2(input.Reshape(raw.x, raw.y, get(4))),
-        .is_yellow = m_target.type == OpenXRUtilitySessionTargetType::GameCubeController &&
-                     input.name == GCPad::C_STICK_GROUP};
-  }
-
-  // As ControllerEmu::MixedTriggers::GetState() reads its own: the buttons, then the analog values.
-  std::vector<GameTrigger> ReadTriggers(const MappableGroup& group) const
-  {
-    const auto& input = static_cast<const ControllerEmu::MixedTriggers&>(*group.group);
-    const ControlState dead_zone = input.GetDeadzone();
-    const ControlState threshold = input.GetThreshold();
-    const auto get = [&](size_t control) {
-      return ControllerEmu::ControlGroup::ApplyDeadzone(m_inputs.Get(group.first_control + control),
-                                                        dead_zone);
-    };
-    const size_t count = group.control_count / 2;
-    std::vector<GameTrigger> triggers;
-    for (size_t i = 0; i < count; ++i)
-    {
-      const bool pressed = get(i) >= threshold;
-      const ControlState value = pressed ? 1.0 : std::min(get(count + i), 1.0);
-      triggers.push_back({m_controls[group.first_control + i].name,
-                          {.value = static_cast<float>(value),
-                           .dead_zone = static_cast<float>(dead_zone),
-                           .threshold = static_cast<float>(threshold)},
-                          pressed});
-    }
-    return triggers;
-  }
-
-  void DrawGameInputs(ImDrawList* list, const ImVec2& min, const ImVec2& size) const
-  {
-    DrawCard(list, min, size, "In the Game", InputVisuals::GAME_COLOR);
-    const float top = min.y + CARD_PADDING + CARD_TITLE_HEIGHT;
-    float x = min.x + CARD_PADDING;
-    for (const GameStick& stick : m_game_sticks)
-    {
-      const ImVec2 center{x + STICK_CELL_WIDTH * 0.5f - 6.0f, top + STICK_RADIUS};
-      InputVisuals::DrawStick(list, center, STICK_RADIUS, stick.stick);
-      // Without the extension's name in front.
-      const size_t name_start = stick.name.rfind(" - ");
-      DrawCaption(list, center,
-                  name_start == std::string::npos ?
-                      std::string_view(stick.name) :
-                      std::string_view(stick.name).substr(name_start + 3));
-      x += STICK_CELL_WIDTH;
-    }
-    if (!m_game_triggers)
-      return;
-
-    constexpr float BAR_HEIGHT = 40.0f;
-    const float right = min.x + size.x - CARD_PADDING;
-    x += 16.0f;
-    float y = top + 14.0f;
-    for (const GameTrigger& trigger : *m_game_triggers)
-    {
-      constexpr float BUTTON_WIDTH = 60.0f;
-      InputVisuals::DrawBar(list, {x, y}, {right - BUTTON_WIDTH - 10.0f, y + BAR_HEIGHT},
-                            trigger.bar, InputVisuals::GAME_COLOR);
-      InputVisuals::DrawButton(list, {right - BUTTON_WIDTH, y}, {right, y + BAR_HEIGHT},
-                               trigger.name, trigger.pressed, InputVisuals::GAME_COLOR);
-      y += BAR_HEIGHT + 18.0f;
-    }
   }
 
   void DrawTabs()
@@ -855,8 +821,7 @@ private:
     }
     else
     {
-      fill(static_cast<float>(std::clamp(m_inputs.Get(index), 0.0, 1.0)),
-           ImGui::GetColorU32(IM_COL32(60, 160, 90, 255)));
+      fill(std::clamp(m_values[index], 0.0f, 1.0f), ImGui::GetColorU32(IM_COL32(60, 160, 90, 255)));
     }
     if (m_model->IsChanged(index))
       fill(7.0f / (max.x - min.x), ImGui::GetColorU32(CHANGED_COLOR));
@@ -895,7 +860,7 @@ private:
   {
     m_model->Select(index);
     m_model->Clear();
-    m_inputs.Set(index, {});
+    m_staged->SetExpression(m_controls[index].reference, {});
     m_status = fmt::format("{} is cleared", m_controls[index].name);
   }
 
@@ -966,15 +931,22 @@ private:
   const std::function<void(OpenXRPendingBindings)> m_publish;
   bool m_published = false;
 
+  InputConfig* m_config = nullptr;
+  std::unique_ptr<StagedController> m_staged;
+  // Of the staged controller before any change.
+  Common::IniFile::Section m_original_config;
+  std::map<const ControlReference*, std::string> m_original_expressions;
+
   std::string m_title;
   std::vector<MappableControl> m_controls;
   std::vector<Tab> m_tabs;
-  StagedInputs m_inputs;
   std::unique_ptr<OpenXRBindingWizardModel> m_model;
+  // What each control reads, at each frame.
+  std::vector<float> m_values;
 
-  // What the game gets, read at each frame.
-  std::vector<GameStick> m_game_sticks;
-  std::optional<std::vector<GameTrigger>> m_game_triggers;
+  std::vector<ControllerProfile> m_profiles;
+  ControllerProfileRows m_profile_rows;
+
   std::array<std::array<bool, 3>, 2> m_rare_buttons_seen{};
   // Whether the bindings are more than what fits.
   bool m_scrolls = false;

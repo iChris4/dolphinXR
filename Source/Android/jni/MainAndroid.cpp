@@ -259,8 +259,8 @@ static bool MsgAlert(const char* caption, const char* text, bool yes_no, Common:
 }
 
 #ifdef ENABLE_VR
-// Keyboard of the in-game VR menu's text fields: EmulationActivity's hidden text field, which the
-// Quest keyboard overlay edits. Typed text comes back through SetVRMenuText.
+// Keyboard of the VR menus' text fields: the hidden text field of the activity (VRMenuKeyboard),
+// which the Quest keyboard overlay edits. Typed text comes back through SetVRMenuText.
 static void ShowVRMenuKeyboard(const std::string& text)
 {
   JNIEnv* env = IDCache::GetEnvForThread();
@@ -454,19 +454,9 @@ Java_org_dolphinemu_dolphinemu_NativeLibrary_ApplyOpenXRControllerMapper(JNIEnv*
   if (!controller)
     return JNI_FALSE;
 
-  {
-    const auto controller_lock = controller->GetStateLock();
-    ciface::Core::DeviceQualifier device;
-    device.FromString(pending.default_device);
-    controller->SetDefaultDevice(device);
-    for (auto& binding : pending.bindings)
-    {
-      if (binding.reference)
-        binding.reference->SetExpression(std::move(binding.expression));
-    }
-    controller->UpdateReferences(g_controller_interface);
-    config->SaveConfig();
-  }
+  controller->LoadConfig(&pending.config);
+  controller->UpdateReferences(g_controller_interface);
+  config->SaveConfig();
   s_openxr_mapper->MarkApplied();
   return JNI_TRUE;
 #else
