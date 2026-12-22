@@ -450,8 +450,14 @@ public:
     m_menu_binding_capture.store(active, std::memory_order_release);
   }
   // Keeps the menu open as long as the session runs: its buttons do not close it, and no present is
-  // awaited. For a session that shows nothing but a panel (the game library). Any thread.
-  void KeepMenuOpen() { m_menu_kept_open.store(true, std::memory_order_release); }
+  // awaited. For a session that shows nothing but a panel (the game library). With `share_input`,
+  // the menu only selects with the triggers, and the input devices read the controllers all along
+  // (the controller mapper shows what the bindings read). Any thread.
+  void KeepMenuOpen(bool share_input)
+  {
+    m_menu_shares_input.store(share_input, std::memory_order_relaxed);
+    m_menu_kept_open.store(true, std::memory_order_release);
+  }
   // Increments whenever a recenter is applied. Video thread only, like LocateViews.
   u64 GetRecenterGeneration() const { return m_recenter_generation; }
   // Debug hook (Android adb): a pointer on the menu panel (u, v in 0..1 from the top left) the
@@ -1165,6 +1171,8 @@ private:
   std::atomic<MenuRequest> m_menu_request{MenuRequest::None};
   std::atomic<bool> m_menu_binding_capture{false};
   std::atomic<bool> m_menu_kept_open{false};
+  // Written before m_menu_kept_open.
+  std::atomic<bool> m_menu_shares_input{false};
   std::atomic<u64> m_menu_last_present_us{0};
   // Panel layer shown by EndFrameDetached. m_menu_layer_serial is the open serial the layer may
   // be shown for (0 = closed); SetMenuLayer calls for an older serial are dropped.

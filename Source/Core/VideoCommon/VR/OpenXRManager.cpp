@@ -2509,7 +2509,9 @@ void OpenXRManager::UpdateMenuGate(
   const bool capture = menu.open && m_menu_binding_capture.load(std::memory_order_acquire);
   menu.binding_capture = capture;
   bool open = menu.open;
-  if (m_menu_kept_open.load(std::memory_order_acquire))
+  const bool kept_open = m_menu_kept_open.load(std::memory_order_acquire);
+  const bool shares_input = kept_open && m_menu_shares_input.load(std::memory_order_relaxed);
+  if (kept_open)
   {
     open = true;
   }
@@ -2534,7 +2536,7 @@ void OpenXRManager::UpdateMenuGate(
     // Hysteresis keeps a half-pulled trigger from chattering.
     const float threshold = gate.select_held[hand] ? 0.45f : 0.6f;
     return controller.connected &&
-           (controller.trigger_value > threshold || controller.primary_button);
+           (controller.trigger_value > threshold || (controller.primary_button && !shares_input));
   };
 
   if (open != menu.open)
@@ -2617,7 +2619,7 @@ void OpenXRManager::UpdateMenuGate(
     gate.release_pending = any_held;
   }
 
-  menu.input_withheld = menu.open || gate.release_pending;
+  menu.input_withheld = (menu.open || gate.release_pending) && !shares_input;
 }
 
 void OpenXRManager::SetMenuLayer(const MenuLayerDesc& layer, uint32_t open_serial)

@@ -6,7 +6,6 @@
 #ifdef ENABLE_VR
 
 #include <algorithm>
-#include <cfloat>
 #include <cstdlib>
 #include <span>
 #include <string_view>
@@ -24,17 +23,15 @@
 #include "Common/Image.h"
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
-#include "Common/VR/OpenXRInputState.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/UISettings.h"
 
 #include "VideoCommon/VR/OpenXRManager.h"
+#include "VideoCommon/VR/OpenXRPanelPage.h"
 #include "VideoCommon/VR/OpenXRUtilityPage.h"
-#include "VideoCommon/VR/VRLaserPanel.h"
 #include "VideoCommon/VR/VRMenuActions.h"
 #include "VideoCommon/VR/VRMenuTabs.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
-#include "VideoCommon/VR/VRPanelMath.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace VR::Library
@@ -121,18 +118,17 @@ void Link::SetView(const View& view)
 
 namespace
 {
-// The panel, in pixels and meters: a little farther and wider than the in-game menu, whose text is
-// as big to the eye.
-constexpr u32 CANVAS_WIDTH = 1920;
-constexpr u32 CANVAS_HEIGHT = 1200;
-constexpr float PANEL_WIDTH_METERS = 2.2f;
-constexpr float PANEL_DISTANCE_METERS = 1.8f;
-constexpr float PANEL_VERTICAL_OFFSET_METERS = -0.1f;
+using MenuWidgets::AddText;
+using MenuWidgets::CARD_COLOR;
+using MenuWidgets::CARD_ROUNDING;
+using MenuWidgets::DIM_COLOR;
+using MenuWidgets::HOVER_COLOR;
+using MenuWidgets::MeasureText;
+using MenuWidgets::TITLE_COLOR;
 
 // The cards.
 constexpr float MIN_COVER_WIDTH = 220.0f;
 constexpr float CARD_GAP = 28.0f;
-constexpr float CARD_ROUNDING = 12.0f;
 // Around the grid, for the card under the laser, which is drawn bigger.
 constexpr float GRID_MARGIN = 14.0f;
 constexpr float TITLE_FONT_SIZE = 24.0f;
@@ -153,11 +149,6 @@ constexpr float PICTURE_FADE_SECONDS = 0.15f;
 // A start that takes longer than this waits for something, such as a question in a window.
 constexpr u64 SLOW_START_US = 6'000'000;
 
-constexpr ImU32 CARD_COLOR = IM_COL32(30, 36, 47, 255);
-constexpr ImU32 HOVER_COLOR = IM_COL32(110, 180, 255, 255);
-constexpr ImU32 TITLE_COLOR = IM_COL32(238, 241, 245, 255);
-constexpr ImU32 DIM_COLOR = IM_COL32(150, 158, 170, 255);
-
 const char* GetTabName(Tab tab)
 {
   switch (tab)
@@ -176,20 +167,6 @@ const char* GetTabName(Tab tab)
   return "";
 }
 
-float MeasureText(float size, std::string_view text)
-{
-  return ImGui::GetFont()
-      ->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size())
-      .x;
-}
-
-void DrawText(ImDrawList* list, float size, const ImVec2& position, ImU32 color,
-              std::string_view text)
-{
-  if (!text.empty())
-    list->AddText(ImGui::GetFont(), size, position, color, text.data(), text.data() + text.size());
-}
-
 void DrawCenteredLines(ImDrawList* list, float size, const ImVec2& center, ImU32 color,
                        std::span<const std::string> lines)
 {
@@ -197,7 +174,7 @@ void DrawCenteredLines(ImDrawList* list, float size, const ImVec2& center, ImU32
   float y = center.y - line_height * static_cast<float>(lines.size()) * 0.5f;
   for (const std::string& line : lines)
   {
-    DrawText(list, size, {center.x - MeasureText(size, line) * 0.5f, y}, color, line);
+    AddText(list, size, {center.x - MeasureText(size, line) * 0.5f, y}, color, line);
     y += line_height;
   }
 }
@@ -307,12 +284,12 @@ private:
   u64 m_begin_us = 0;
 };
 
-class Page final : public OpenXRUtilityPage
+class Page final : public OpenXRPanelPage
 {
 public:
   explicit Page(std::shared_ptr<Link> link)
-      : m_link(std::move(link)), m_panel(CANVAS_WIDTH, CANVAS_HEIGHT), m_view(m_link->GetView()),
-        m_controls_tab(CreateControlsTab())
+      : OpenXRPanelPage({.max_pictures = MAX_PICTURES}), m_link(std::move(link)),
+        m_view(m_link->GetView()), m_controls_tab(CreateControlsTab())
   {
     m_settings_tabs.push_back(CreateVRSettingsTab());
     m_settings_tabs.push_back(CreateGraphicsTab());
@@ -321,7 +298,7 @@ public:
 
   ~Page() override
   {
-    if (!m_manager)
+    if (!GetManager())
       return;
     SaveView();
     if (!m_menu_tabs_open)
@@ -348,100 +325,8 @@ public:
     return true;
   }
 
-  ImageDesc GetImage() const override
-  {
-    return {.canvas_width = CANVAS_WIDTH,
-            .width = m_panel.GetImageWidth(),
-            .height = CANVAS_HEIGHT,
-            .clear_color = {0.0f, 0.0f, 0.0f, 0.0f},
-            .font_size = MenuWidgets::FONT_SIZE,
-            .raw_colors = true,
-            .max_pictures = MAX_PICTURES};
-  }
-
-  void SetStyle(ImGuiStyle* style) override
-  {
-    MenuWidgets::SetStyle(style);
-    // A laser pointer wobbles: be generous before a press turns into a drag.
-    ImGui::GetIO().MouseDragThreshold = 12.0f;
-  }
-
   // The headset taken off can stop the session. The library waits for it to come back.
   bool WaitsWhileStopped() const override { return true; }
-
-  void Update(const Frame& frame) override
-  {
-    if (!m_manager)
-    {
-      m_manager = &frame.manager;
-      frame.manager.KeepMenuOpen();
-    }
-    frame.manager.SetPanelPassthrough(Config::Get(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH));
-
-    const u64 now_us = Common::Timer::NowUs();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DeltaTime =
-        m_last_frame_us == 0 ?
-            1.0f / 60.0f :
-            std::clamp(static_cast<float>(now_us - m_last_frame_us) / 1e6f, 1.0f / 240.0f, 0.25f);
-    m_last_frame_us = now_us;
-
-    UpdateContent();
-    UpdateFonts();
-    LoadPictures(frame.pictures);
-
-    m_snapshot = Common::VR::OpenXRInputState::GetSnapshot();
-    UpdatePlacement(frame.manager);
-    // The counts of presses start again when the input does.
-    if (!m_snapshot.menu.open || m_snapshot.menu.open_serial != m_open_serial)
-    {
-      m_open_serial = m_snapshot.menu.open_serial;
-      m_panel.EndDrag();
-      m_panel.ResetInput(m_snapshot, m_panel.GetActiveHand());
-    }
-    m_panel.UpdateLasers(frame.manager, m_snapshot);
-    m_panel.FeedMouse(frame.manager, m_snapshot);
-
-    if (m_starting && m_link->TakeStartFailure())
-    {
-      m_actions.SetStatus(
-          fmt::format("{} did not start. Look at Dolphin's window.", m_starting->title));
-      m_starting.reset();
-    }
-  }
-
-  void Draw(const Frame& frame) override
-  {
-    DrawPanel(frame.manager);
-    m_panel.DrawOverlay();
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsAnyItemHovered())
-      Common::VR::OpenXRInputState::PulseHaptic(m_panel.GetActiveHand(), 0.3f, 15'000'000);
-  }
-
-  void AddLayers(const Frame& frame, std::vector<XrCompositionLayerBaseHeader*>* layers) override
-  {
-    if (!m_placed)
-      return;
-    m_quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-    // ImGui's image has premultiplied alpha.
-    m_quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    m_quad.space = frame.manager.GetReferenceSpace();
-    m_quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-    m_quad.subImage.swapchain = frame.swapchain;
-    m_quad.subImage.imageRect.extent = {static_cast<int32_t>(CANVAS_WIDTH),
-                                        static_cast<int32_t>(CANVAS_HEIGHT)};
-    m_quad.pose = m_panel.GetPose();
-    m_quad.size = m_panel.GetSize();
-    layers->push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&m_quad));
-
-    m_handle = m_panel.MakeHandleLayer(frame.manager, frame.swapchain);
-    layers->push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&m_handle));
-
-    const uint32_t beam_count = m_panel.MakeBeamLayers(frame.manager, m_snapshot, frame.swapchain,
-                                                       std::nullopt, 0.0f, &m_beams);
-    for (uint32_t i = 0; i < beam_count; ++i)
-      layers->push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&m_beams[i]));
-  }
 
   Result GetResult() const override { return m_closed ? Result::Closed : Result::Running; }
 
@@ -459,11 +344,37 @@ private:
     u64 since_us = 0;
   };
 
+  void UpdatePanel(const Frame& frame) override
+  {
+    UpdateContent();
+    UpdateFonts();
+    LoadPictures(frame.pictures);
+    if (m_starting && m_link->TakeStartFailure())
+    {
+      m_actions.SetStatus(
+          fmt::format("{} did not start. Look at Dolphin's window.", m_starting->title));
+      m_starting.reset();
+    }
+  }
+
+  void DrawPanel() override
+  {
+    std::string game_count;
+    if (const size_t count = m_content->GetGameCount(); count > 0)
+      game_count = fmt::format("{} game{}", count, count == 1 ? "" : "s");
+    m_closed |= DrawHeader("DolphinXR", game_count.c_str(), "Close");
+    ImGui::BeginDisabled(m_starting.has_value());
+    DrawTabs();
+    ImGui::EndDisabled();
+    DrawFooter();
+    DrawStarting();
+  }
+
   VRMenuContext MakeContext()
   {
     return {.actions = m_actions,
             .touched = m_touched,
-            .manager = *m_manager,
+            .manager = *GetManager(),
             .backend_info = *m_backend_info,
             .in_game = false,
             .game_id = {},
@@ -595,82 +506,6 @@ private:
     }
   }
 
-  void UpdatePlacement(const OpenXRManager& manager)
-  {
-    const auto& views = manager.GetEyeViews();
-    const std::optional<PanelMath::YawAnchor> head =
-        PanelMath::HeadYawAnchor(views[0].pose, views[1].pose);
-    // Not tracked yet.
-    if (!head)
-      return;
-
-    // A click of a thumbstick brings the panel back, wherever it is.
-    bool recenter = false;
-    for (size_t hand = 0; hand < m_thumbstick_held.size(); ++hand)
-    {
-      const bool held = m_snapshot.controllers[hand].thumbstick_button;
-      recenter |= held && !m_thumbstick_held[hand] && !m_snapshot.menu.binding_capture;
-      m_thumbstick_held[hand] = held;
-    }
-    if (recenter)
-      m_manager->RequestRecenter();
-
-    m_used |= m_panel.GetHandleState() != PanelHandle::State::Idle ||
-              ImGui::IsMousePosValid(&ImGui::GetIO().MousePos);
-    if (m_panel.TakeRecenter(manager) || !m_placed ||
-        (!m_used && PanelMath::IsAstray(*head, m_panel.GetPose().position, PANEL_DISTANCE_METERS)))
-    {
-      m_panel.Place(manager, PANEL_WIDTH_METERS, PANEL_DISTANCE_METERS,
-                    PANEL_VERTICAL_OFFSET_METERS);
-      m_placed = true;
-    }
-  }
-
-  void DrawPanel(OpenXRManager& manager)
-  {
-    ImGui::SetNextWindowPos({0.0f, 0.0f});
-    ImGui::SetNextWindowSize({static_cast<float>(CANVAS_WIDTH), static_cast<float>(CANVAS_HEIGHT)});
-    constexpr ImGuiWindowFlags window_flags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav;
-    if (ImGui::Begin("##vr_library", nullptr, window_flags))
-    {
-      DrawHeader(manager);
-      ImGui::BeginDisabled(m_starting.has_value());
-      DrawTabs();
-      ImGui::EndDisabled();
-      DrawFooter();
-      DrawStarting();
-    }
-    ImGui::End();
-  }
-
-  void DrawHeader(OpenXRManager& manager)
-  {
-    ImGui::PushFont(nullptr, MenuWidgets::FONT_SIZE * 1.3f);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("DolphinXR");
-    ImGui::PopFont();
-    if (const size_t count = m_content->GetGameCount(); count > 0)
-    {
-      ImGui::SameLine();
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextDisabled("%s", fmt::format("{} game{}", count, count == 1 ? "" : "s").c_str());
-    }
-
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float recenter_width = ImGui::CalcTextSize("Recenter").x + style.FramePadding.x * 2.0f;
-    const float close_width = ImGui::CalcTextSize("Close").x + style.FramePadding.x * 2.0f;
-    ImGui::SameLine(ImGui::GetWindowWidth() - style.WindowPadding.x - recenter_width - close_width -
-                    style.ItemSpacing.x);
-    if (ImGui::Button("Recenter"))
-      manager.RequestRecenter();
-    ImGui::SameLine();
-    if (ImGui::Button("Close"))
-      m_closed = true;
-  }
-
   void DrawTabs()
   {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {26.0f, 13.0f});
@@ -693,9 +528,7 @@ private:
       // The tab bar still shows another tab in the frame that selects one.
       if (!select)
         m_view.tab = tab;
-      const float footer_height =
-          ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-      const float height = ImGui::GetContentRegionAvail().y - footer_height;
+      const float height = ImGui::GetContentRegionAvail().y - GetFooterHeight();
       if (tab == Tab::Settings)
         DrawSettings(height);
       else if (tab == Tab::Controls)
@@ -762,7 +595,7 @@ private:
     {
       m_link->NotifyCoverOptionChanged();
     }
-    if (m_manager->SupportsPassthrough())
+    if (GetManager()->SupportsPassthrough())
     {
       MenuWidgets::Checkbox("Passthrough",
                             "Shows your room around the library, and around the flat screen in "
@@ -860,14 +693,14 @@ private:
     const float text_top = position.y + size.y + 10.0f;
     for (size_t i = 0; i < text.title.size(); ++i)
     {
-      DrawText(list, TITLE_FONT_SIZE, {position.x, text_top + 27.0f * static_cast<float>(i)},
-               TITLE_COLOR, text.title[i]);
+      AddText(list, TITLE_FONT_SIZE, {position.x, text_top + 27.0f * static_cast<float>(i)},
+              TITLE_COLOR, text.title[i]);
     }
     if (!text.maker.empty())
     {
-      DrawText(list, MAKER_FONT_SIZE,
-               {position.x, text_top + 27.0f * static_cast<float>(text.title.size())}, DIM_COLOR,
-               text.maker[0]);
+      AddText(list, MAKER_FONT_SIZE,
+              {position.x, text_top + 27.0f * static_cast<float>(text.title.size())}, DIM_COLOR,
+              text.maker[0]);
     }
 
     if (hovered)
@@ -882,7 +715,7 @@ private:
     const std::shared_ptr<const Picture>& picture = GetPicture(game);
     if (const PictureCache::Entry* const entry = m_pictures.Find(picture))
     {
-      const float age = static_cast<float>(m_last_frame_us - entry->created_us) / 1e6f;
+      const float age = static_cast<float>(GetFrameTime() - entry->created_us) / 1e6f;
       const float alpha = std::clamp(age / PICTURE_FADE_SECONDS, 0.0f, 1.0f);
       const ImU32 color = IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.0f));
       // As big as it fits, for covers of another shape too.
@@ -957,13 +790,9 @@ private:
 
   void DrawFooter()
   {
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y -
-                         ImGui::GetFrameHeight());
-    ImGui::AlignTextToFramePadding();
-    const std::string status = m_actions.GetStatus();
-    if (m_panel.GetHandleState() != PanelHandle::State::Idle)
-      ImGui::TextDisabled("Hold the trigger to move the library    Thumbstick: farther / nearer");
-    else if (!status.empty())
+    if (!BeginFooter())
+      return;
+    if (const std::string status = m_actions.GetStatus(); !status.empty())
       ImGui::TextUnformatted(status.c_str());
     else if (static_cast<size_t>(m_view.tab) < GAME_TAB_COUNT)
       ImGui::TextDisabled("Trigger: play    Thumbstick: scroll    Thumbstick click: recenter");
@@ -1000,14 +829,11 @@ private:
   }
 
   const std::shared_ptr<Link> m_link;
-  LaserPanel m_panel;
   Link::View m_view;
   VRMenuActions m_actions{true};
   MenuWidgets::TouchedKeys m_touched;
   std::vector<std::unique_ptr<VRMenuTab>> m_settings_tabs;
   std::unique_ptr<VRMenuTab> m_controls_tab;
-  // From the first frame on. The session destroys it after the page.
-  OpenXRManager* m_manager = nullptr;
   // The settings' and controls' tabs had their OnOpen().
   bool m_menu_tabs_open = false;
 
@@ -1019,15 +845,7 @@ private:
   // Of the games of m_content.
   std::unordered_map<const Game*, CardText> m_card_texts;
 
-  Common::VR::OpenXRInputSnapshot m_snapshot;
-  uint32_t m_open_serial = 0;
-  std::array<bool, 2> m_thumbstick_held{};
-  u64 m_last_frame_us = 0;
-  bool m_placed = false;
-  // Pointed at since it was placed.
-  bool m_used = false;
   bool m_closed = false;
-
   bool m_select_tab = false;
   std::array<Scroller, GAME_TAB_COUNT> m_scrollers;
   // Whether each tab went back to where it was in the last session.
@@ -1036,10 +854,6 @@ private:
   float m_grid_height = 0.0f;
   std::optional<size_t> m_pressed_card;
   std::optional<Starting> m_starting;
-
-  XrCompositionLayerQuad m_quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  XrCompositionLayerQuad m_handle{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  std::array<XrCompositionLayerQuad, 2> m_beams{};
 };
 }  // namespace
 

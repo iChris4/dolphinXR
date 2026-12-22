@@ -8,6 +8,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <imgui.h>
@@ -55,8 +56,24 @@ struct FloatRange
 // Of the UI text, in pixels of the panel.
 constexpr float FONT_SIZE = 28.0f;
 
-// The look of the panels these rows are on (the in-game menu, the game library).
+// The look of the panels these rows are on (the in-game menu, the game library, the controller
+// mapper).
 void SetStyle(ImGuiStyle* style);
+
+// Of the cards on such a panel.
+constexpr float CARD_ROUNDING = 12.0f;
+constexpr ImU32 CARD_COLOR = IM_COL32(30, 36, 47, 255);
+constexpr ImU32 HOVER_COLOR = IM_COL32(110, 180, 255, 255);
+constexpr ImU32 TITLE_COLOR = IM_COL32(238, 241, 245, 255);
+constexpr ImU32 DIM_COLOR = IM_COL32(150, 158, 170, 255);
+
+// Text of any size on a draw list.
+float MeasureText(float size, std::string_view text);
+void AddText(ImDrawList* list, float size, const ImVec2& position, ImU32 color,
+             std::string_view text);
+// Cut to `max_width`, ending with dots then. Returns whether it was cut.
+bool AddElidedText(ImDrawList* list, float size, const ImVec2& position, ImU32 color,
+                   std::string_view text, float max_width);
 
 void SectionHeader(const char* text);
 

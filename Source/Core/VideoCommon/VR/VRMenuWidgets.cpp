@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <vector>
 
@@ -84,6 +85,39 @@ void SetStyle(ImGuiStyle* style)
   style->WindowRounding = 16.0f;
   style->Colors[ImGuiCol_WindowBg] = {0.035f, 0.045f, 0.06f, 1.0f};
   style->Colors[ImGuiCol_PopupBg] = {0.06f, 0.07f, 0.09f, 1.0f};
+}
+
+float MeasureText(float size, std::string_view text)
+{
+  return ImGui::GetFont()
+      ->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size())
+      .x;
+}
+
+void AddText(ImDrawList* list, float size, const ImVec2& position, ImU32 color,
+             std::string_view text)
+{
+  if (!text.empty())
+    list->AddText(ImGui::GetFont(), size, position, color, text.data(), text.data() + text.size());
+}
+
+bool AddElidedText(ImDrawList* list, float size, const ImVec2& position, ImU32 color,
+                   std::string_view text, float max_width)
+{
+  if (MeasureText(size, text) <= max_width)
+  {
+    AddText(list, size, position, color, text);
+    return false;
+  }
+  constexpr std::string_view DOTS = "...";
+  const char* cut = text.data();
+  const float width = ImGui::GetFont()
+                          ->CalcTextSizeA(size, max_width - MeasureText(size, DOTS), 0.0f,
+                                          text.data(), text.data() + text.size(), &cut)
+                          .x;
+  AddText(list, size, position, color, {text.data(), cut});
+  AddText(list, size, {position.x + width, position.y}, color, DOTS);
+  return true;
 }
 
 void SectionHeader(const char* text)

@@ -364,6 +364,8 @@ if(ENABLE_VR)
     VR/VRLaserPanel.h
     VR/OpenXRManager.cpp
     VR/OpenXRManager.h
+    VR/OpenXRPanelPage.cpp
+    VR/OpenXRPanelPage.h
     VR/TrackedViews.cpp
     VR/TrackedViews.h
     VR/VRAlerts.cpp
