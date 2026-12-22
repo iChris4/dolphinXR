@@ -66,6 +66,8 @@ constexpr ImU32 CARD_COLOR = IM_COL32(30, 36, 47, 255);
 constexpr ImU32 HOVER_COLOR = IM_COL32(110, 180, 255, 255);
 constexpr ImU32 TITLE_COLOR = IM_COL32(238, 241, 245, 255);
 constexpr ImU32 DIM_COLOR = IM_COL32(150, 158, 170, 255);
+// Of what marks a change.
+constexpr ImU32 CHANGED_COLOR = IM_COL32(250, 189, 64, 255);
 
 // Text of any size on a draw list.
 float MeasureText(float size, std::string_view text);

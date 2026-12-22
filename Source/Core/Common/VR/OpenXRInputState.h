@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <utility>
 
 namespace Common::VR
 {
@@ -134,8 +135,7 @@ struct OpenXRMenuInput
   // open (including the one that closed it) is still held.
   bool input_withheld = false;
   // The menu is capturing a VR controller input to bind to an emulated control: the menu's own
-  // buttons are suspended, the OpenXR input device reports the raw controllers, and the game's
-  // controls are gated closed instead.
+  // buttons are suspended.
   bool binding_capture = false;
   // Increments each time the menu opens.
   uint32_t open_serial = 0;
@@ -256,12 +256,6 @@ public:
     ++s_state.generation;
   }
 
-  static bool IsBindingCaptureActive()
-  {
-    std::lock_guard lk(s_state_mutex);
-    return s_state.menu.binding_capture;
-  }
-
   static std::string GetDiagnosticString()
   {
     std::lock_guard lk(s_state_mutex);
@@ -349,6 +343,29 @@ private:
   static inline OpenXRInputSnapshot s_state{};
   static inline std::array<OpenXRControllerState, 2> s_frozen_controllers{};
   static inline OpenXRHapticsState s_haptics{};
+};
+
+// While it lives, the inputs of the OpenXR device (ControllerInterface) read `snapshot` on this
+// thread, in place of what the game gets. For a panel in the headset, which shows and detects what
+// is pressed while the game's input is withheld: the game and its other inputs notice nothing.
+class OpenXRInputPreview final
+{
+public:
+  explicit OpenXRInputPreview(const OpenXRInputSnapshot& snapshot)
+      : m_previous(std::exchange(s_current, &snapshot))
+  {
+  }
+  ~OpenXRInputPreview() { s_current = m_previous; }
+
+  OpenXRInputPreview(const OpenXRInputPreview&) = delete;
+  OpenXRInputPreview& operator=(const OpenXRInputPreview&) = delete;
+
+  // Null without one on this thread.
+  static const OpenXRInputSnapshot* GetCurrent() { return s_current; }
+
+private:
+  const OpenXRInputSnapshot* const m_previous;
+  static inline thread_local const OpenXRInputSnapshot* s_current = nullptr;
 };
 }  // namespace Common::VR
 

@@ -25,7 +25,7 @@ constexpr float PANEL_DISTANCE_METERS = 1.8f;
 constexpr float PANEL_VERTICAL_OFFSET_METERS = -0.1f;
 }  // namespace
 
-OpenXRPanelPage::OpenXRPanelPage(const Options& options) : m_options(options)
+OpenXRPanelPage::OpenXRPanelPage(u32 max_pictures) : m_max_pictures(max_pictures)
 {
 }
 
@@ -37,7 +37,7 @@ OpenXRUtilityPage::ImageDesc OpenXRPanelPage::GetImage() const
           .clear_color = {0.0f, 0.0f, 0.0f, 0.0f},
           .font_size = MenuWidgets::FONT_SIZE,
           .raw_colors = true,
-          .max_pictures = m_options.max_pictures};
+          .max_pictures = m_max_pictures};
 }
 
 void OpenXRPanelPage::SetStyle(ImGuiStyle* style)
@@ -52,8 +52,9 @@ void OpenXRPanelPage::Update(const Frame& frame)
   if (!m_manager)
   {
     m_manager = &frame.manager;
-    m_manager->KeepMenuOpen(m_options.shows_input);
+    m_manager->KeepMenuOpen();
   }
+  m_manager->SetMenuTriggersOnly(m_shows_input);
   m_manager->SetPanelPassthrough(Config::Get(Config::GFX_VR_FLAT_SCREEN_PASSTHROUGH));
 
   const u64 now_us = Common::Timer::NowUs();
@@ -95,7 +96,7 @@ void OpenXRPanelPage::UpdatePlacement()
     recenter |= held && !m_thumbstick_held[hand] && !m_snapshot.menu.binding_capture;
     m_thumbstick_held[hand] = held;
   }
-  if (recenter && !m_options.shows_input)
+  if (recenter && !m_shows_input)
     m_manager->RequestRecenter();
 
   m_used |= m_panel.GetHandleState() != PanelHandle::State::Idle ||

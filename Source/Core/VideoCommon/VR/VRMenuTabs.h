@@ -52,6 +52,12 @@ public:
   virtual void Draw(VRMenuContext& context) = 0;
   // Called each time the menu closes.
   virtual void OnClose(VRMenuContext& context) {}
+
+  // Whether the tab shows what the controllers' buttons do. Only the triggers select meanwhile,
+  // for the others to be tried.
+  virtual bool ShowsInput() const { return false; }
+  // How to use the tab, in the menu's bottom line.
+  virtual const char* GetHint() const { return "Trigger: select    Thumbstick: scroll"; }
 };
 
 std::unique_ptr<VRMenuTab> CreateMainTab();

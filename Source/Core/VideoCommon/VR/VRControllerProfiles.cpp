@@ -82,22 +82,6 @@ bool SaveControllerProfile(const std::string& path, ControllerEmu::EmulatedContr
   return File::CreateFullPath(path) && ini.Save(path);
 }
 
-const char* ControllerProfileRows::GetLoadTooltip()
-{
-  return "Load a saved controller mapping. Stock profiles come with Dolphin.";
-}
-
-const char* ControllerProfileRows::GetSaveTooltip()
-{
-  return TextInput::IsAvailable() ?
-             "Save the current mapping as one of your profiles. Empty uses the selected profile's "
-             "name; a stock profile is never changed, you get your own copy. Saving over one of "
-             "your profiles asks for a second press. Click the name to type another one." :
-             "Save the current mapping as one of your profiles, under the selected profile's name. "
-             "A stock profile is never changed: you get your own copy. Saving over one of your "
-             "profiles asks for a second press.";
-}
-
 const ControllerProfile*
 ControllerProfileRows::GetSelected(std::span<const ControllerProfile> profiles) const
 {

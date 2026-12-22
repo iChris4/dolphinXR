@@ -177,6 +177,7 @@ void VRMenu::Close()
   VRMenuContext context = MakeContext();
   for (auto& tab : m_tabs)
     tab->OnClose(context);
+  g_openxr->SetMenuTriggersOnly(false);
 
   // Settings changed from the menu go to the global config file, like the desktop panes.
   // Layer::Save only writes when the layer changed.
@@ -268,12 +269,14 @@ void VRMenu::DrawMenu(VRMenuContext& context)
 
   DrawAlerts();
 
+  const VRMenuTab* shown_tab = nullptr;
   if (ImGui::BeginTabBar("##tabs"))
   {
     for (auto& tab : m_tabs)
     {
       if (!ImGui::BeginTabItem(tab->GetName()))
         continue;
+      shown_tab = tab.get();
       const float footer_height = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y;
       ImGui::BeginChild("##content", {0.0f, -footer_height});
       tab->Draw(context);
@@ -282,6 +285,7 @@ void VRMenu::DrawMenu(VRMenuContext& context)
     }
     ImGui::EndTabBar();
   }
+  manager->SetMenuTriggersOnly(shown_tab && shown_tab->ShowsInput());
 
   // Footer: the last action's result, or how to use the menu.
   ImGui::Separator();
@@ -291,8 +295,8 @@ void VRMenu::DrawMenu(VRMenuContext& context)
     ImGui::TextDisabled("Hold the trigger to move the menu    Thumbstick: farther / nearer");
   else if (!status.empty())
     ImGui::TextUnformatted(status.c_str());
-  else
-    ImGui::TextDisabled("Trigger: select    Thumbstick: scroll    Left Menu: close");
+  else if (shown_tab)
+    ImGui::TextDisabled("%s    Left Menu: close", shown_tab->GetHint());
 
   ImGui::End();
 }

@@ -288,8 +288,8 @@ class Page final : public OpenXRPanelPage
 {
 public:
   explicit Page(std::shared_ptr<Link> link)
-      : OpenXRPanelPage({.max_pictures = MAX_PICTURES}), m_link(std::move(link)),
-        m_view(m_link->GetView()), m_controls_tab(CreateControlsTab())
+      : OpenXRPanelPage(MAX_PICTURES), m_link(std::move(link)), m_view(m_link->GetView()),
+        m_controls_tab(CreateControlsTab())
   {
     m_settings_tabs.push_back(CreateVRSettingsTab());
     m_settings_tabs.push_back(CreateGraphicsTab());
@@ -538,6 +538,7 @@ private:
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
+    SetShowsInput(m_view.tab == Tab::Controls && m_controls_tab->ShowsInput());
   }
 
   void DrawMenuTab(VRMenuTab& tab, float height)
@@ -796,6 +797,8 @@ private:
       ImGui::TextUnformatted(status.c_str());
     else if (static_cast<size_t>(m_view.tab) < GAME_TAB_COUNT)
       ImGui::TextDisabled("Trigger: play    Thumbstick: scroll    Thumbstick click: recenter");
+    else if (m_view.tab == Tab::Controls)
+      ImGui::TextDisabled("%s    Thumbstick: scroll", m_controls_tab->GetHint());
     else
       ImGui::TextDisabled("Trigger: select    Thumbstick: scroll    Thumbstick click: recenter");
   }

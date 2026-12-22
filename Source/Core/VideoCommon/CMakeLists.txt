@@ -378,8 +378,13 @@ if(ENABLE_VR)
     VR/VRLibraryModel.h
     VR/VRLibraryPage.cpp
     VR/VRLibraryPage.h
+    VR/VRMappingModel.h
+    VR/VRMappingPanel.cpp
+    VR/VRMappingPanel.h
     VR/VRMenu.cpp
     VR/VRMenu.h
+    VR/VRStagedController.cpp
+    VR/VRStagedController.h
     VR/VRStartFailure.cpp
     VR/VRStartFailure.h
     VR/VRMenuActions.cpp
@@ -428,7 +433,6 @@ endif()
 
 if(ENABLE_VR)
   target_sources(videocommon PRIVATE
-    VR/OpenXRBindingWizardModel.h
     VR/OpenXRMapperPage.h
     VR/OpenXRUtilityPage.h
     VR/OpenXRUtilitySession.h

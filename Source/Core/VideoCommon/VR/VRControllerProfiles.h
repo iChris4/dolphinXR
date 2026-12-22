@@ -41,9 +41,6 @@ bool SaveControllerProfile(const std::string& path, ControllerEmu::EmulatedContr
 class ControllerProfileRows
 {
 public:
-  static const char* GetLoadTooltip();
-  static const char* GetSaveTooltip();
-
   // The list and its Load button, together `width` wide. Returns the profile to load.
   std::optional<ControllerProfile> DrawLoad(std::span<const ControllerProfile> profiles,
                                             float width, float button_width);

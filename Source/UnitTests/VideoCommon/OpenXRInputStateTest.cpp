@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -127,4 +128,25 @@ TEST(OpenXRInputState, WithheldGameSnapshotReleasesEveryButtonAndFreezesPoses)
   EXPECT_EQ(released.controllers[0].rig_pose.position[0], -0.5f);
 
   OpenXRInputState::Reset();
+}
+
+TEST(OpenXRInputState, PreviewIsForItsThreadAndScopeOnly)
+{
+  using Common::VR::OpenXRInputPreview;
+  EXPECT_EQ(OpenXRInputPreview::GetCurrent(), nullptr);
+  const OpenXRInputSnapshot first;
+  const OpenXRInputSnapshot second;
+  {
+    const OpenXRInputPreview outer(first);
+    EXPECT_EQ(OpenXRInputPreview::GetCurrent(), &first);
+    {
+      const OpenXRInputPreview inner(second);
+      EXPECT_EQ(OpenXRInputPreview::GetCurrent(), &second);
+    }
+    EXPECT_EQ(OpenXRInputPreview::GetCurrent(), &first);
+
+    // The thread of the game's input.
+    std::thread([] { EXPECT_EQ(OpenXRInputPreview::GetCurrent(), nullptr); }).join();
+  }
+  EXPECT_EQ(OpenXRInputPreview::GetCurrent(), nullptr);
 }

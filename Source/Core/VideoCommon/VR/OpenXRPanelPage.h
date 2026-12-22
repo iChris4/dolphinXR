@@ -37,16 +37,12 @@ protected:
   static constexpr u32 CANVAS_WIDTH = 1920;
   static constexpr u32 CANVAS_HEIGHT = 1200;
 
-  struct Options
-  {
-    // ImageDesc::max_pictures.
-    u32 max_pictures = 0;
-    // The panel only takes the triggers, and a click of a thumbstick does not recenter it: every
-    // input of the controllers can be tried in front of it, and the input devices read them.
-    bool shows_input = false;
-  };
+  // ImageDesc::max_pictures.
+  explicit OpenXRPanelPage(u32 max_pictures = 0);
 
-  explicit OpenXRPanelPage(const Options& options);
+  // While on, the panel only takes the triggers, and a click of a thumbstick does not recenter it:
+  // every input of the controllers can be tried in front of it.
+  void SetShowsInput(bool shows_input) { m_shows_input = shows_input; }
 
   // Before the lasers are read and ImGui::NewFrame(), at each frame.
   virtual void UpdatePanel(const Frame& frame) {}
@@ -71,7 +67,8 @@ protected:
 private:
   void UpdatePlacement();
 
-  const Options m_options;
+  const u32 m_max_pictures;
+  bool m_shows_input = false;
   OpenXRManager* m_manager = nullptr;
   LaserPanel m_panel{CANVAS_WIDTH, CANVAS_HEIGHT};
   Common::VR::OpenXRInputSnapshot m_snapshot;
