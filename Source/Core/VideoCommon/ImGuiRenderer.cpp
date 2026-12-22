@@ -164,11 +164,14 @@ void ImGuiRenderer::RenderDrawData(ImDrawData* draw_data, u32 width, u32 height,
         continue;
       }
 
-      g_gfx->SetScissorRect(g_gfx->ConvertFramebufferRectangle(
-          MathUtil::Rectangle<int>(
-              static_cast<int>(cmd.ClipRect.x), static_cast<int>(cmd.ClipRect.y),
-              static_cast<int>(cmd.ClipRect.z), static_cast<int>(cmd.ClipRect.w)),
-          g_gfx->GetCurrentFramebuffer()));
+      const MathUtil::Rectangle<int> clip(
+          static_cast<int>(cmd.ClipRect.x), static_cast<int>(cmd.ClipRect.y),
+          static_cast<int>(cmd.ClipRect.z), static_cast<int>(cmd.ClipRect.w));
+      // All clipped away. D3D11 would draw a line: its scissor is at least a pixel wide.
+      if (clip.right <= clip.left || clip.bottom <= clip.top)
+        continue;
+      g_gfx->SetScissorRect(
+          g_gfx->ConvertFramebufferRectangle(clip, g_gfx->GetCurrentFramebuffer()));
       g_gfx->SetTexture(0, reinterpret_cast<const AbstractTexture*>(cmd.GetTexID()));
       // ImGuiBackendFlags_RendererHasVtxOffset: large lists split into 16-bit index windows.
       g_gfx->DrawIndexed(base_index + cmd.IdxOffset, cmd.ElemCount, base_vertex + cmd.VtxOffset);
