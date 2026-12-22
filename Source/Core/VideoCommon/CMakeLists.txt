@@ -358,6 +358,8 @@ if(ENABLE_VR)
     VR/FrameInterpolation.h
     VR/VRLaser.cpp
     VR/VRLaser.h
+    VR/VRLaserPanel.cpp
+    VR/VRLaserPanel.h
     VR/OpenXRManager.cpp
     VR/OpenXRManager.h
     VR/TrackedViews.cpp

@@ -4,7 +4,6 @@
 #include "VideoCommon/VR/VRMenu.h"
 
 #include <algorithm>
-#include <cfloat>
 #include <cmath>
 #include <optional>
 
@@ -41,9 +40,6 @@ constexpr float PANEL_DISTANCE_METERS = 1.25f;
 constexpr float PANEL_VERTICAL_OFFSET_METERS = -0.12f;
 constexpr float FONT_SIZE = 28.0f;
 
-constexpr std::array<ImU32, 2> POINTER_COLORS{IM_COL32(255, 170, 35, 255),
-                                              IM_COL32(35, 210, 255, 255)};
-
 // Makes `context` (and `implot_context`) current for the scope and restores the previous ones.
 // The current-context pointers are process-wide, so the caller holds the OSD's ImGui lock.
 class ScopedImGuiContext
@@ -76,17 +72,9 @@ size_t DefaultPointerHand()
   return left_handed ? 0 : 1;
 }
 
-// Between the eyes, in the reference space.
-XrVector3f GetHeadCenter()
-{
-  const auto& views = g_openxr->GetEyeViews();
-  return {0.5f * (views[0].pose.position.x + views[1].pose.position.x),
-          0.5f * (views[0].pose.position.y + views[1].pose.position.y),
-          0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
-}
 }  // namespace
 
-VRMenu::VRMenu()
+VRMenu::VRMenu() : m_panel(CANVAS_WIDTH, CANVAS_HEIGHT)
 {
   m_tabs.push_back(CreateMainTab());
   m_tabs.push_back(CreateVRSettingsTab());
@@ -126,7 +114,7 @@ bool VRMenu::InitializeContext()
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
   // The canvas, then the laser beams' texture strips (VR::Laser) and the grab bar's texture
   // (VR::PanelHandle) beside it.
-  io.DisplaySize = {static_cast<float>(IMAGE_WIDTH), static_cast<float>(CANVAS_HEIGHT)};
+  io.DisplaySize = {static_cast<float>(m_panel.GetImageWidth()), static_cast<float>(CANVAS_HEIGHT)};
   // A laser pointer wobbles: be generous before a press turns into a drag.
   io.MouseDragThreshold = 12.0f;
 
@@ -159,27 +147,11 @@ bool VRMenu::InitializeContext()
 
 void VRMenu::PlacePanel()
 {
-  OpenXRManager* manager = g_openxr.get();
-  const auto& views = manager->GetEyeViews();
-  m_anchor =
-      PanelMath::HeadYawAnchor(views[0].pose, views[1].pose).value_or(PanelMath::YawAnchor{});
-  m_recenter_generation = manager->GetRecenterGeneration();
-  constexpr float aspect = static_cast<float>(CANVAS_HEIGHT) / CANVAS_WIDTH;
-
-  if (m_placement)
-  {
-    m_pose = PanelMath::FromAnchorFrame(m_anchor, m_placement->pose);
-    m_size = {m_placement->width, m_placement->width * aspect};
-    return;
-  }
-
   float distance = PANEL_DISTANCE_METERS;
   // In flat-screen mode stay in front of the game panel, or the two quads would fight in depth.
   if (g_ActiveConfig.vr_flat_screen)
     distance = std::clamp(g_ActiveConfig.vr_screen_distance - 0.15f, 0.5f, PANEL_DISTANCE_METERS);
-
-  m_pose = PanelMath::PoseInFront(m_anchor, distance, PANEL_VERTICAL_OFFSET_METERS);
-  m_size = {PANEL_WIDTH_METERS, PANEL_WIDTH_METERS * aspect};
+  m_panel.Place(*g_openxr, PANEL_WIDTH_METERS, distance, PANEL_VERTICAL_OFFSET_METERS);
 }
 
 VRMenuContext VRMenu::MakeContext()
@@ -195,19 +167,14 @@ VRMenuContext VRMenu::MakeContext()
 
 void VRMenu::Open(uint32_t open_serial)
 {
-  EndDrag();
+  m_panel.EndDrag();
   m_open = true;
   m_open_serial = open_serial;
   m_game_id = SConfig::GetInstance().GetGameID();
   PlacePanel();
 
   // Clicks and scrolling from before the menu opened are not menu input.
-  const auto menu = Common::VR::OpenXRInputState::GetSnapshot().menu;
-  m_seen_presses = menu.select_presses;
-  m_seen_releases = menu.select_releases;
-  m_seen_wheel = menu.wheel_steps;
-  m_active_hand = DefaultPointerHand();
-  m_reset_mouse = true;
+  m_panel.ResetInput(Common::VR::OpenXRInputState::GetSnapshot(), DefaultPointerHand());
 
   VRMenuContext context = MakeContext();
   for (auto& tab : m_tabs)
@@ -216,7 +183,7 @@ void VRMenu::Open(uint32_t open_serial)
 
 void VRMenu::Close()
 {
-  EndDrag();
+  m_panel.EndDrag();
   m_open = false;
   // A pick still armed ends with the menu, and the hunter's own option comes back.
   DrawPick::DisarmVRPick();
@@ -231,212 +198,6 @@ void VRMenu::Close()
       [](Core::System&) { Config::GetLayer(Config::LayerType::Base)->Save(); });
 }
 
-void VRMenu::FeedInput(const Common::VR::OpenXRInputSnapshot& snapshot)
-{
-  ImGuiIO& io = ImGui::GetIO();
-  const Common::VR::OpenXRMenuInput& menu = snapshot.menu;
-  if (m_reset_mouse)
-  {
-    if (m_mouse_down)
-      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-    m_mouse_down = false;
-    m_reset_mouse = false;
-  }
-
-  UpdateDrag(snapshot);
-
-  // Where each controller's pointer ray meets the panel, in canvas pixels, or the grab bar.
-  for (size_t hand = 0; hand < m_hit.size(); ++hand)
-  {
-    m_hit[hand] = false;
-    m_bar_hit[hand] = false;
-    const Common::VR::OpenXRControllerState& controller = snapshot.controllers[hand];
-    if (!controller.connected || !controller.pointer_pose.valid)
-      continue;
-    const std::optional<PanelMath::QuadHit> hit =
-        PanelMath::IntersectRayQuad(PanelMath::ToXrPose(controller.pointer_pose), m_pose);
-    if (!hit || hit->plane_distance <= 0.0f)
-      continue;
-    m_hit_length[hand] =
-        Laser::GetHitLength(PanelMath::ToXrPose(controller.pointer_pose), m_pose, *hit);
-    const float u = hit->x / m_size.width + 0.5f;
-    const float v = 0.5f - hit->y / m_size.height;
-    if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)
-    {
-      m_hit[hand] = true;
-      m_hit_position[hand] = {u * CANVAS_WIDTH, v * CANVAS_HEIGHT};
-    }
-    else if (PanelHandle::IsOnBar(*hit, m_size))
-    {
-      m_bar_hit[hand] = true;
-      m_bar_hit_point[hand] = *hit;
-    }
-  }
-
-  BeginDrag(snapshot);
-  FeedPick(snapshot);
-
-  // While a binding is captured the controller buttons are not menu input.
-  if (menu.binding_capture)
-  {
-    if (m_mouse_down)
-      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-    m_mouse_down = false;
-    m_seen_presses = menu.select_presses;
-    m_seen_releases = menu.select_releases;
-  }
-
-  // The cursor follows the hand that clicked last; while idle it moves to whichever hand
-  // points at the panel.
-  const size_t other_hand = 1 - m_active_hand;
-  if (menu.select_presses[other_hand] != m_seen_presses[other_hand])
-  {
-    if (m_mouse_down)
-    {
-      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-      m_mouse_down = false;
-    }
-    m_seen_presses[m_active_hand] = menu.select_presses[m_active_hand];
-    m_seen_releases[m_active_hand] = menu.select_releases[m_active_hand];
-    m_active_hand = other_hand;
-  }
-  else if (!m_mouse_down && !m_hit[m_active_hand] && m_hit[other_hand])
-  {
-    m_active_hand = other_hand;
-  }
-
-  if (m_hit[m_active_hand])
-  {
-    io.AddMousePosEvent(m_hit_position[m_active_hand].x, m_hit_position[m_active_hand].y);
-  }
-  else if (!m_mouse_down)
-  {
-    // Debug hook (Android adb), used while no controller points at the panel.
-    const OpenXRManager::MenuDebugPointer debug_pointer = g_openxr->TakeMenuDebugPointer();
-    if (debug_pointer.active)
-    {
-      io.AddMousePosEvent(debug_pointer.u * CANVAS_WIDTH, debug_pointer.v * CANVAS_HEIGHT);
-      if (debug_pointer.click)
-      {
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-      }
-    }
-    else
-    {
-      io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-    }
-  }
-  // While a drag is held off the panel, the cursor stays at its last position.
-
-  // Replay the active hand's presses and releases since the last frame in order, so a click
-  // shorter than one frame still registers (ImGui trickles queued events across frames).
-  const size_t hand = m_active_hand;
-  uint32_t presses = menu.select_presses[hand] - m_seen_presses[hand];
-  uint32_t releases = menu.select_releases[hand] - m_seen_releases[hand];
-  if (m_mouse_down && releases > 0)
-  {
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-    m_mouse_down = false;
-    --releases;
-  }
-  while (presses > 0)
-  {
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-    m_mouse_down = true;
-    --presses;
-    if (releases > 0)
-    {
-      io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-      m_mouse_down = false;
-      --releases;
-    }
-  }
-  m_seen_presses = menu.select_presses;
-  m_seen_releases = menu.select_releases;
-
-  float wheel = 0.0f;
-  for (size_t i = 0; i < m_seen_wheel.size(); ++i)
-  {
-    wheel += menu.wheel_steps[i] - m_seen_wheel[i];
-    m_seen_wheel[i] = menu.wheel_steps[i];
-  }
-  if (wheel != 0.0f)
-    io.AddMouseWheelEvent(0.0f, wheel);
-}
-
-void VRMenu::UpdateDrag(const Common::VR::OpenXRInputSnapshot& snapshot)
-{
-  if (!m_drag)
-    return;
-  const size_t hand = m_drag_hand;
-  const Common::VR::OpenXRMenuInput& menu = snapshot.menu;
-  const Common::VR::OpenXRControllerState& controller = snapshot.controllers[hand];
-  m_seen_presses[hand] = menu.select_presses[hand];
-  m_seen_releases[hand] = menu.select_releases[hand];
-  const float push_steps = menu.wheel_steps[hand] - m_seen_wheel[hand];
-  m_seen_wheel[hand] = menu.wheel_steps[hand];
-
-  // Presses and releases alternate, so the button is held while they differ.
-  const bool held = menu.select_presses[hand] != menu.select_releases[hand];
-  if (!held || !controller.connected || !controller.pointer_pose.valid)
-  {
-    EndDrag();
-    return;
-  }
-  m_drag->Update(PanelMath::ToXrPose(controller.pointer_pose), GetHeadCenter(), push_steps,
-                 ImGui::GetIO().DeltaTime);
-  m_pose = m_drag->GetPose();
-  m_size = m_drag->GetSize();
-}
-
-void VRMenu::BeginDrag(const Common::VR::OpenXRInputSnapshot& snapshot)
-{
-  const Common::VR::OpenXRMenuInput& menu = snapshot.menu;
-  if (m_drag || menu.binding_capture)
-    return;
-  for (size_t hand = 0; hand < m_bar_hit.size(); ++hand)
-  {
-    if (!m_bar_hit[hand] || menu.select_presses[hand] == m_seen_presses[hand])
-      continue;
-    // The press grabs the bar and is not a click. A press still down in ImGui ends first.
-    if (hand == m_active_hand && m_mouse_down)
-    {
-      ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-      m_mouse_down = false;
-    }
-    m_seen_presses[hand] = menu.select_presses[hand];
-    m_seen_releases[hand] = menu.select_releases[hand];
-    m_seen_wheel[hand] = menu.wheel_steps[hand];
-    // Released again within the frame: nothing to move.
-    if (menu.select_presses[hand] == menu.select_releases[hand])
-      continue;
-    m_drag.emplace(PanelMath::ToXrPose(snapshot.controllers[hand].pointer_pose),
-                   m_bar_hit_point[hand], m_pose, m_size, GetHeadCenter());
-    m_drag_hand = hand;
-    Common::VR::OpenXRInputState::PulseHaptic(hand, 0.4f, 20'000'000);
-    return;
-  }
-}
-
-void VRMenu::EndDrag()
-{
-  if (!m_drag)
-    return;
-  m_placement = Placement{PanelMath::ToAnchorFrame(m_anchor, m_pose.position, m_drag->GetHeading()),
-                          m_size.width};
-  m_drag.reset();
-}
-
-PanelHandle::State VRMenu::GetHandleState() const
-{
-  if (m_drag)
-    return PanelHandle::State::Grabbed;
-  if (m_bar_hit[0] || m_bar_hit[1])
-    return PanelHandle::State::Hovered;
-  return PanelHandle::State::Idle;
-}
-
 // How far into the game the picking laser reaches: the virtual screen, where 2D elements are.
 static float GetPickLength()
 {
@@ -446,20 +207,15 @@ static float GetPickLength()
 void VRMenu::FeedPick(const Common::VR::OpenXRInputSnapshot& snapshot)
 {
   m_pick_hand.reset();
-  const Common::VR::OpenXRMenuInput& menu = snapshot.menu;
-  if (!DrawPick::IsVRPickArmed() || menu.binding_capture)
+  if (!DrawPick::IsVRPickArmed() || snapshot.menu.binding_capture)
     return;
 
   // The picking laser: the active controller's while it points off the panel, else the other's.
-  const auto points_off_panel = [&](size_t hand) {
-    const Common::VR::OpenXRControllerState& controller = snapshot.controllers[hand];
-    return controller.connected && controller.pointer_pose.valid && !m_hit[hand] &&
-           !m_bar_hit[hand] && !(m_drag && m_drag_hand == hand);
-  };
-  const size_t other_hand = 1 - m_active_hand;
-  if (points_off_panel(m_active_hand))
-    m_pick_hand = m_active_hand;
-  else if (points_off_panel(other_hand))
+  const size_t active_hand = m_panel.GetActiveHand();
+  const size_t other_hand = 1 - active_hand;
+  if (m_panel.PointsOffPanel(snapshot, active_hand))
+    m_pick_hand = active_hand;
+  else if (m_panel.PointsOffPanel(snapshot, other_hand))
     m_pick_hand = other_hand;
   if (!m_pick_hand)
     return;
@@ -474,78 +230,16 @@ void VRMenu::FeedPick(const Common::VR::OpenXRInputSnapshot& snapshot)
   const XREyeView& eye = g_openxr->GetPresentEyeViews()[0];
   const std::optional<std::array<float, 2>> point = Laser::ProjectToImage(eye.pose, eye.fov, end);
 
-  if (menu.select_presses[hand] != m_seen_presses[hand])
+  if (m_panel.TakePress(snapshot, hand))
   {
     // The trigger picks, and is not a click.
     if (point)
       DrawPick::ConfirmVRPick((*point)[0], (*point)[1]);
-    m_seen_presses[hand] = menu.select_presses[hand];
-    m_seen_releases[hand] = menu.select_releases[hand];
     m_pick_hand.reset();
     return;
   }
   if (point)
     DrawPick::UpdateVRHover((*point)[0], (*point)[1]);
-}
-
-uint32_t VRMenu::BuildBeams(const Common::VR::OpenXRInputSnapshot& snapshot, XrSwapchain swapchain,
-                            std::array<XrCompositionLayerQuad, 2>* beams) const
-{
-  OpenXRManager* manager = g_openxr.get();
-  const XrVector3f eye = GetHeadCenter();
-  uint32_t count = 0;
-  for (size_t hand = 0; hand < snapshot.controllers.size(); ++hand)
-  {
-    const Common::VR::OpenXRControllerState& controller = snapshot.controllers[hand];
-    if (!controller.connected || !controller.pointer_pose.valid)
-      continue;
-    // To the panel or bar it points at (or holds); into the game while it picks; else a short
-    // beam.
-    Laser::Style style = Laser::Style::Pointer;
-    float length = Laser::FREE_LENGTH_METERS;
-    if (m_drag && m_drag_hand == hand)
-    {
-      length = m_drag->GetRayLength();
-    }
-    else if (m_hit[hand] || m_bar_hit[hand])
-    {
-      length = m_hit_length[hand];
-    }
-    else if (m_pick_hand == hand)
-    {
-      style = Laser::Style::Pick;
-      length = GetPickLength();
-    }
-    (*beams)[count++] =
-        Laser::MakeBeamLayer(manager->GetReferenceSpace(), swapchain,
-                             Laser::GetStripRect(style, CANVAS_WIDTH, CANVAS_HEIGHT),
-                             PanelMath::ToXrPose(controller.pointer_pose), length, eye);
-  }
-  return count;
-}
-
-void VRMenu::DrawPointers() const
-{
-  ImDrawList* draw_list = ImGui::GetForegroundDrawList();
-  // The laser beams' texture, beside the canvas.
-  Laser::DrawStrips(draw_list, static_cast<float>(CANVAS_WIDTH), static_cast<float>(CANVAS_HEIGHT));
-  for (size_t hand = 0; hand < m_hit.size(); ++hand)
-  {
-    if (!m_hit[hand])
-      continue;
-    const ImVec2 position = m_hit_position[hand];
-    if (hand == m_active_hand)
-    {
-      const float radius = m_mouse_down ? 15.0f : 11.0f;
-      draw_list->AddCircleFilled(position, radius, POINTER_COLORS[hand]);
-      draw_list->AddCircle(position, radius + 4.0f, IM_COL32(255, 255, 255, 255), 0, 3.0f);
-      draw_list->AddCircleFilled(position, 3.0f, IM_COL32(255, 255, 255, 255));
-    }
-    else
-    {
-      draw_list->AddCircle(position, 9.0f, POINTER_COLORS[hand], 0, 3.0f);
-    }
-  }
 }
 
 void VRMenu::DrawMenu(VRMenuContext& context)
@@ -607,7 +301,7 @@ void VRMenu::DrawMenu(VRMenuContext& context)
   ImGui::Separator();
   ImGui::AlignTextToFramePadding();
   const std::string status = m_actions.GetStatus();
-  if (GetHandleState() != PanelHandle::State::Idle)
+  if (m_panel.GetHandleState() != PanelHandle::State::Idle)
     ImGui::TextDisabled("Hold the trigger to move the menu    Thumbstick: farther / nearer");
   else if (!status.empty())
     ImGui::TextUnformatted(status.c_str());
@@ -670,19 +364,15 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
 
   IOpenXRSwapchain* swapchain = manager->GetSwapchain();
   if (swapchain->GetMenuSwapchain() == XR_NULL_HANDLE &&
-      !swapchain->CreateMenuSwapchain(IMAGE_WIDTH, CANVAS_HEIGHT))
+      !swapchain->CreateMenuSwapchain(m_panel.GetImageWidth(), CANVAS_HEIGHT))
   {
     ERROR_LOG_FMT(OPENXR, "VRMenu: could not create the menu swapchain; the menu is unavailable");
     m_swapchain_failed = true;
     return;
   }
-  if (manager->GetRecenterGeneration() != m_recenter_generation)
-  {
-    // A recenter puts the panel back in front of the head.
-    m_drag.reset();
-    m_placement.reset();
+  // A recenter puts the panel back in front of the head.
+  if (m_panel.TakeRecenter(*manager))
     PlacePanel();
-  }
 
   std::unique_lock<std::mutex> imgui_lock =
       osd ? osd->GetImGuiLock() : std::unique_lock<std::mutex>(m_fallback_imgui_mutex);
@@ -696,25 +386,25 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
 
   const u64 now_us = Common::Timer::NowUs();
   ImGuiIO& io = ImGui::GetIO();
-  io.DisplaySize = {static_cast<float>(IMAGE_WIDTH), static_cast<float>(CANVAS_HEIGHT)};
+  io.DisplaySize = {static_cast<float>(m_panel.GetImageWidth()), static_cast<float>(CANVAS_HEIGHT)};
   // Popups and tooltips stay on the canvas, off the textures beside it.
   ImGui::GetStyle().DisplaySafeAreaPadding.x =
-      static_cast<float>(IMAGE_WIDTH - CANVAS_WIDTH) + 4.0f;
+      static_cast<float>(m_panel.GetImageWidth() - CANVAS_WIDTH) + 4.0f;
   io.DeltaTime =
       m_last_frame_us == 0 ?
           1.0f / 60.0f :
           std::clamp(static_cast<float>(now_us - m_last_frame_us) / 1e6f, 1.0f / 240.0f, 0.25f);
   m_last_frame_us = now_us;
 
-  FeedInput(snapshot);
+  m_panel.UpdateLasers(*manager, snapshot);
+  FeedPick(snapshot);
+  m_panel.FeedMouse(*manager, snapshot);
   ImGui::NewFrame();
   VRMenuContext context = MakeContext();
   DrawMenu(context);
-  DrawPointers();
-  PanelHandle::DrawTexture(ImGui::GetForegroundDrawList(), static_cast<float>(HANDLE_TEXTURE_LEFT),
-                           GetHandleState());
+  m_panel.DrawOverlay();
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsAnyItemHovered())
-    Common::VR::OpenXRInputState::PulseHaptic(m_active_hand, 0.3f, 15'000'000);
+    Common::VR::OpenXRInputState::PulseHaptic(m_panel.GetActiveHand(), 0.3f, 15'000'000);
   ImGui::Render();
 
   ImDrawData* draw_data = ImGui::GetDrawData();
@@ -734,14 +424,13 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
   if (released)
   {
     OpenXRManager::MenuLayerDesc layer{
-        m_pose,
-        m_size,
+        m_panel.GetPose(),
+        m_panel.GetSize(),
         swapchain->GetMenuSwapchain(),
         {static_cast<int32_t>(CANVAS_WIDTH), static_cast<int32_t>(CANVAS_HEIGHT)}};
-    layer.handle = PanelHandle::MakeLayer(
-        manager->GetReferenceSpace(), swapchain->GetMenuSwapchain(),
-        PanelHandle::GetTextureRect(HANDLE_TEXTURE_LEFT), m_pose, m_size, GetHandleState());
-    layer.beam_count = BuildBeams(snapshot, swapchain->GetMenuSwapchain(), &layer.beams);
+    layer.handle = m_panel.MakeHandleLayer(*manager, swapchain->GetMenuSwapchain());
+    layer.beam_count = m_panel.MakeBeamLayers(*manager, snapshot, swapchain->GetMenuSwapchain(),
+                                              m_pick_hand, GetPickLength(), &layer.beams);
     manager->SetMenuLayer(layer, m_open_serial);
   }
 }
