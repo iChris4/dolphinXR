@@ -16,26 +16,20 @@
 
 #include <algorithm>
 #include <array>
-#include <cfloat>
 #include <chrono>
-#include <cmath>
-#include <cstring>
-#include <iterator>
-#include <optional>
 #include <ranges>
 #include <sstream>
 #include <thread>
 #include <utility>
 
-#include <fmt/format.h>
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 #include <openxr/openxr_platform.h>
 
 // On Linux, VulkanLoader.h defines VK_USE_PLATFORM_XLIB_KHR, so <vulkan/vulkan.h> pulls in
 // <X11/Xlib.h>, which #defines None/Bool/Status/etc. as macros. Undo them before including the
-// Dolphin headers below that use those names as identifiers (e.g. WiimoteSource::None,
-// SettingType::Bool), matching the #undef pattern already used in BPMemory.h/XFMemory.h.
+// Dolphin headers below that use those names as identifiers (e.g. SettingType::Bool), matching the
+// #undef pattern already used in BPMemory.h/XFMemory.h.
 #ifdef None
 #undef None
 #endif
@@ -59,21 +53,11 @@
 #include "Common/ScopeGuard.h"
 #include "Common/VR/OpenXRInputState.h"
 #include "Core/Core.h"
-#include "Core/HW/GCPad.h"
-#include "Core/HW/Wiimote.h"
-#include "Core/HotkeyManager.h"
 #include "Core/System.h"
-#include "InputCommon/ControlReference/ControlReference.h"
-#include "InputCommon/ControllerEmu/ControlGroup/Attachments.h"
-#include "InputCommon/ControllerEmu/ControllerEmu.h"
-#include "InputCommon/ControllerInterface/ControllerInterface.h"
-#include "InputCommon/ControllerInterface/MappingCommon.h"
-#include "InputCommon/InputConfig.h"
 #include "VideoBackends/Vulkan/VulkanContext.h"
-#include "VideoCommon/VR/OpenXRBindingWizardModel.h"
 #include "VideoCommon/VR/OpenXRManager.h"
-#include "VideoCommon/VR/VRLaser.h"
-#include "VideoCommon/VR/VRPanelMath.h"
+#include "VideoCommon/VR/OpenXRMapperPage.h"
+#include "VideoCommon/VR/OpenXRUtilityPage.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace VR
@@ -81,14 +65,6 @@ namespace VR
 namespace
 {
 using namespace std::chrono_literals;
-
-constexpr char OPENXR_DEVICE[] = "OpenXR/0/OpenXR Controller";
-constexpr uint32_t UI_WIDTH = 1600;
-constexpr uint32_t UI_HEIGHT = 1100;
-constexpr float UI_HEIGHT_METERS = 1.2f;
-constexpr float UI_DISTANCE_METERS = 1.35f;
-constexpr float UI_VERTICAL_OFFSET_METERS = 0.12f;
-constexpr float INPUT_NEUTRAL_THRESHOLD = 0.20f;
 
 std::atomic<bool> s_utility_session_active{false};
 // The session whose thread was started and not yet joined. The mutex also orders the joins of
@@ -103,7 +79,7 @@ void RecordImGuiVulkanResult(VkResult result)
   if (result != VK_SUCCESS)
   {
     s_imgui_vulkan_error = result;
-    ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: ImGui Vulkan operation failed ({})",
+    ERROR_LOG_FMT(OPENXR, "OpenXR utility session: ImGui Vulkan operation failed ({})",
                   static_cast<int>(result));
   }
 }
@@ -225,386 +201,6 @@ KeptVulkanDevice& GetKeptVulkanDevice()
   return device;
 }
 
-bool InputsAreNeutral(const Common::VR::OpenXRInputSnapshot& snapshot)
-{
-  for (const auto& controller : snapshot.controllers)
-  {
-    if (controller.AnyButtonPressed() || controller.trigger_value > INPUT_NEUTRAL_THRESHOLD ||
-        controller.squeeze_value > INPUT_NEUTRAL_THRESHOLD ||
-        std::abs(controller.thumbstick_x) > INPUT_NEUTRAL_THRESHOLD ||
-        std::abs(controller.thumbstick_y) > INPUT_NEUTRAL_THRESHOLD)
-    {
-      return false;
-    }
-  }
-  return true;
-}
-
-struct MappableControl
-{
-  std::string group_name;
-  std::string control_name;
-  ControlReference* reference = nullptr;
-};
-
-struct MappableGroup
-{
-  std::string name;
-  size_t first_control = 0;
-  size_t control_count = 0;
-};
-
-void AddMappableControls(ControllerEmu::ControlGroupContainer& container,
-                         std::vector<MappableControl>* controls, std::string_view prefix = {},
-                         const ControllerEmu::ControlGroup* excluded_group = nullptr,
-                         const ControllerEmu::ControlGroup* renamed_group = nullptr,
-                         const char* renamed_group_name = nullptr)
-{
-  for (const auto& group : container.groups)
-  {
-    if (group.get() == excluded_group)
-      continue;
-    if (!IsOpenXRMapperMappableGroup(group->type))
-      continue;
-
-    std::string group_name = Common::GetStringT(group->ui_name.c_str());
-    if (group.get() == renamed_group && renamed_group_name)
-      group_name = renamed_group_name;
-    if (!prefix.empty())
-      group_name = fmt::format("{} - {}", prefix, group_name);
-    for (const auto& control : group->controls)
-    {
-      if (!control->control_ref->IsInput())
-        continue;
-      controls->push_back(
-          {group_name, Common::GetStringT(control->ui_name.c_str()), control->control_ref.get()});
-    }
-  }
-}
-
-class BindingWizard
-{
-public:
-  using Result = OpenXRBindingWizardModel::Result;
-
-  explicit BindingWizard(OpenXRUtilitySessionTarget target) : m_target(target)
-  {
-    InputConfig* config = nullptr;
-    switch (target.type)
-    {
-    case OpenXRUtilitySessionTargetType::WiiRemote:
-      config = Wiimote::GetConfig();
-      break;
-    case OpenXRUtilitySessionTargetType::GameCubeController:
-      config = Pad::GetConfig();
-      break;
-    case OpenXRUtilitySessionTargetType::Hotkeys:
-      config = HotkeyManagerEmu::GetConfig();
-      break;
-    }
-    m_controller = config && target.port >= 0 && target.port < config->GetControllerCount() ?
-                       config->GetController(target.port) :
-                       nullptr;
-    if (!m_controller)
-      return;
-
-    const ControllerEmu::ControlGroup* android_hotkey_group =
-        target.type == OpenXRUtilitySessionTargetType::Hotkeys ?
-            HotkeyManagerEmu::GetHotkeyGroup(HKGP_ANDROID) :
-            nullptr;
-#if defined(ANDROID)
-    AddMappableControls(*m_controller, &m_controls, {}, nullptr, android_hotkey_group,
-                        "Android / Quest");
-#else
-    AddMappableControls(*m_controller, &m_controls, {}, android_hotkey_group);
-#endif
-    if (target.type == OpenXRUtilitySessionTargetType::WiiRemote)
-    {
-      for (const auto& group : m_controller->groups)
-      {
-        if (group->type != ControllerEmu::GroupType::Attachments)
-          continue;
-        auto* attachments = static_cast<ControllerEmu::Attachments*>(group.get());
-        const auto selected = attachments->GetSelectedAttachment();
-        const auto& list = attachments->GetAttachmentList();
-        if (selected < list.size())
-        {
-          AddMappableControls(*list[selected], &m_controls,
-                              Common::GetStringT(list[selected]->GetDisplayName().c_str()));
-        }
-        break;
-      }
-    }
-
-    BuildGroupColumns();
-
-    std::vector<std::string> expressions;
-    expressions.reserve(m_controls.size());
-    for (const auto& control : m_controls)
-      expressions.emplace_back(control.reference->GetExpression());
-    m_model = std::make_unique<OpenXRBindingWizardModel>(std::move(expressions));
-  }
-
-  bool IsValid() const { return m_controller != nullptr && m_model && m_model->IsValid(); }
-  Result GetResult() const { return m_model->GetResult(); }
-
-  Result DrawAndUpdate()
-  {
-    g_controller_interface.UpdateInput();
-    UpdateDetection();
-
-    ImGui::SetNextWindowPos({0.0f, 0.0f});
-    ImGui::SetNextWindowSize({static_cast<float>(UI_WIDTH), static_cast<float>(UI_HEIGHT)});
-    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                       ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
-    ImGui::Begin("OpenXR Controller Mapper", nullptr, flags);
-
-    ImGui::SetCursorPos({45.0f, 28.0f});
-    if (m_target.type == OpenXRUtilitySessionTargetType::WiiRemote)
-      ImGui::Text("OpenXR Wii Remote %d", m_target.port + 1);
-    else if (m_target.type == OpenXRUtilitySessionTargetType::GameCubeController)
-      ImGui::Text("OpenXR GameCube Standard Controller %d", m_target.port + 1);
-    else
-      ImGui::Text("OpenXR Hotkey Settings");
-    ImGui::SetCursorPos({45.0f, 68.0f});
-    ImGui::TextDisabled("Select any control to listen for a new OpenXR input");
-
-    if (m_controls.empty())
-    {
-      ImGui::SetCursorPos({55.0f, 170.0f});
-      ImGui::Text("No bindable controls were found.");
-    }
-    else
-    {
-      const size_t index = m_model->GetIndex();
-      const auto& control = m_controls[index];
-      ImGui::SetCursorPos({45.0f, 108.0f});
-      if (m_detection_phase == DetectionPhase::WaitingForNeutral)
-      {
-        ImGui::TextColored({1.0f, 0.78f, 0.2f, 1.0f}, "(%s): release all inputs...",
-                           control.control_name.c_str());
-      }
-      else if (m_detection_phase == DetectionPhase::Detecting)
-      {
-        ImGui::TextColored({0.35f, 0.85f, 1.0f, 1.0f}, "(%s): press the input to bind now...",
-                           control.control_name.c_str());
-      }
-      else if (!m_status.empty())
-        ImGui::Text("%s", m_status.c_str());
-      else
-        ImGui::TextDisabled("Current bindings are staged until Apply and Finish");
-
-      const auto snapshot = Common::VR::OpenXRInputState::GetSnapshot();
-      ImGui::SetCursorPos({45.0f, 145.0f});
-      ImGui::SetWindowFontScale(0.75f);
-      for (size_t hand = 0; hand < snapshot.controllers.size(); ++hand)
-      {
-        const auto& state = snapshot.controllers[hand];
-        ImGui::SetCursorPosX(45.0f);
-        ImGui::TextDisabled("%s: trigger %.2f  grip %.2f  stick %.2f, %.2f  %s",
-                            hand == 0 ? "Left" : "Right", state.trigger_value, state.squeeze_value,
-                            state.thumbstick_x, state.thumbstick_y,
-                            state.connected ? "active" : "waiting");
-      }
-      ImGui::SetWindowFontScale(1.0f);
-
-      ImGui::SetCursorPos({35.0f, 220.0f});
-      ImGui::BeginChild("BindingDashboard", {1530.0f, 725.0f}, true);
-      constexpr ImGuiTableFlags table_flags =
-          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV;
-      if (ImGui::BeginTable("BindingColumns", static_cast<int>(m_group_columns.size()),
-                            table_flags))
-      {
-        for (size_t column = 0; column < m_group_columns.size(); ++column)
-        {
-          ImGui::TableNextColumn();
-          DrawBindingColumn(column);
-        }
-        ImGui::EndTable();
-      }
-      ImGui::EndChild();
-    }
-
-    const bool detecting = m_detection_phase != DetectionPhase::Idle || m_suppress_ui_clicks;
-    ImGui::SetCursorPos({45.0f, 985.0f});
-    ImGui::BeginDisabled(detecting);
-    if (ImGui::Button("Cancel", {220.0f, 70.0f}))
-      m_model->Cancel();
-    ImGui::SameLine(0.0f, 25.0f);
-    if (ImGui::Button("Clear Selected", {260.0f, 70.0f}))
-    {
-      const std::string name = m_controls[m_model->GetIndex()].control_name;
-      m_model->Clear();
-      m_status = fmt::format("({}) cleared (pending Apply)", name);
-    }
-    ImGui::SameLine(0.0f, 765.0f);
-    if (ImGui::Button("Apply", {250.0f, 70.0f}))
-      m_model->Finish();
-    ImGui::EndDisabled();
-
-    ImGui::End();
-    m_suppress_ui_clicks = false;
-    return m_model->GetResult();
-  }
-
-  OpenXRPendingBindings BuildPendingBindings() const
-  {
-    OpenXRPendingBindings pending;
-    pending.target = m_target;
-    pending.default_device = OPENXR_DEVICE;
-    pending.bindings.reserve(m_controls.size());
-    const auto& expressions = m_model->GetExpressions();
-    for (size_t i = 0; i < m_controls.size(); ++i)
-      pending.bindings.push_back({m_controls[i].reference, expressions[i]});
-    return pending;
-  }
-
-private:
-  enum class DetectionPhase
-  {
-    Idle,
-    WaitingForNeutral,
-    Detecting,
-  };
-
-  void BuildGroupColumns()
-  {
-    std::vector<MappableGroup> groups;
-    for (size_t i = 0; i < m_controls.size();)
-    {
-      const size_t first = i;
-      while (i < m_controls.size() && m_controls[i].group_name == m_controls[first].group_name)
-        ++i;
-      groups.push_back({m_controls[first].group_name, first, i - first});
-    }
-
-    std::array<size_t, 3> column_rows{};
-    for (const auto& group : groups)
-    {
-      const size_t column = static_cast<size_t>(
-          std::distance(column_rows.begin(), std::ranges::min_element(column_rows)));
-      m_group_columns[column].push_back(group);
-      column_rows[column] += group.control_count + 1;
-    }
-  }
-
-  void BeginDetection(size_t index)
-  {
-    if (!m_model->Select(index))
-      return;
-    m_detector.reset();
-    m_detection_phase = DetectionPhase::WaitingForNeutral;
-    m_model->BeginBinding();
-    m_status.clear();
-  }
-
-  void DrawBindingColumn(size_t column)
-  {
-    ImGui::SetWindowFontScale(0.68f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8.0f, 4.0f});
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {0.5f, 0.5f});
-    const bool detecting = m_detection_phase != DetectionPhase::Idle || m_suppress_ui_clicks;
-    ImGui::BeginDisabled(detecting);
-    for (const auto& group : m_group_columns[column])
-    {
-      ImGui::TextColored({0.45f, 0.82f, 1.0f, 1.0f}, "%s", group.name.c_str());
-      ImGui::Separator();
-      for (size_t offset = 0; offset < group.control_count; ++offset)
-      {
-        const size_t index = group.first_control + offset;
-        const auto& control = m_controls[index];
-        const float row_y = ImGui::GetCursorPosY();
-        ImGui::PushID(static_cast<int>(index));
-        const bool selected = index == m_model->GetIndex();
-        if (selected)
-        {
-          ImGui::PushStyleColor(ImGuiCol_Button, {0.18f, 0.48f, 0.68f, 1.0f});
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {0.25f, 0.62f, 0.82f, 1.0f});
-        }
-        if (ImGui::Button(control.control_name.c_str(), {220.0f, 34.0f}))
-          BeginDetection(index);
-        if (selected)
-          ImGui::PopStyleColor(2);
-        ImGui::SameLine(0.0f, 14.0f);
-        const std::string& expression = m_model->GetExpressions()[index];
-        if (expression.empty())
-          ImGui::TextDisabled("Not bound");
-        else
-          ImGui::TextUnformatted(expression.c_str());
-        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), row_y + 38.0f));
-        ImGui::PopID();
-      }
-      ImGui::Spacing();
-    }
-    ImGui::EndDisabled();
-    ImGui::PopStyleVar(2);
-    ImGui::SetWindowFontScale(1.0f);
-  }
-
-  void UpdateDetection()
-  {
-    if (m_detection_phase == DetectionPhase::WaitingForNeutral)
-    {
-      const auto now = std::chrono::steady_clock::now();
-      if (!m_model->UpdateNeutralGate(InputsAreNeutral(Common::VR::OpenXRInputState::GetSnapshot()),
-                                      now))
-        return;
-
-      m_detector = std::make_unique<ciface::Core::InputDetector>();
-      const std::array<std::string, 1> devices{OPENXR_DEVICE};
-      m_detector->Start(g_controller_interface, devices);
-      if (m_detector->IsComplete())
-      {
-        m_detector.reset();
-        m_detection_phase = DetectionPhase::Idle;
-        m_status = "OpenXR controller device is unavailable";
-      }
-      else
-      {
-        m_detection_phase = DetectionPhase::Detecting;
-      }
-      return;
-    }
-
-    if (m_detection_phase != DetectionPhase::Detecting || !m_detector)
-      return;
-
-    m_detector->Update(5s, 350ms, 8s);
-    if (!m_detector->IsComplete())
-      return;
-
-    auto detections = m_detector->TakeResults();
-    ciface::MappingCommon::RemoveSpuriousTriggerCombinations(&detections);
-    if (!detections.empty())
-    {
-      ciface::Core::DeviceQualifier default_device;
-      default_device.FromString(OPENXR_DEVICE);
-      const std::string expression = ciface::MappingCommon::BuildExpression(
-          detections, default_device, ciface::MappingCommon::Quote::On);
-      m_model->AcceptBinding(expression);
-      m_status =
-          fmt::format("({}) bound to {}", m_controls[m_model->GetIndex()].control_name, expression);
-    }
-    else
-    {
-      m_status = "No input detected";
-    }
-    m_detector.reset();
-    m_detection_phase = DetectionPhase::Idle;
-    m_suppress_ui_clicks = true;
-  }
-
-  OpenXRUtilitySessionTarget m_target;
-  ControllerEmu::EmulatedController* m_controller = nullptr;
-  std::vector<MappableControl> m_controls;
-  std::array<std::vector<MappableGroup>, 3> m_group_columns;
-  std::unique_ptr<OpenXRBindingWizardModel> m_model;
-  DetectionPhase m_detection_phase = DetectionPhase::Idle;
-  std::unique_ptr<ciface::Core::InputDetector> m_detector;
-  bool m_suppress_ui_clicks = false;
-  std::string m_status;
-};
-
 struct RenderImage
 {
   VkImage image = VK_NULL_HANDLE;
@@ -643,7 +239,8 @@ struct OpenXRUtilitySession::Impl
   OpenXRUtilitySession& owner;
   std::thread thread;
   std::atomic<bool> stop_requested{false};
-  OpenXRUtilitySessionTarget target;
+  std::unique_ptr<OpenXRUtilityPage> page;
+  OpenXRUtilityPage::ImageDesc image_desc;
 
   std::unique_ptr<OpenXRManager> manager;
   std::unique_ptr<Vulkan::VulkanContext> vulkan;
@@ -659,20 +256,10 @@ struct OpenXRUtilitySession::Impl
   ImGuiContext* imgui_context = nullptr;
   ImGuiContext* previous_imgui_context = nullptr;
   bool imgui_backend_initialized = false;
-  XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  bool quad_pose_initialized = false;
-  std::array<ImVec2, 2> pointer_positions{};
-  std::array<bool, 2> pointer_visible{};
-  std::array<bool, 2> pointer_pressed{};
-  // Each controller's laser beam (VR::Laser): its length to the panel, and its layer.
-  std::array<float, 2> pointer_lengths{};
-  std::array<XrCompositionLayerQuad, 2> beams{};
-  size_t active_pointer_hand = 0;
-  bool previous_pointer_down = false;
 
   void Fail(OpenXRUtilitySessionFailure reason, std::string_view message)
   {
-    ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: {}", message);
+    ERROR_LOG_FMT(OPENXR, "OpenXR utility session: {}", message);
     {
       std::lock_guard lock(owner.m_result_mutex);
       owner.m_failure_message = std::string(message);
@@ -854,14 +441,14 @@ struct OpenXRUtilitySession::Impl
     const XrResult create_result = xrCreateSession(manager->GetInstance(), &info, &session);
     if (XR_FAILED(create_result))
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: xrCreateSession failed ({})",
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: xrCreateSession failed ({})",
                     static_cast<int>(create_result));
       return false;
     }
     manager->SetSession(session);
     if (!manager->CreateReferenceSpace())
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: reference-space creation failed");
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: reference-space creation failed");
       return false;
     }
     return true;
@@ -902,7 +489,7 @@ struct OpenXRUtilitySession::Impl
     const VkResult result = vkCreateRenderPass(vulkan->GetDevice(), &info, nullptr, &render_pass);
     if (result != VK_SUCCESS)
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: vkCreateRenderPass failed ({})",
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: vkCreateRenderPass failed ({})",
                     static_cast<int>(result));
       return false;
     }
@@ -914,7 +501,7 @@ struct OpenXRUtilitySession::Impl
     format = SelectSwapchainFormat(manager->GetSession());
     if (format == VK_FORMAT_UNDEFINED)
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: no supported RGBA swapchain format");
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: no supported RGBA swapchain format");
       return false;
     }
 
@@ -922,16 +509,15 @@ struct OpenXRUtilitySession::Impl
     info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
     info.format = static_cast<int64_t>(format);
     info.sampleCount = 1;
-    // The canvas, then the laser beams' texture strips (VR::Laser) beside it.
-    info.width = UI_WIDTH + Laser::STRIPS_WIDTH;
-    info.height = UI_HEIGHT;
+    info.width = image_desc.width;
+    info.height = image_desc.height;
     info.faceCount = 1;
     info.arraySize = 1;
     info.mipCount = 1;
     const XrResult create_result = xrCreateSwapchain(manager->GetSession(), &info, &swapchain);
     if (XR_FAILED(create_result))
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: xrCreateSwapchain failed ({})",
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: xrCreateSwapchain failed ({})",
                     static_cast<int>(create_result));
       return false;
     }
@@ -941,18 +527,18 @@ struct OpenXRUtilitySession::Impl
     if (XR_FAILED(count_result) || count == 0)
     {
       ERROR_LOG_FMT(OPENXR,
-                    "OpenXR controller mapper: swapchain image count query failed ({}, count {})",
+                    "OpenXR utility session: swapchain image count query failed ({}, count {})",
                     static_cast<int>(count_result), count);
       return false;
     }
-    INFO_LOG_FMT(OPENXR, "OpenXR controller mapper: swapchain format {} with {} image(s)",
+    INFO_LOG_FMT(OPENXR, "OpenXR utility session: swapchain format {} with {} image(s)",
                  static_cast<int>(format), count);
     xr_images.resize(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
     const XrResult images_result = xrEnumerateSwapchainImages(
         swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(xr_images.data()));
     if (XR_FAILED(images_result))
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: swapchain image enumeration failed ({})",
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: swapchain image enumeration failed ({})",
                     static_cast<int>(images_result));
       return false;
     }
@@ -976,7 +562,7 @@ struct OpenXRUtilitySession::Impl
           vkCreateImageView(vulkan->GetDevice(), &view_info, nullptr, &image.view);
       if (view_result != VK_SUCCESS)
       {
-        ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: vkCreateImageView failed ({})",
+        ERROR_LOG_FMT(OPENXR, "OpenXR utility session: vkCreateImageView failed ({})",
                       static_cast<int>(view_result));
         return false;
       }
@@ -985,14 +571,14 @@ struct OpenXRUtilitySession::Impl
       framebuffer_info.renderPass = render_pass;
       framebuffer_info.attachmentCount = 1;
       framebuffer_info.pAttachments = &image.view;
-      framebuffer_info.width = UI_WIDTH + Laser::STRIPS_WIDTH;
-      framebuffer_info.height = UI_HEIGHT;
+      framebuffer_info.width = image_desc.width;
+      framebuffer_info.height = image_desc.height;
       framebuffer_info.layers = 1;
       const VkResult framebuffer_result =
           vkCreateFramebuffer(vulkan->GetDevice(), &framebuffer_info, nullptr, &image.framebuffer);
       if (framebuffer_result != VK_SUCCESS)
       {
-        ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: vkCreateFramebuffer failed ({})",
+        ERROR_LOG_FMT(OPENXR, "OpenXR utility session: vkCreateFramebuffer failed ({})",
                       static_cast<int>(framebuffer_result));
         return false;
       }
@@ -1004,7 +590,7 @@ struct OpenXRUtilitySession::Impl
           vkCreateCommandPool(vulkan->GetDevice(), &pool_info, nullptr, &image.command_pool);
       if (pool_result != VK_SUCCESS)
       {
-        ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: vkCreateCommandPool failed ({})",
+        ERROR_LOG_FMT(OPENXR, "OpenXR utility session: vkCreateCommandPool failed ({})",
                       static_cast<int>(pool_result));
         return false;
       }
@@ -1017,7 +603,7 @@ struct OpenXRUtilitySession::Impl
           vkAllocateCommandBuffers(vulkan->GetDevice(), &allocate_info, &image.command_buffer);
       if (command_result != VK_SUCCESS)
       {
-        ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: command-buffer allocation failed ({})",
+        ERROR_LOG_FMT(OPENXR, "OpenXR utility session: command-buffer allocation failed ({})",
                       static_cast<int>(command_result));
         return false;
       }
@@ -1028,23 +614,11 @@ struct OpenXRUtilitySession::Impl
           vkCreateFence(vulkan->GetDevice(), &fence_info, nullptr, &image.fence);
       if (fence_result != VK_SUCCESS)
       {
-        ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: vkCreateFence failed ({})",
+        ERROR_LOG_FMT(OPENXR, "OpenXR utility session: vkCreateFence failed ({})",
                       static_cast<int>(fence_result));
         return false;
       }
     }
-
-    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    quad.space = manager->GetReferenceSpace();
-    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-    quad.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-    quad.pose.position = {0.0f, UI_VERTICAL_OFFSET_METERS, -UI_DISTANCE_METERS};
-    quad.size.height = UI_HEIGHT_METERS;
-    quad.size.width =
-        UI_HEIGHT_METERS * static_cast<float>(UI_WIDTH) / static_cast<float>(UI_HEIGHT);
-    quad.subImage.swapchain = swapchain;
-    quad.subImage.imageRect.extent = {static_cast<int32_t>(UI_WIDTH),
-                                      static_cast<int32_t>(UI_HEIGHT)};
     return true;
   }
 
@@ -1056,15 +630,12 @@ struct OpenXRUtilitySession::Impl
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
-    io.DisplaySize = {static_cast<float>(UI_WIDTH + Laser::STRIPS_WIDTH),
-                      static_cast<float>(UI_HEIGHT)};
-    // Popups and tooltips stay on the canvas, off the strips.
-    ImGui::GetStyle().DisplaySafeAreaPadding.x = static_cast<float>(Laser::STRIPS_WIDTH) + 4.0f;
+    io.DisplaySize = {static_cast<float>(image_desc.width), static_cast<float>(image_desc.height)};
     std::string font_path = File::GetUserPath(D_LOAD_IDX) + "OSD_Font.ttf";
     if (!File::Exists(font_path))
       font_path = File::GetSysDirectory() + DIR_SEP + RESOURCES_DIR + DIR_SEP + "OSD_Font.ttf";
     if (File::Exists(font_path))
-      io.Fonts->AddFontFromFileTTF(font_path.c_str(), 30.0f);
+      io.Fonts->AddFontFromFileTTF(font_path.c_str(), image_desc.font_size);
     else
       io.Fonts->AddFontDefault();
 
@@ -1076,9 +647,8 @@ struct OpenXRUtilitySession::Impl
             vulkan->GetVulkanInstance()))
     {
       ERROR_LOG_FMT(
-          OPENXR,
-          "OpenXR controller mapper: ImGui Vulkan function loading failed (surface/swapchain "
-          "entry points may be unavailable)");
+          OPENXR, "OpenXR utility session: ImGui Vulkan function loading failed (surface/swapchain "
+                  "entry points may be unavailable)");
       return false;
     }
 
@@ -1100,7 +670,7 @@ struct OpenXRUtilitySession::Impl
     s_imgui_vulkan_error = VK_SUCCESS;
     if (!ImGui_ImplVulkan_Init(&info))
     {
-      ERROR_LOG_FMT(OPENXR, "OpenXR controller mapper: ImGui Vulkan initialization failed");
+      ERROR_LOG_FMT(OPENXR, "OpenXR utility session: ImGui Vulkan initialization failed");
       return false;
     }
     if (s_imgui_vulkan_error != VK_SUCCESS)
@@ -1108,104 +678,14 @@ struct OpenXRUtilitySession::Impl
     imgui_backend_initialized = true;
 
     ImGuiStyle& style = ImGui::GetStyle();
-    ImGui::StyleColorsDark(&style);
-    style.WindowPadding = {0.0f, 0.0f};
-    style.FrameRounding = 10.0f;
-    style.FramePadding = {18.0f, 14.0f};
-    style.ItemSpacing = {18.0f, 18.0f};
-    style.ScrollbarSize = 24.0f;
-    style.ScrollbarRounding = 10.0f;
-    style.Colors[ImGuiCol_WindowBg] = {0.035f, 0.045f, 0.06f, 0.97f};
+    page->SetStyle(&style);
+    // Popups and tooltips stay on the canvas, off the textures beside it.
+    style.DisplaySafeAreaPadding.x =
+        static_cast<float>(image_desc.width - image_desc.canvas_width) + 4.0f;
     return true;
   }
 
-  void UpdatePointer()
-  {
-    ImGuiIO& io = ImGui::GetIO();
-    const auto snapshot = Common::VR::OpenXRInputState::GetSnapshot();
-    pointer_visible.fill(false);
-    pointer_pressed.fill(false);
-
-    for (size_t hand = 0; hand < snapshot.controllers.size(); ++hand)
-    {
-      const auto& controller = snapshot.controllers[hand];
-      if (!controller.connected || !controller.aim_pose.valid)
-        continue;
-      const std::optional<PanelMath::QuadHit> hit =
-          PanelMath::IntersectRayQuad(PanelMath::ToXrPose(controller.aim_pose), quad.pose);
-      if (!hit)
-        continue;
-      const float u = hit->x / quad.size.width + 0.5f;
-      const float v = 0.5f - hit->y / quad.size.height;
-      if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
-        continue;
-      pointer_visible[hand] = true;
-      pointer_positions[hand] = {u * UI_WIDTH, v * UI_HEIGHT};
-      pointer_lengths[hand] =
-          Laser::GetHitLength(PanelMath::ToXrPose(controller.aim_pose), quad.pose, *hit);
-      pointer_pressed[hand] = controller.trigger_value > 0.55f || controller.trigger_button;
-    }
-
-    std::optional<size_t> selected_hand;
-    for (size_t hand = 0; hand < pointer_pressed.size(); ++hand)
-    {
-      if (pointer_visible[hand] && pointer_pressed[hand])
-      {
-        selected_hand = hand;
-        break;
-      }
-    }
-    if (!selected_hand && pointer_visible[active_pointer_hand])
-      selected_hand = active_pointer_hand;
-    if (!selected_hand)
-    {
-      for (size_t hand = 0; hand < pointer_visible.size(); ++hand)
-      {
-        if (pointer_visible[hand])
-        {
-          selected_hand = hand;
-          break;
-        }
-      }
-    }
-
-    const bool pointer_down = selected_hand && pointer_pressed[*selected_hand];
-    if (selected_hand)
-    {
-      active_pointer_hand = *selected_hand;
-      io.AddMousePosEvent(pointer_positions[*selected_hand].x, pointer_positions[*selected_hand].y);
-    }
-    else
-    {
-      io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-    }
-    if (pointer_down != previous_pointer_down)
-    {
-      io.AddMouseButtonEvent(0, pointer_down);
-      previous_pointer_down = pointer_down;
-    }
-  }
-
-  void DrawPointers() const
-  {
-    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
-    // The laser beams' texture, beside the canvas.
-    Laser::DrawStrips(draw_list, static_cast<float>(UI_WIDTH), static_cast<float>(UI_HEIGHT));
-    constexpr std::array<ImU32, 2> colors{IM_COL32(35, 210, 255, 255), IM_COL32(255, 170, 35, 255)};
-    for (size_t hand = 0; hand < pointer_visible.size(); ++hand)
-    {
-      if (!pointer_visible[hand])
-        continue;
-
-      const float radius = pointer_pressed[hand] ? 15.0f : 11.0f;
-      const ImVec2 position = pointer_positions[hand];
-      draw_list->AddCircleFilled(position, radius, colors[hand]);
-      draw_list->AddCircle(position, radius + 4.0f, IM_COL32(255, 255, 255, 255), 0, 3.0f);
-      draw_list->AddCircleFilled(position, 3.0f, IM_COL32(255, 255, 255, 255));
-    }
-  }
-
-  bool Render(uint32_t index, BindingWizard& wizard)
+  bool Render(uint32_t index, const OpenXRUtilityPage::Frame& frame)
   {
     auto& image = render_images[index];
     const VkDevice device = vulkan->GetDevice();
@@ -1241,34 +721,30 @@ struct OpenXRUtilitySession::Impl
     }
 
     ImGui::SetCurrentContext(imgui_context);
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = {static_cast<float>(UI_WIDTH + Laser::STRIPS_WIDTH),
-                      static_cast<float>(UI_HEIGHT)};
-    io.DeltaTime = 1.0f / 72.0f;
-    UpdatePointer();
+    page->Update(frame);
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
-    wizard.DrawAndUpdate();
-    DrawPointers();
+    page->Draw(frame);
     ImGui::Render();
 
     VkClearValue clear{};
-    clear.color = {{0.035f, 0.045f, 0.06f, 0.97f}};
+    clear.color = {{image_desc.clear_color.x, image_desc.clear_color.y, image_desc.clear_color.z,
+                    image_desc.clear_color.w}};
     VkRenderPassBeginInfo render_info{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     render_info.renderPass = render_pass;
     render_info.framebuffer = image.framebuffer;
-    render_info.renderArea.extent = {UI_WIDTH + Laser::STRIPS_WIDTH, UI_HEIGHT};
+    render_info.renderArea.extent = {image_desc.width, image_desc.height};
     render_info.clearValueCount = 1;
     render_info.pClearValues = &clear;
     vkCmdBeginRenderPass(image.command_buffer, &render_info, VK_SUBPASS_CONTENTS_INLINE);
-    // The panel's background stops at the canvas: around the beams the strips are clear.
+    // The panel's background stops at the canvas: the textures beside it start clear.
     VkClearAttachment strip_clear{};
     strip_clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     strip_clear.colorAttachment = 0;
     strip_clear.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     VkClearRect strip_rect{};
-    strip_rect.rect.offset = {static_cast<int32_t>(UI_WIDTH), 0};
-    strip_rect.rect.extent = {Laser::STRIPS_WIDTH, UI_HEIGHT};
+    strip_rect.rect.offset = {static_cast<int32_t>(image_desc.canvas_width), 0};
+    strip_rect.rect.extent = {image_desc.width - image_desc.canvas_width, image_desc.height};
     strip_rect.baseArrayLayer = 0;
     strip_rect.layerCount = 1;
     vkCmdClearAttachments(image.command_buffer, 1, &strip_clear, 1, &strip_rect);
@@ -1284,25 +760,16 @@ struct OpenXRUtilitySession::Impl
            CheckVulkan(vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX));
   }
 
-  bool RunFrame(BindingWizard& wizard)
+  bool RunFrame()
   {
     if (!manager->WaitFrame() || !manager->BeginFrame())
       return false;
-    if (manager->ShouldRender())
-    {
-      manager->LocateViews();
-      if (!quad_pose_initialized)
-      {
-        const auto& views = manager->GetEyeViews();
-        quad.pose.position.y = 0.5f * (views[0].pose.position.y + views[1].pose.position.y) +
-                               UI_VERTICAL_OFFSET_METERS;
-        quad_pose_initialized = true;
-      }
-    }
 
     std::vector<XrCompositionLayerBaseHeader*> layers;
     if (manager->ShouldRender())
     {
+      manager->LocateViews();
+      const OpenXRUtilityPage::Frame frame{*manager, swapchain};
       uint32_t index = 0;
       XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
       if (XR_FAILED(xrAcquireSwapchainImage(swapchain, &acquire, &index)))
@@ -1310,31 +777,11 @@ struct OpenXRUtilitySession::Impl
       XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
       wait.timeout = XR_INFINITE_DURATION;
       const bool rendered = XR_SUCCEEDED(xrWaitSwapchainImage(swapchain, &wait)) &&
-                            index < render_images.size() && Render(index, wizard);
+                            index < render_images.size() && Render(index, frame);
       XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
       if (XR_FAILED(xrReleaseSwapchainImage(swapchain, &release)) || !rendered)
         return false;
-      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad));
-
-      // Each controller's laser beam, over the panel: to the point it aims at, or a short one.
-      const auto snapshot = Common::VR::OpenXRInputState::GetSnapshot();
-      const auto& views = manager->GetEyeViews();
-      const XrVector3f eye{0.5f * (views[0].pose.position.x + views[1].pose.position.x),
-                           0.5f * (views[0].pose.position.y + views[1].pose.position.y),
-                           0.5f * (views[0].pose.position.z + views[1].pose.position.z)};
-      for (size_t hand = 0; hand < snapshot.controllers.size(); ++hand)
-      {
-        const auto& controller = snapshot.controllers[hand];
-        if (!controller.connected || !controller.aim_pose.valid)
-          continue;
-        const float length =
-            pointer_visible[hand] ? pointer_lengths[hand] : Laser::FREE_LENGTH_METERS;
-        beams[hand] =
-            Laser::MakeBeamLayer(manager->GetReferenceSpace(), swapchain,
-                                 Laser::GetStripRect(Laser::Style::Pointer, UI_WIDTH, UI_HEIGHT),
-                                 PanelMath::ToXrPose(controller.aim_pose), length, eye);
-        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&beams[hand]));
-      }
+      page->AddLayers(frame, &layers);
     }
     return manager->EndFrame(layers);
   }
@@ -1378,6 +825,7 @@ struct OpenXRUtilitySession::Impl
       swapchain = XR_NULL_HANDLE;
     }
     render_pass = VK_NULL_HANDLE;
+    page.reset();
     manager.reset();
     ReleaseVulkan();
     Common::VR::OpenXRInputState::Reset();
@@ -1387,14 +835,13 @@ struct OpenXRUtilitySession::Impl
   void ThreadMain()
   {
     Common::VR::OpenXRInputState::Reset();
-    BindingWizard wizard(target);
-    if (!wizard.IsValid())
+    if (std::string error; !page->Initialize(&error))
     {
-      Fail(OpenXRUtilitySessionFailure::InitializationFailed,
-           "selected controller has no bindable controls");
+      Fail(OpenXRUtilitySessionFailure::InitializationFailed, error);
       Cleanup();
       return;
     }
+    image_desc = page->GetImage();
     if (!InitializeOpenXR())
     {
       Fail(OpenXRUtilitySessionFailure::RuntimeUnavailable, "OpenXR runtime initialization failed");
@@ -1418,7 +865,7 @@ struct OpenXRUtilitySession::Impl
     if (!CreateSwapchainAndImages())
     {
       Fail(OpenXRUtilitySessionFailure::InitializationFailed,
-           "OpenXR mapper quad swapchain creation failed. See the OpenXR log for the exact "
+           "OpenXR quad swapchain creation failed. See the OpenXR log for the exact "
            "Vulkan or runtime result.");
       Cleanup();
       return;
@@ -1426,7 +873,7 @@ struct OpenXRUtilitySession::Impl
     if (!InitializeImGui())
     {
       Fail(OpenXRUtilitySessionFailure::InitializationFailed,
-           "OpenXR mapper UI initialization failed. See the OpenXR log for the exact Vulkan "
+           "OpenXR UI initialization failed. See the OpenXR log for the exact Vulkan "
            "result.");
       Cleanup();
       return;
@@ -1456,21 +903,19 @@ struct OpenXRUtilitySession::Impl
         continue;
       }
       session_was_running = true;
-      if (!RunFrame(wizard))
+      if (!RunFrame())
       {
         session_failed = true;
         break;
       }
 
-      const BindingWizard::Result result = wizard.GetResult();
-      if (result == BindingWizard::Result::Apply)
+      const OpenXRUtilityPage::Result result = page->GetResult();
+      if (result == OpenXRUtilityPage::Result::ApplyPending)
       {
-        std::lock_guard lock(owner.m_result_mutex);
-        owner.m_pending_bindings = wizard.BuildPendingBindings();
         owner.m_state.store(OpenXRUtilitySessionState::ApplyPending, std::memory_order_release);
         break;
       }
-      if (result == BindingWizard::Result::Cancel)
+      if (result == OpenXRUtilityPage::Result::Closed)
       {
         owner.m_state.store(OpenXRUtilitySessionState::Cancelled, std::memory_order_release);
         break;
@@ -1497,6 +942,28 @@ OpenXRUtilitySession::~OpenXRUtilitySession()
 
 bool OpenXRUtilitySession::Start(OpenXRUtilitySessionTarget target)
 {
+  if (target.port < 0 || target.port >= 4 ||
+      (target.type == OpenXRUtilitySessionTargetType::Hotkeys && target.port != 0))
+  {
+    Stop();
+    m_failure.store(OpenXRUtilitySessionFailure::SessionBusy, std::memory_order_release);
+    m_state.store(OpenXRUtilitySessionState::Failed, std::memory_order_release);
+    return false;
+  }
+
+  return Start(CreateOpenXRMapperPage(target, [this](OpenXRPendingBindings bindings) {
+    std::lock_guard lock(m_result_mutex);
+    m_pending_bindings = std::move(bindings);
+  }));
+}
+
+bool OpenXRUtilitySession::Start(int wiimote_port)
+{
+  return Start({OpenXRUtilitySessionTargetType::WiiRemote, wiimote_port});
+}
+
+bool OpenXRUtilitySession::Start(std::unique_ptr<OpenXRUtilityPage> page)
+{
   Stop();
   {
     std::lock_guard lock(m_result_mutex);
@@ -1506,34 +973,21 @@ bool OpenXRUtilitySession::Start(OpenXRUtilitySessionTarget target)
   m_failure.store(OpenXRUtilitySessionFailure::None, std::memory_order_release);
   m_state.store(OpenXRUtilitySessionState::Starting, std::memory_order_release);
 
-  if (target.port < 0 || target.port >= 4 ||
-      (target.type == OpenXRUtilitySessionTargetType::Hotkeys && target.port != 0) ||
-      Core::GetState(Core::System::GetInstance()) != Core::State::Uninitialized || g_openxr)
-  {
-    m_failure.store(OpenXRUtilitySessionFailure::SessionBusy, std::memory_order_release);
-    m_state.store(OpenXRUtilitySessionState::Failed, std::memory_order_release);
-    return false;
-  }
-
   bool expected = false;
-  if (!s_utility_session_active.compare_exchange_strong(expected, true))
+  if (Core::GetState(Core::System::GetInstance()) != Core::State::Uninitialized || g_openxr ||
+      !s_utility_session_active.compare_exchange_strong(expected, true))
   {
     m_failure.store(OpenXRUtilitySessionFailure::SessionBusy, std::memory_order_release);
     m_state.store(OpenXRUtilitySessionState::Failed, std::memory_order_release);
     return false;
   }
 
-  m_impl->target = target;
+  m_impl->page = std::move(page);
   m_impl->stop_requested.store(false, std::memory_order_release);
   std::lock_guard lock(s_running_session_mutex);
   m_impl->thread = std::thread(&Impl::ThreadMain, m_impl.get());
   s_running_session = this;
   return true;
-}
-
-bool OpenXRUtilitySession::Start(int wiimote_port)
-{
-  return Start({OpenXRUtilitySessionTargetType::WiiRemote, wiimote_port});
 }
 
 void OpenXRUtilitySession::RequestStop()
@@ -1552,7 +1006,7 @@ void OpenXRUtilitySession::StopRunningSession()
   std::lock_guard lock(s_running_session_mutex);
   if (!s_running_session)
     return;
-  INFO_LOG_FMT(OPENXR, "OpenXR controller mapper: closed, a game starts.");
+  INFO_LOG_FMT(OPENXR, "OpenXR utility session: closed, a game starts.");
   s_running_session->StopThread();
 }
 

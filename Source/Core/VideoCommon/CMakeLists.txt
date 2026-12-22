@@ -415,6 +415,8 @@ endif()
 if(ENABLE_VR)
   target_sources(videocommon PRIVATE
     VR/OpenXRBindingWizardModel.h
+    VR/OpenXRMapperPage.h
+    VR/OpenXRUtilityPage.h
     VR/OpenXRUtilitySession.h
   )
 endif()

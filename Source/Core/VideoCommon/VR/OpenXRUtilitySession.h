@@ -16,6 +16,8 @@ class ControlReference;
 
 namespace VR
 {
+class OpenXRUtilityPage;
+
 enum class OpenXRUtilitySessionState : uint8_t
 {
   Idle,
@@ -63,9 +65,9 @@ struct OpenXRPendingBindings
   std::vector<OpenXRPendingBinding> bindings;
 };
 
-// Owns a small Vulkan-backed OpenXR session used only while emulation is stopped. The session
-// displays an interactive controller-binding quad and feeds the regular OpenXR ControllerInterface
-// device. Configuration changes are staged on the XR thread and handed to the UI thread atomically.
+// Owns a small Vulkan-backed OpenXR session used only while emulation is stopped. The session shows
+// a page (OpenXRUtilityPage) on its own thread and feeds the regular OpenXR ControllerInterface
+// device.
 class OpenXRUtilitySession final
 {
 public:
@@ -75,17 +77,21 @@ public:
   OpenXRUtilitySession(const OpenXRUtilitySession&) = delete;
   OpenXRUtilitySession& operator=(const OpenXRUtilitySession&) = delete;
 
+  // Shows a page until it closes itself, Stop(), or a game starts.
+  bool Start(std::unique_ptr<OpenXRUtilityPage> page);
+  // Shows the controller mapper. Its changes are staged on the session's thread and handed to the
+  // GUI thread atomically (ApplyPending, TakePendingBindings).
   bool Start(OpenXRUtilitySessionTarget target);
   bool Start(int wiimote_port);
   void RequestStop();
   void Stop();
 
   // Ends the running session, if there is one, and waits for its thread. A game starting next to
-  // it is not safe: the session replaces the backend info and the process-wide Vulkan function
-  // pointers while it runs and puts them back or unloads them at its end, and OpenXR runtimes take
-  // one session at a time. The dialog that owns the session stops it only once the game's state
-  // change reaches the GUI thread, after the game's video backend began to start, so Core::Init
-  // calls this first. Called on the GUI thread, as Start() and Stop().
+  // it is not safe: the session uses the process-wide Vulkan function pointers, which the game's
+  // backend replaces, and OpenXR runtimes take one session at a time. The dialog that owns the
+  // session stops it only once the game's state change reaches the GUI thread, after the game's
+  // video backend began to start, so Core::Init calls this first. Called on the GUI thread, as
+  // Start() and Stop().
   static void StopRunningSession();
 
   OpenXRUtilitySessionState GetState() const;

@@ -73,6 +73,7 @@ if(ENABLE_VR)
   target_sources(videovulkan PRIVATE
     VulkanOpenXR.cpp
     VulkanOpenXR.h
+    ${CMAKE_SOURCE_DIR}/Source/Core/VideoCommon/VR/OpenXRMapperPage.cpp
     ${CMAKE_SOURCE_DIR}/Source/Core/VideoCommon/VR/OpenXRUtilitySession.cpp
     ${CMAKE_SOURCE_DIR}/Externals/imgui/imgui/backends/imgui_impl_vulkan.cpp
   )
