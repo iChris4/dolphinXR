@@ -81,6 +81,7 @@
 #pragma GCC diagnostic pop
 #endif  // #ifdef __GNUC__
 
+#include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 
 namespace Vulkan
@@ -90,9 +91,20 @@ bool LoadVulkanInstanceFunctions(VkInstance instance);
 bool LoadVulkanDeviceFunctions(VkDevice device);
 void UnloadVulkanLibrary();
 
-// While set, UnloadVulkanLibrary() does nothing, keeping the loader module mapped and its function
-// pointers intact. Used to persist a VkInstance/VkDevice across VR games.
-void KeepVulkanLibraryLoaded(bool keep);
+// Who needs the loader module to stay mapped, with a VkInstance/VkDevice that outlives a game.
+enum class VulkanLibraryUser : u32
+{
+  // The Vulkan backend, for the device it keeps between VR games.
+  Backend = 1 << 0,
+  // VR::OpenXRUtilitySession (the game library and the controller mapper), while it runs and for
+  // the device it keeps between sessions.
+  UtilitySession = 1 << 1,
+};
+
+// While a user keeps it, UnloadVulkanLibrary() does nothing: the loader module stays mapped and its
+// function pointers intact. InitBackendInfo() unloads it on every game start, and each time the
+// desktop's graphics settings open, also while the headset shows the library.
+void KeepVulkanLibraryLoaded(VulkanLibraryUser user, bool keep);
 
 #ifdef ANDROID
 bool SupportsCustomDriver();

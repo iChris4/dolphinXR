@@ -4,6 +4,8 @@
 #define VMA_IMPLEMENTATION
 #include "VideoBackends/Vulkan/VulkanLoader.h"
 
+#include <mutex>
+
 #if defined(ANDROID)
 #include <adrenotools/driver.h>
 #include <dlfcn.h>
@@ -41,11 +43,16 @@ static void ResetVulkanLibraryFunctionPointers()
 
 static Common::DynamicLibrary s_vulkan_module;
 
-// When set, UnloadVulkanLibrary() is a no-op. The Vulkan backend keeps a VkInstance/VkDevice alive
-// across VR games (see VKMain.cpp); the loader module must stay mapped for the whole time or those
-// persisted handles dangle. Without this, InitBackendInfo()'s temporary instance would unmap the
-// loader on runtimes that do not otherwise pin it (VDXR), crashing the next game's reuse.
-static bool s_vulkan_module_keep_loaded = false;
+// Guards the module's opening and closing, and the bits below: the VR library's session runs on its
+// own thread while the GUI thread may query the backend's info.
+static std::mutex s_vulkan_module_mutex;
+
+// VulkanLibraryUser bits. While any is set, UnloadVulkanLibrary() is a no-op. The Vulkan backend
+// keeps a VkInstance/VkDevice alive across VR games (see VKMain.cpp), and so does the utility
+// session; the loader module must stay mapped for the whole time or those persisted handles dangle.
+// Without this, InitBackendInfo()'s temporary instance would unmap the loader on runtimes that do
+// not otherwise pin it (VDXR), crashing the next game's reuse.
+static u32 s_vulkan_module_users = 0;
 
 static bool OpenVulkanLibrary(bool force_system_library)
 {
@@ -100,6 +107,7 @@ static bool OpenVulkanLibrary(bool force_system_library)
 
 bool LoadVulkanLibrary(bool force_system_library)
 {
+  std::lock_guard lock(s_vulkan_module_mutex);
   if (!s_vulkan_module.IsOpen() && !OpenVulkanLibrary(force_system_library))
     return false;
 
@@ -117,14 +125,19 @@ bool LoadVulkanLibrary(bool force_system_library)
   return true;
 }
 
-void KeepVulkanLibraryLoaded(bool keep)
+void KeepVulkanLibraryLoaded(VulkanLibraryUser user, bool keep)
 {
-  s_vulkan_module_keep_loaded = keep;
+  std::lock_guard lock(s_vulkan_module_mutex);
+  if (keep)
+    s_vulkan_module_users |= static_cast<u32>(user);
+  else
+    s_vulkan_module_users &= ~static_cast<u32>(user);
 }
 
 void UnloadVulkanLibrary()
 {
-  if (s_vulkan_module_keep_loaded)
+  std::lock_guard lock(s_vulkan_module_mutex);
+  if (s_vulkan_module_users != 0)
     return;
 
   s_vulkan_module.Close();

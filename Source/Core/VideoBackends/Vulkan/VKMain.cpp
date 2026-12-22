@@ -113,7 +113,26 @@ static bool ShouldEnableDebugUtils(bool enable_validation_layers)
 // Never destroyed on process exit by design: the runtime may still reference it, and the OS
 // reclaims it anyway.
 #ifdef ENABLE_VR
-static std::unique_ptr<VulkanContext> s_persisted_vr_context;
+static std::unique_ptr<VulkanContext>& s_persisted_vr_context = *new std::unique_ptr<VulkanContext>;
+
+// Destroys the persisted device, for a launch that cannot use it.
+static void DiscardPersistedVRContext()
+{
+  // The global functions may be those of the VR library's own device (VR::OpenXRUtilitySession),
+  // which can have run since the last game.
+  if (LoadVulkanLibrary() &&
+      LoadVulkanInstanceFunctions(s_persisted_vr_context->GetVulkanInstance()) &&
+      LoadVulkanDeviceFunctions(s_persisted_vr_context->GetDevice()))
+  {
+    s_persisted_vr_context.reset();
+  }
+  else
+  {
+    // Nothing can destroy it: leave it to the end of the process.
+    static_cast<void>(s_persisted_vr_context.release());
+  }
+  KeepVulkanLibraryLoaded(VulkanLibraryUser::Backend, false);
+}
 #endif
 
 bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
@@ -123,8 +142,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   // previous shutdown intentionally kept.
   if (s_persisted_vr_context && !g_Config.VRSessionActive())
   {
-    s_persisted_vr_context.reset();
-    KeepVulkanLibraryLoaded(false);
+    DiscardPersistedVRContext();
     UnloadVulkanLibrary();
   }
 #endif
@@ -195,7 +213,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
     {
       PanicAlertFmt("Failed to reload Vulkan functions for the persisted device.");
       g_vulkan_context.reset();
-      KeepVulkanLibraryLoaded(false);
+      KeepVulkanLibraryLoaded(VulkanLibraryUser::Backend, false);
       UnloadVulkanLibrary();
       return false;
     }
@@ -204,8 +222,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   else if (s_persisted_vr_context)
   {
     // Incompatible with this runtime — destroy it and fall through to a normal fresh init.
-    s_persisted_vr_context.reset();
-    KeepVulkanLibraryLoaded(false);
+    DiscardPersistedVRContext();
   }
 #else
   constexpr bool reuse_vr_context = false;
@@ -282,7 +299,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
         // The reused device owns the instance; drop it rather than leaving a half-initialized
         // backend behind, and stop pinning the loader.
         g_vulkan_context.reset();
-        KeepVulkanLibraryLoaded(false);
+        KeepVulkanLibraryLoaded(VulkanLibraryUser::Backend, false);
       }
       else
       {
@@ -494,14 +511,14 @@ void VideoBackend::Shutdown()
   {
     // Keep the loader mapped so the persisted instance/device handles stay valid even when
     // InitBackendInfo() tears its temporary instance down before the next game.
-    KeepVulkanLibraryLoaded(true);
+    KeepVulkanLibraryLoaded(VulkanLibraryUser::Backend, true);
     s_persisted_vr_context = std::move(g_vulkan_context);
     INFO_LOG_FMT(VIDEO, "OpenXR Vulkan: persisted the Vulkan device for the next VR game.");
     return;
   }
 #endif
 
-  KeepVulkanLibraryLoaded(false);
+  KeepVulkanLibraryLoaded(VulkanLibraryUser::Backend, false);
   g_vulkan_context.reset();
   UnloadVulkanLibrary();
 }

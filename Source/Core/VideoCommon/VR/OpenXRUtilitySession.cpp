@@ -56,6 +56,7 @@
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
+#include "Common/ScopeGuard.h"
 #include "Common/VR/OpenXRInputState.h"
 #include "Core/Core.h"
 #include "Core/HW/GCPad.h"
@@ -197,6 +198,31 @@ bool QueryVulkanRequirements(OpenXRManager& manager, VulkanRequirements* require
     requirements->device_extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
   }
   return true;
+}
+
+// The Vulkan device of the last session, kept for the next one until the process ends. An OpenXR
+// runtime keeps using the first device it was given: destroying it made the next Vulkan VR game
+// lose its device (VKMain.cpp keeps the games' own device for the same reason). Never destroyed at
+// exit: the runtime may still reference it.
+struct KeptVulkanDevice
+{
+  std::unique_ptr<Vulkan::VulkanContext> context;
+  std::vector<std::string> instance_extensions;
+  uint32_t api_version = 0;
+};
+
+// The mapper runs rarely on Quest, and custom GPU drivers (adrenotools) replace the loader there.
+#if defined(ANDROID)
+constexpr bool KEEP_VULKAN_DEVICE = false;
+#else
+constexpr bool KEEP_VULKAN_DEVICE = true;
+#endif
+
+// Only the session's thread uses it, and there is one session at a time (s_utility_session_active).
+KeptVulkanDevice& GetKeptVulkanDevice()
+{
+  static KeptVulkanDevice& device = *new KeptVulkanDevice;
+  return device;
 }
 
 bool InputsAreNeutral(const Common::VR::OpenXRInputSnapshot& snapshot)
@@ -621,9 +647,10 @@ struct OpenXRUtilitySession::Impl
 
   std::unique_ptr<OpenXRManager> manager;
   std::unique_ptr<Vulkan::VulkanContext> vulkan;
+  std::vector<std::string> vulkan_instance_extensions;
+  uint32_t vulkan_api_version = 0;
   bool vulkan_library_loaded = false;
-  BackendInfo previous_backend_info;
-  bool backend_info_saved = false;
+  bool vulkan_device_lost = false;
   XrSwapchain swapchain = XR_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
   VkRenderPass render_pass = VK_NULL_HANDLE;
@@ -672,9 +699,24 @@ struct OpenXRUtilitySession::Impl
     VulkanRequirements requirements;
     if (!QueryVulkanRequirements(*manager, &requirements))
       return false;
+    // The desktop's graphics settings unload the library when they query the Vulkan backend, which
+    // they can do while this session runs.
+    Vulkan::KeepVulkanLibraryLoaded(Vulkan::VulkanLibraryUser::UtilitySession, true);
+    vulkan_library_loaded = true;
     if (!Vulkan::LoadVulkanLibrary())
       return false;
-    vulkan_library_loaded = true;
+
+    if (ReuseVulkanDevice(requirements))
+      return true;
+
+    // The Vulkan backend's code notes two features of the device in the backend info of the next
+    // game, whose backend can be another one. That info also belongs to the GUI thread.
+    const bool supports_object_names = g_backend_info.bSupportsSettingObjectNames;
+    const bool supports_unrestricted_depth = g_backend_info.bSupportsUnrestrictedDepthRange;
+    Common::ScopeGuard backend_info_guard{[=] {
+      g_backend_info.bSupportsSettingObjectNames = supports_object_names;
+      g_backend_info.bSupportsUnrestrictedDepthRange = supports_unrestricted_depth;
+    }};
 
     uint32_t api_version = 0;
     VkInstance instance = Vulkan::VulkanContext::CreateVulkanInstance(
@@ -693,24 +735,107 @@ struct OpenXRUtilitySession::Impl
       return false;
     }
 
-    const auto get_graphics_device = GetXRFunction<PFN_xrGetVulkanGraphicsDeviceKHR>(
-        manager->GetInstance(), "xrGetVulkanGraphicsDeviceKHR");
-    VkPhysicalDevice physical_device = VK_NULL_HANDLE;
-    if (!get_graphics_device ||
-        XR_FAILED(get_graphics_device(manager->GetInstance(), manager->GetSystemId(), instance,
-                                      &physical_device)) ||
-        physical_device == VK_NULL_HANDLE)
+    const VkPhysicalDevice physical_device = GetRuntimePhysicalDevice(instance);
+    if (physical_device == VK_NULL_HANDLE)
     {
       vkDestroyInstance(instance, nullptr);
       return false;
     }
 
-    previous_backend_info = g_backend_info;
-    backend_info_saved = true;
-    Vulkan::VulkanContext::PopulateBackendInfo(&g_backend_info);
     vulkan = Vulkan::VulkanContext::Create(instance, physical_device, VK_NULL_HANDLE, false, false,
                                            api_version, requirements.device_extensions);
+    vulkan_instance_extensions = std::move(requirements.instance_extensions);
+    vulkan_api_version = api_version;
     return vulkan != nullptr;
+  }
+
+  // The GPU the runtime wants the session on, among the instance's.
+  VkPhysicalDevice GetRuntimePhysicalDevice(VkInstance instance) const
+  {
+    const auto get_graphics_device = GetXRFunction<PFN_xrGetVulkanGraphicsDeviceKHR>(
+        manager->GetInstance(), "xrGetVulkanGraphicsDeviceKHR");
+    VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+    if (!get_graphics_device ||
+        XR_FAILED(get_graphics_device(manager->GetInstance(), manager->GetSystemId(), instance,
+                                      &physical_device)))
+    {
+      return VK_NULL_HANDLE;
+    }
+    return physical_device;
+  }
+
+  // Takes the device the last session kept, if it suits this runtime. Destroys it if not: the
+  // runtime can have changed since, and extensions cannot be added to a device.
+  bool ReuseVulkanDevice(const VulkanRequirements& requirements)
+  {
+    KeptVulkanDevice& kept = GetKeptVulkanDevice();
+    if (!kept.context)
+      return false;
+
+    std::unique_ptr<Vulkan::VulkanContext> context = std::move(kept.context);
+    // The global functions are those of the last game's device, or of none.
+    if (!Vulkan::LoadVulkanInstanceFunctions(context->GetVulkanInstance()) ||
+        !Vulkan::LoadVulkanDeviceFunctions(context->GetDevice()))
+    {
+      WARN_LOG_FMT(OPENXR, "OpenXR utility session: the kept Vulkan device cannot be used again");
+      // Nothing can destroy it: leave it to the end of the process.
+      static_cast<void>(context.release());
+      return false;
+    }
+
+    const bool compatible =
+        kept.api_version >= requirements.min_api_version &&
+        std::ranges::all_of(requirements.instance_extensions,
+                            [&](const std::string& extension) {
+                              return std::ranges::find(kept.instance_extensions, extension) !=
+                                     kept.instance_extensions.end();
+                            }) &&
+        std::ranges::all_of(requirements.device_extensions,
+                            [&](const std::string& extension) {
+                              return context->SupportsDeviceExtension(extension.c_str());
+                            }) &&
+        // Required before xrCreateSession, also for a device that already had a session.
+        GetRuntimePhysicalDevice(context->GetVulkanInstance()) == context->GetPhysicalDevice();
+    if (!compatible)
+    {
+      INFO_LOG_FMT(OPENXR, "OpenXR utility session: the runtime needs a new Vulkan device");
+      return false;
+    }
+
+    INFO_LOG_FMT(OPENXR, "OpenXR utility session: using the kept Vulkan device");
+    vulkan = std::move(context);
+    vulkan_instance_extensions = std::move(kept.instance_extensions);
+    vulkan_api_version = kept.api_version;
+    return true;
+  }
+
+  // Keeps the device for the next session, or destroys it.
+  void ReleaseVulkan()
+  {
+    if (vulkan && KEEP_VULKAN_DEVICE && !vulkan_device_lost)
+    {
+      GetKeptVulkanDevice() = {std::move(vulkan), std::move(vulkan_instance_extensions),
+                               vulkan_api_version};
+      // The library stays loaded for it.
+      vulkan_library_loaded = false;
+    }
+    vulkan.reset();
+    vulkan_instance_extensions.clear();
+    vulkan_device_lost = false;
+    if (vulkan_library_loaded)
+    {
+      Vulkan::KeepVulkanLibraryLoaded(Vulkan::VulkanLibraryUser::UtilitySession, false);
+      Vulkan::UnloadVulkanLibrary();
+      vulkan_library_loaded = false;
+    }
+  }
+
+  // Notes a lost device, which the next session must not use.
+  bool CheckVulkan(VkResult result)
+  {
+    if (result == VK_ERROR_DEVICE_LOST)
+      vulkan_device_lost = true;
+    return result == VK_SUCCESS;
   }
 
   bool CreateXRSession()
@@ -1084,10 +1209,12 @@ struct OpenXRUtilitySession::Impl
   {
     auto& image = render_images[index];
     const VkDevice device = vulkan->GetDevice();
-    if (vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-        vkResetFences(device, 1, &image.fence) != VK_SUCCESS ||
-        vkResetCommandPool(device, image.command_pool, 0) != VK_SUCCESS)
+    if (!CheckVulkan(vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX)) ||
+        !CheckVulkan(vkResetFences(device, 1, &image.fence)) ||
+        !CheckVulkan(vkResetCommandPool(device, image.command_pool, 0)))
+    {
       return false;
+    }
 
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1153,10 +1280,8 @@ struct OpenXRUtilitySession::Impl
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &image.command_buffer;
-    if (vkQueueSubmit(vulkan->GetGraphicsQueue(), 1, &submit, image.fence) != VK_SUCCESS ||
-        vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-      return false;
-    return true;
+    return CheckVulkan(vkQueueSubmit(vulkan->GetGraphicsQueue(), 1, &submit, image.fence)) &&
+           CheckVulkan(vkWaitForFences(device, 1, &image.fence, VK_TRUE, UINT64_MAX));
   }
 
   bool RunFrame(BindingWizard& wizard)
@@ -1217,7 +1342,7 @@ struct OpenXRUtilitySession::Impl
   void Cleanup()
   {
     if (vulkan)
-      vkDeviceWaitIdle(vulkan->GetDevice());
+      CheckVulkan(vkDeviceWaitIdle(vulkan->GetDevice()));
     if (imgui_context)
     {
       ImGui::SetCurrentContext(imgui_context);
@@ -1252,18 +1377,9 @@ struct OpenXRUtilitySession::Impl
       xrDestroySwapchain(swapchain);
       swapchain = XR_NULL_HANDLE;
     }
+    render_pass = VK_NULL_HANDLE;
     manager.reset();
-    vulkan.reset();
-    if (vulkan_library_loaded)
-    {
-      Vulkan::UnloadVulkanLibrary();
-      vulkan_library_loaded = false;
-    }
-    if (backend_info_saved)
-    {
-      g_backend_info = std::move(previous_backend_info);
-      backend_info_saved = false;
-    }
+    ReleaseVulkan();
     Common::VR::OpenXRInputState::Reset();
     s_utility_session_active.store(false, std::memory_order_release);
   }
