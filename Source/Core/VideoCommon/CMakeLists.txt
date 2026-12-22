@@ -356,6 +356,8 @@ if(ENABLE_VR)
     VR/DrawPick.h
     VR/FrameInterpolation.cpp
     VR/FrameInterpolation.h
+    VR/HeadsetRuntime.cpp
+    VR/HeadsetRuntime.h
     VR/VRLaser.cpp
     VR/VRLaser.h
     VR/VRLaserPanel.cpp
@@ -366,6 +368,10 @@ if(ENABLE_VR)
     VR/TrackedViews.h
     VR/VRAlerts.cpp
     VR/VRAlerts.h
+    VR/VRLibraryModel.cpp
+    VR/VRLibraryModel.h
+    VR/VRLibraryPage.cpp
+    VR/VRLibraryPage.h
     VR/VRMenu.cpp
     VR/VRMenu.h
     VR/VRStartFailure.cpp

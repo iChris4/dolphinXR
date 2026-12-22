@@ -226,6 +226,8 @@ const Info<float> GFX_VR_CAMERA_ANCHOR_SMOOTHING{{System::GFX, "VR", "CameraAnch
                                                  0.0f};
 const Info<bool> GFX_VR_ENABLE_CONTROLLER_ANCHOR{{System::GFX, "VR", "EnableControllerAnchor"},
                                                  false};
+const Info<bool> GFX_VR_LIBRARY_AT_START{{System::GFX, "VR", "LibraryAtStart"}, true};
+const Info<bool> GFX_VR_LIBRARY_AFTER_GAME{{System::GFX, "VR", "LibraryAfterGame"}, true};
 const Info<bool> GFX_VR_AGENT_SERVER{{System::GFX, "VR", "AgentServer"}, false};
 const Info<int> GFX_VR_AGENT_SERVER_PORT{{System::GFX, "VR", "AgentServerPort"}, 7311};
 const Info<std::string> GFX_VR_AGENT_SERVER_TOKEN{{System::GFX, "VR", "AgentServerToken"}, ""};

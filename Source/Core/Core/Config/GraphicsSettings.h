@@ -199,6 +199,10 @@ extern const Info<float> GFX_VR_CAMERA_HEIGHT;
 extern const Info<bool> GFX_VR_ENABLE_CAMERA_ANCHOR;
 extern const Info<float> GFX_VR_CAMERA_ANCHOR_SMOOTHING;
 extern const Info<bool> GFX_VR_ENABLE_CONTROLLER_ANCHOR;
+// The game library in the headset: opens as Dolphin starts, and again once a game that ran in VR
+// ended. Global only.
+extern const Info<bool> GFX_VR_LIBRARY_AT_START;
+extern const Info<bool> GFX_VR_LIBRARY_AFTER_GAME;
 // Agent Server: an MCP endpoint on 127.0.0.1 for AI agents (Core/AgentServer). Global only.
 extern const Info<bool> GFX_VR_AGENT_SERVER;
 extern const Info<int> GFX_VR_AGENT_SERVER_PORT;
