@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <fmt/format.h>
@@ -53,6 +54,9 @@ constexpr float ROW_GAP = 8.0f;
 constexpr ImVec2 ROW_PADDING{12.0f, 7.0f};
 constexpr float ROW_HEIGHT = TITLE_FONT_SIZE + 2.0f * ROW_PADDING.y;
 constexpr float STICK_RADIUS = 66.0f;
+// Of a controller that has both, side by side.
+constexpr float STICK_AND_TRACKPAD_RADIUS = 46.0f;
+constexpr float SMALL_FONT_SIZE = 16.0f;
 constexpr float TOP_CARD_HEIGHT =
     2.0f * CARD_PADDING + CARD_TITLE_HEIGHT + 2.0f * STICK_RADIUS + 8.0f + NAME_FONT_SIZE;
 // For the profiles' names.
@@ -62,11 +66,13 @@ constexpr float MIN_WIDTH_OF_THREE_COLUMNS = 1500.0f;
 
 constexpr ImU32 GROUP_COLOR = IM_COL32(115, 209, 255, 255);
 
+// A finger may rest on a trackpad: only a press on it counts.
 bool InputsAreNeutral(const Common::VR::OpenXRInputSnapshot& snapshot)
 {
   return std::ranges::none_of(snapshot.controllers, [](const auto& controller) {
     return controller.AnyButtonPressed() || controller.trigger_value > INPUT_NEUTRAL_THRESHOLD ||
            controller.squeeze_value > INPUT_NEUTRAL_THRESHOLD ||
+           controller.trackpad_force > INPUT_NEUTRAL_THRESHOLD ||
            std::abs(controller.thumbstick_x) > INPUT_NEUTRAL_THRESHOLD ||
            std::abs(controller.thumbstick_y) > INPUT_NEUTRAL_THRESHOLD;
   });
@@ -78,6 +84,47 @@ void DrawCard(ImDrawList* list, const ImVec2& min, const ImVec2& size, std::stri
   list->AddRectFilled(min, {min.x + size.x, min.y + size.y}, CARD_COLOR, CARD_ROUNDING);
   AddElidedText(list, TITLE_FONT_SIZE, {min.x + CARD_PADDING, min.y + CARD_PADDING - 4.0f},
                 title_color, title, size.x - 2.0f * CARD_PADDING);
+}
+
+void AddCenteredText(ImDrawList* list, float size, const ImVec2& top, ImU32 color,
+                     std::string_view text)
+{
+  AddText(list, size, {top.x - MeasureText(size, text) * 0.5f, top.y}, color, text);
+}
+
+// The thumbstick, and the trackpad if there is one. Returns their width.
+float DrawThumbInputs(ImDrawList* list, const ImVec2& min,
+                      const Common::VR::OpenXRControllerState& controller, ImU32 color)
+{
+  const ImVec2 stick_position{controller.thumbstick_x, controller.thumbstick_y};
+  if (!controller.has_trackpad)
+  {
+    const ImVec2 stick{min.x + STICK_RADIUS, min.y + STICK_RADIUS};
+    InputVisuals::DrawControllerStick(list, stick, STICK_RADIUS, stick_position,
+                                      controller.thumbstick_button, color);
+    AddCenteredText(list, NAME_FONT_SIZE, {stick.x, stick.y + STICK_RADIUS + 8.0f}, DIM_COLOR,
+                    fmt::format("{:.2f}  {:.2f}", stick_position.x, stick_position.y));
+    return 2.0f * STICK_RADIUS;
+  }
+
+  constexpr float RADIUS = STICK_AND_TRACKPAD_RADIUS;
+  constexpr float STEP = 2.0f * RADIUS + 12.0f;
+  const ImVec2 stick{min.x + RADIUS, min.y + RADIUS};
+  const ImVec2 trackpad{stick.x + STEP, stick.y};
+  const ImVec2 trackpad_position{controller.trackpad_x, controller.trackpad_y};
+  InputVisuals::DrawControllerStick(list, stick, RADIUS, stick_position,
+                                    controller.thumbstick_button, color);
+  InputVisuals::DrawTrackpad(list, trackpad, RADIUS, trackpad_position, controller.trackpad_force,
+                             color);
+  for (const auto& [name, center, position] :
+       {std::tuple{"Stick", stick, stick_position}, {"Trackpad", trackpad, trackpad_position}})
+  {
+    const float top = center.y + RADIUS + 8.0f;
+    AddCenteredText(list, NAME_FONT_SIZE, {center.x, top}, TITLE_COLOR, name);
+    AddCenteredText(list, SMALL_FONT_SIZE, {center.x, top + NAME_FONT_SIZE + 4.0f}, DIM_COLOR,
+                    fmt::format("{:.2f} {:.2f}", position.x, position.y));
+  }
+  return STEP + 2.0f * RADIUS;
 }
 
 float GetGroupHeight(const StagedController::Group& group)
@@ -184,6 +231,7 @@ void MappingPanel::UpdateCapture(OpenXRManager& manager,
     return;
   auto detections = m_detector->TakeResults();
   ciface::MappingCommon::RemoveSpuriousTriggerCombinations(&detections);
+  ciface::MappingCommon::RemoveSpuriousTrackpadPositions(&detections);
   if (detections.empty())
   {
     EndCapture(manager, fmt::format("{} is unchanged: no input was pressed", name));
@@ -241,52 +289,49 @@ void MappingPanel::DrawVRController(ImDrawList* list, const ImVec2& min, const I
   }
 
   const float top = min.y + CARD_PADDING + CARD_TITLE_HEIGHT;
-  const ImVec2 stick{min.x + CARD_PADDING + STICK_RADIUS, top + STICK_RADIUS};
-  InputVisuals::DrawControllerStick(list, stick, STICK_RADIUS,
-                                    {controller.thumbstick_x, controller.thumbstick_y},
-                                    controller.thumbstick_button, color);
-  const std::string position =
-      fmt::format("{:.2f}  {:.2f}", controller.thumbstick_x, controller.thumbstick_y);
-  AddText(list, NAME_FONT_SIZE,
-          {stick.x - MeasureText(NAME_FONT_SIZE, position) * 0.5f, stick.y + STICK_RADIUS + 8.0f},
-          DIM_COLOR, position);
+  const float thumb_width = DrawThumbInputs(list, {min.x + CARD_PADDING, top}, controller, color);
 
-  const float left = stick.x + STICK_RADIUS + 28.0f;
+  const float left = min.x + CARD_PADDING + thumb_width + (controller.has_trackpad ? 16.0f : 28.0f);
   const float right = min.x + size.x - CARD_PADDING;
   float y = top;
-  for (const auto& [name, value] : {std::pair{"Trigger", controller.trigger_value},
-                                    std::pair{"Grip", controller.squeeze_value}})
-  {
+  const auto draw_bar = [&](const char* name, float value) {
     constexpr float BAR_HEIGHT = 28.0f;
-    constexpr float BAR_LEFT = 96.0f;
+    const float bar_left = left + (controller.has_trackpad ? 84.0f : 96.0f);
     AddText(list, NAME_FONT_SIZE, {left, y + 4.0f}, TITLE_COLOR, name);
-    InputVisuals::DrawBar(list, {left + BAR_LEFT, y}, {right, y + BAR_HEIGHT}, value, color);
+    InputVisuals::DrawBar(list, {bar_left, y}, {right, y + BAR_HEIGHT}, value, color);
     y += BAR_HEIGHT + 12.0f;
-  }
-
-  // The buttons not every controller has show from their first press on.
-  const std::array<std::pair<const char*, bool>, 3> rare_buttons{{
-      {"3", controller.button_3},
-      {"4", controller.button_4},
-      {"Shoulder", controller.shoulder_button},
-  }};
-  std::vector<std::pair<const char*, bool>> buttons{
-      {is_left ? "X" : "A", controller.primary_button},
-      {is_left ? "Y" : "B", controller.secondary_button},
-      {"Menu", controller.menu_button},
-      {"Stick", controller.thumbstick_button},
   };
-  for (size_t i = 0; i < rare_buttons.size(); ++i)
+  draw_bar("Trigger", controller.trigger_value);
+  draw_bar("Grip", controller.squeeze_value);
+  if (controller.has_trackpad)
+    draw_bar("Pad", controller.trackpad_force);
+
+  struct Button
   {
-    m_rare_buttons_seen[hand][i] |= rare_buttons[i].second;
-    if (m_rare_buttons_seen[hand][i])
-      buttons.push_back(rare_buttons[i]);
-  }
+    const char* name;
+    bool pressed;
+    // The buttons not every controller has show from their first press on.
+    bool is_common;
+  };
+  const std::array<Button, BUTTON_COUNT> buttons{{
+      {is_left ? "X" : "A", controller.primary_button, true},
+      {is_left ? "Y" : "B", controller.secondary_button, true},
+      // The Valve Index controller, the one with a trackpad, keeps its own for SteamVR.
+      {"Menu", controller.menu_button, !controller.has_trackpad},
+      {"Stick", controller.thumbstick_button, true},
+      {"3", controller.button_3, false},
+      {"4", controller.button_4, false},
+      {"Shoulder", controller.shoulder_button, false},
+  }};
   constexpr float BUTTON_HEIGHT = 32.0f;
   float x = left;
   y += 4.0f;
-  for (const auto& [name, pressed] : buttons)
+  for (size_t i = 0; i < buttons.size(); ++i)
   {
+    const auto& [name, pressed, is_common] = buttons[i];
+    m_buttons_seen[hand][i] |= pressed;
+    if (!is_common && !m_buttons_seen[hand][i])
+      continue;
     const float button_width = InputVisuals::GetButtonWidth(name);
     if (x + button_width > right && x > left)
     {

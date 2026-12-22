@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <ranges>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -153,6 +156,29 @@ void RemoveSpuriousTriggerCombinations(Core::InputDetector::Results* detections)
   };
 
   std::erase_if(*detections, is_spurious);
+}
+
+void RemoveSpuriousTrackpadPositions(Core::InputDetector::Results* detections)
+{
+  constexpr std::string_view FORCE = "Force";
+
+  // The names of a trackpad's inputs differ in their last word: "Left Trackpad X-".
+  const auto is_same_trackpad = [&](std::string_view name, std::string_view force_name) {
+    return force_name.ends_with(" Trackpad Force") &&
+           name.starts_with(force_name.substr(0, force_name.size() - FORCE.size())) &&
+           !name.ends_with(FORCE);
+  };
+  const auto is_spurious = [&](const auto& detection) {
+    return std::ranges::any_of(*detections, [&](const auto& d) {
+      return d.device == detection.device &&
+             is_same_trackpad(detection.input->GetName(), d.input->GetName());
+    });
+  };
+
+  // Found before any is erased: is_spurious reads the detections.
+  Core::InputDetector::Results results;
+  std::ranges::remove_copy_if(*detections, std::back_inserter(results), is_spurious);
+  *detections = std::move(results);
 }
 
 void RemoveDetectionsAfterTimePoint(Core::InputDetector::Results* results, Clock::time_point after)

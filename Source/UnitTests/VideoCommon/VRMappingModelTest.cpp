@@ -2,15 +2,61 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <initializer_list>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Common/IniFile.h"
+#include "InputCommon/ControllerInterface/CoreDevice.h"
+#include "InputCommon/ControllerInterface/MappingCommon.h"
 #include "VideoCommon/VR/VRMappingModel.h"
 
 using namespace std::chrono_literals;
+
+namespace
+{
+class NamedInput final : public ciface::Core::Device::Input
+{
+public:
+  explicit NamedInput(std::string name) : m_name(std::move(name)) {}
+  std::string GetName() const override { return m_name; }
+  ControlState GetState() const override { return 0.0; }
+
+private:
+  const std::string m_name;
+};
+
+class NamedDevice final : public ciface::Core::Device
+{
+public:
+  explicit NamedDevice(std::initializer_list<const char*> inputs)
+  {
+    for (const char* const name : inputs)
+      AddInput(new NamedInput(name));
+  }
+  std::string GetName() const override { return "OpenXR Controller"; }
+  std::string GetSource() const override { return "OpenXR"; }
+};
+
+// The names left of inputs pressed one after another.
+std::vector<std::string> KeepTrackpadPresses(std::initializer_list<const char*> inputs)
+{
+  const auto device = std::make_shared<NamedDevice>(inputs);
+  ciface::Core::InputDetector::Results detections;
+  for (ciface::Core::Device::Input* const input : device->Inputs())
+    detections.push_back({.device = device, .input = input});
+  ciface::MappingCommon::RemoveSpuriousTrackpadPositions(&detections);
+
+  std::vector<std::string> names;
+  for (const auto& detection : detections)
+    names.push_back(detection.input->GetName());
+  return names;
+}
+}  // namespace
 
 TEST(VRMappingModel, MapsOrdinaryGroupsOnly)
 {
@@ -94,4 +140,22 @@ TEST(VRMappingModel, DealsGroupsToTheShortestColumn)
   EXPECT_EQ(VR::AssignColumns(heights, 3), (std::vector<size_t>{0, 1, 2, 1, 2, 0, 0}));
   EXPECT_EQ(VR::AssignColumns(heights, 1), std::vector<size_t>(heights.size(), 0));
   EXPECT_TRUE(VR::AssignColumns({}, 3).empty());
+}
+
+TEST(VRMappingModel, BindsATrackpadPressToItsForceAlone)
+{
+  using Names = std::vector<std::string>;
+  // Wherever the finger is, and in any order.
+  EXPECT_EQ(KeepTrackpadPresses({"Left Trackpad X-", "Left Trackpad Y+", "Left Trackpad Force"}),
+            (Names{"Left Trackpad Force"}));
+  EXPECT_EQ(KeepTrackpadPresses({"Left Trackpad Force", "Left Trackpad Y+"}),
+            (Names{"Left Trackpad Force"}));
+  // A touch is a position.
+  EXPECT_EQ(KeepTrackpadPresses({"Right Trackpad Y+"}), (Names{"Right Trackpad Y+"}));
+  // The other trackpad and the other inputs are left alone.
+  EXPECT_EQ(KeepTrackpadPresses({"Right Trackpad X+", "Left Trackpad Force", "Left Thumbstick X-",
+                                 "Left Squeeze Force"}),
+            (Names{"Right Trackpad X+", "Left Trackpad Force", "Left Thumbstick X-",
+                   "Left Squeeze Force"}));
+  EXPECT_TRUE(KeepTrackpadPresses({}).empty());
 }

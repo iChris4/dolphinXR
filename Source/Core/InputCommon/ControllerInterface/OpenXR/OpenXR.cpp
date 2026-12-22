@@ -159,6 +159,11 @@ private:
     AddInput(new AxisInput(this, hand, AxisControl::ThumbstickX, true));
     AddInput(new AxisInput(this, hand, AxisControl::ThumbstickY, false));
     AddInput(new AxisInput(this, hand, AxisControl::ThumbstickY, true));
+    AddInput(new AxisInput(this, hand, AxisControl::TrackpadX, false));
+    AddInput(new AxisInput(this, hand, AxisControl::TrackpadX, true));
+    AddInput(new AxisInput(this, hand, AxisControl::TrackpadY, false));
+    AddInput(new AxisInput(this, hand, AxisControl::TrackpadY, true));
+    AddInput(new AnalogInput(this, hand, AnalogControl::TrackpadForce));
     AddMotionInputs(hand);
   }
 
@@ -180,12 +185,15 @@ private:
     Trigger,
     Squeeze,
     SqueezeForce,
+    TrackpadForce,
   };
 
   enum class AxisControl
   {
     ThumbstickX,
     ThumbstickY,
+    TrackpadX,
+    TrackpadY,
   };
 
   enum class MotionControl
@@ -296,6 +304,8 @@ private:
         return prefix + " Squeeze";
       case AnalogControl::SqueezeForce:
         return prefix + " Squeeze Force";
+      case AnalogControl::TrackpadForce:
+        return prefix + " Trackpad Force";
       }
 
       return "";
@@ -315,10 +325,16 @@ private:
         return state.squeeze_value;
       case AnalogControl::SqueezeForce:
         return state.squeeze_force;
+      case AnalogControl::TrackpadForce:
+        return state.trackpad_force;
       }
 
       return 0.0;
     }
+
+    // The controllers that have a squeeze force also give it as their squeeze: only that one is
+    // detected, not both together.
+    bool IsDetectable() const override { return m_control != AnalogControl::SqueezeForce; }
 
   private:
     const OpenXRDevice& m_device;
@@ -337,8 +353,20 @@ private:
     std::string GetName() const override
     {
       const std::string prefix = m_device.GetHandPrefix(m_hand);
-      const char axis_char = m_axis == AxisControl::ThumbstickX ? 'X' : 'Y';
-      return prefix + " Thumbstick " + axis_char + (m_positive ? '+' : '-');
+      const std::string sign = m_positive ? "+" : "-";
+      switch (m_axis)
+      {
+      case AxisControl::ThumbstickX:
+        return prefix + " Thumbstick X" + sign;
+      case AxisControl::ThumbstickY:
+        return prefix + " Thumbstick Y" + sign;
+      case AxisControl::TrackpadX:
+        return prefix + " Trackpad X" + sign;
+      case AxisControl::TrackpadY:
+        return prefix + " Trackpad Y" + sign;
+      }
+
+      return "";
     }
 
     ControlState GetState() const override
@@ -347,12 +375,28 @@ private:
       if (!state.connected)
         return 0.0;
 
-      const float value =
-          m_axis == AxisControl::ThumbstickX ? state.thumbstick_x : state.thumbstick_y;
+      const float value = GetAxis(state);
       return m_positive ? std::max<float>(0.0f, value) : std::max<float>(0.0f, -value);
     }
 
   private:
+    float GetAxis(const Common::VR::OpenXRControllerState& state) const
+    {
+      switch (m_axis)
+      {
+      case AxisControl::ThumbstickX:
+        return state.thumbstick_x;
+      case AxisControl::ThumbstickY:
+        return state.thumbstick_y;
+      case AxisControl::TrackpadX:
+        return state.trackpad_x;
+      case AxisControl::TrackpadY:
+        return state.trackpad_y;
+      }
+
+      return 0.0f;
+    }
+
     const OpenXRDevice& m_device;
     const Hand m_hand;
     const AxisControl m_axis;

@@ -1123,6 +1123,7 @@ private:
   // regular controller mapping UI.
   XrActionSet m_input_action_set = XR_NULL_HANDLE;
   std::array<XrPath, 2> m_input_hand_paths{XR_NULL_PATH, XR_NULL_PATH};
+  XrPath m_index_controller_profile = XR_NULL_PATH;
   XrAction m_action_primary_click = XR_NULL_HANDLE;
   XrAction m_action_secondary_click = XR_NULL_HANDLE;
   XrAction m_action_button_3_click = XR_NULL_HANDLE;
@@ -1137,6 +1138,9 @@ private:
   XrAction m_action_squeeze_force = XR_NULL_HANDLE;
   XrAction m_action_thumbstick_x = XR_NULL_HANDLE;
   XrAction m_action_thumbstick_y = XR_NULL_HANDLE;
+  XrAction m_action_trackpad_x = XR_NULL_HANDLE;
+  XrAction m_action_trackpad_y = XR_NULL_HANDLE;
+  XrAction m_action_trackpad_force = XR_NULL_HANDLE;
   XrAction m_action_aim_pose = XR_NULL_HANDLE;
   XrAction m_action_grip_pose = XR_NULL_HANDLE;
   XrAction m_action_haptic = XR_NULL_HANDLE;

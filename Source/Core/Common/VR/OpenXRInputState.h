@@ -67,10 +67,19 @@ struct OpenXRControllerState
   bool squeeze_button = false;
   bool thumbstick_button = false;
   float trigger_value = 0.0f;
+  // The grip, 0 to 1: how hard it is squeezed on a Valve Index controller, which is held by a strap
+  // (its grip reads as closed whenever a hand is around it), how far it is pulled on the others.
   float squeeze_value = 0.0f;
+  // Only of a controller that measures it (Valve Index).
   float squeeze_force = 0.0f;
   float thumbstick_x = 0.0f;
   float thumbstick_y = 0.0f;
+  // A trackpad beside the thumbstick (Valve Index): where the finger is, centred without one, and
+  // how hard it presses. A controller with only a trackpad (Vive) has it as its thumbstick.
+  bool has_trackpad = false;
+  float trackpad_x = 0.0f;
+  float trackpad_y = 0.0f;
+  float trackpad_force = 0.0f;
   OpenXRPoseState aim_pose;
   // Aim pose at the input sample time (measured "now") instead of the predicted display time.
   // Pointing UIs ray-cast with it: prediction extrapolates fast wrist motion and sprays the ray.
@@ -96,8 +105,8 @@ struct OpenXRControllerState
   // against the screen, as its pointer is.
   std::array<float, 3> screen_up{0.0f, 1.0f, 0.0f};
 
-  // Whether a button is pressed, the analog trigger, squeeze and stick values aside. Every
-  // button is listed here and in ReleaseControls, so that a check of the controller at rest
+  // Whether a button is pressed, the analog trigger, squeeze, stick and trackpad values aside.
+  // Every button is listed here and in ReleaseControls, so that a check of the controller at rest
   // cannot miss one.
   bool AnyButtonPressed() const
   {
@@ -106,7 +115,7 @@ struct OpenXRControllerState
   }
 
   // What a controller at rest reads: buttons released, trigger and squeeze let go, the stick
-  // centred and no motion. The poses are kept.
+  // centred, the trackpad untouched and no motion. The poses are kept.
   void ReleaseControls()
   {
     primary_button = false;
@@ -123,6 +132,9 @@ struct OpenXRControllerState
     squeeze_force = 0.0f;
     thumbstick_x = 0.0f;
     thumbstick_y = 0.0f;
+    trackpad_x = 0.0f;
+    trackpad_y = 0.0f;
+    trackpad_force = 0.0f;
     grip_velocity = {};
   }
 };

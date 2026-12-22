@@ -102,8 +102,9 @@ private:
 
   std::vector<ControllerProfile> m_profiles;
   ControllerProfileRows m_profile_rows;
-  // The buttons not every VR controller has.
-  std::array<std::array<bool, 3>, 2> m_rare_buttons_seen{};
+  // Of each hand, in the order they are shown.
+  static constexpr size_t BUTTON_COUNT = 7;
+  std::array<std::array<bool, BUTTON_COUNT>, 2> m_buttons_seen{};
 
   CapturePhase m_capture_phase = CapturePhase::Idle;
   Clock::time_point m_capture_phase_start;

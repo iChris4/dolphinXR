@@ -42,6 +42,10 @@ OpenXRControllerState Pressed(OpenXRControllerState controller)
   controller.squeeze_force = 1.0f;
   controller.thumbstick_x = 1.0f;
   controller.thumbstick_y = -1.0f;
+  controller.has_trackpad = true;
+  controller.trackpad_x = -1.0f;
+  controller.trackpad_y = 1.0f;
+  controller.trackpad_force = 1.0f;
   controller.grip_velocity = {
       .linear_valid = true, .angular_valid = true, .linear = {1.0f, 2.0f, 3.0f}};
   return controller;
@@ -65,6 +69,9 @@ void ExpectAtRest(const OpenXRControllerState& controller)
   EXPECT_EQ(controller.squeeze_force, 0.0f);
   EXPECT_EQ(controller.thumbstick_x, 0.0f);
   EXPECT_EQ(controller.thumbstick_y, 0.0f);
+  EXPECT_EQ(controller.trackpad_x, 0.0f);
+  EXPECT_EQ(controller.trackpad_y, 0.0f);
+  EXPECT_EQ(controller.trackpad_force, 0.0f);
   EXPECT_FALSE(controller.grip_velocity.linear_valid);
   EXPECT_FALSE(controller.grip_velocity.angular_valid);
 }
@@ -94,6 +101,7 @@ TEST(OpenXRInputState, ReleaseControlsKeepsConnectionAndPoses)
 
   ExpectAtRest(controller);
   EXPECT_TRUE(controller.connected);
+  EXPECT_TRUE(controller.has_trackpad);
   EXPECT_TRUE(controller.aim_pose.valid);
   EXPECT_EQ(controller.aim_pose.position[0], 0.25f);
   EXPECT_TRUE(controller.grip_pose.valid);

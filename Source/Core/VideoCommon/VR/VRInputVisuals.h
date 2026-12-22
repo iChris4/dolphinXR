@@ -17,6 +17,11 @@ namespace VR::InputVisuals
 void DrawControllerStick(ImDrawList* list, const ImVec2& center, float radius,
                          const ImVec2& position, bool clicked, ImU32 color);
 
+// The finger on a trackpad, which lights up with how hard it presses. Without a finger, there is
+// no mark.
+void DrawTrackpad(ImDrawList* list, const ImVec2& center, float radius, const ImVec2& position,
+                  float force, ImU32 color);
+
 void DrawBar(ImDrawList* list, const ImVec2& min, const ImVec2& max, float value, ImU32 color);
 
 // A button's name in a box that lights up. GetButtonWidth() is for DrawButton()'s `min` and `max`.

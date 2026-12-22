@@ -26,22 +26,50 @@ ImU32 WithAlpha(ImU32 color, int alpha)
   return (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
 }
 
+void DrawGuides(ImDrawList* list, const ImVec2& center, float radius)
+{
+  const float guide = radius * 0.9f;
+  list->AddLine({center.x - guide, center.y}, {center.x + guide, center.y}, GUIDE_COLOR, 2.0f);
+  list->AddLine({center.x, center.y - guide}, {center.x, center.y + guide}, GUIDE_COLOR, 2.0f);
+}
+
+void DrawDot(ImDrawList* list, const ImVec2& center, float radius, ImU32 color)
+{
+  list->AddCircleFilled(center, radius, color);
+  list->AddCircle(center, radius, IM_COL32_WHITE, 0, 2.0f);
+}
 }  // namespace
 
 void DrawControllerStick(ImDrawList* list, const ImVec2& center, float radius,
                          const ImVec2& position, bool clicked, ImU32 color)
 {
   list->AddCircleFilled(center, radius, clicked ? WithAlpha(color, 90) : WELL_COLOR);
-  const float guide = radius * 0.9f;
-  list->AddLine({center.x - guide, center.y}, {center.x + guide, center.y}, GUIDE_COLOR, 2.0f);
-  list->AddLine({center.x, center.y - guide}, {center.x, center.y + guide}, GUIDE_COLOR, 2.0f);
+  DrawGuides(list, center, radius);
   list->AddCircle(center, radius, clicked ? color : RIM_COLOR, 0, clicked ? 6.0f : 3.0f);
 
   const ImVec2 tip{center.x + position.x * radius, center.y - position.y * radius};
-  const float dot = radius * 0.17f;
   list->AddLine(center, tip, WithAlpha(color, 130), radius * 0.08f);
-  list->AddCircleFilled(tip, dot, color);
-  list->AddCircle(tip, dot, IM_COL32_WHITE, 0, 2.0f);
+  DrawDot(list, tip, radius * 0.17f, color);
+}
+
+void DrawTrackpad(ImDrawList* list, const ImVec2& center, float radius, const ImVec2& position,
+                  float force, ImU32 color)
+{
+  const ImVec2 min{center.x - radius, center.y - radius};
+  const ImVec2 max{center.x + radius, center.y + radius};
+  const float rounding = radius * 0.4f;
+  list->AddRectFilled(min, max, WELL_COLOR, rounding);
+  list->AddRectFilled(min, max,
+                      WithAlpha(color, static_cast<int>(150.0f * std::clamp(force, 0.0f, 1.0f))),
+                      rounding);
+  DrawGuides(list, center, radius);
+  list->AddRect(min, max, RIM_COLOR, rounding, 0, 3.0f);
+
+  if (position.x == 0.0f && position.y == 0.0f && force <= 0.0f)
+    return;
+  const float reach = radius * 0.83f;
+  DrawDot(list, {center.x + position.x * reach, center.y - position.y * reach}, radius * 0.17f,
+          color);
 }
 
 void DrawBar(ImDrawList* list, const ImVec2& min, const ImVec2& max, float value, ImU32 color)

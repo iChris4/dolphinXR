@@ -115,6 +115,7 @@ public:
       return false;
 
     ciface::MappingCommon::RemoveSpuriousTriggerCombinations(&detections);
+    ciface::MappingCommon::RemoveSpuriousTrackpadPositions(&detections);
 
     const auto& default_device = m_parent->GetController()->GetDefaultDevice();
     auto& button = m_clicked_mapping_buttons.front();

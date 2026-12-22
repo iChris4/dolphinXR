@@ -73,6 +73,8 @@ std::unique_ptr<OpenXRManager> g_openxr;
 
 namespace
 {
+constexpr char INDEX_CONTROLLER_PROFILE[] = "/interaction_profiles/valve/index_controller";
+
 const char* ReferenceSpaceTypeName(XrReferenceSpaceType type)
 {
   switch (type)
@@ -1932,6 +1934,7 @@ bool OpenXRManager::InitializeInputActions()
 
   m_input_hand_paths[0] = to_path("/user/hand/left");
   m_input_hand_paths[1] = to_path("/user/hand/right");
+  m_index_controller_profile = to_path(INDEX_CONTROLLER_PROFILE);
   if (m_input_hand_paths[0] == XR_NULL_PATH || m_input_hand_paths[1] == XR_NULL_PATH)
   {
     ERROR_LOG_FMT(OPENXR, "OpenXR: Failed to create hand subaction paths.");
@@ -1998,6 +2001,12 @@ bool OpenXRManager::InitializeInputActions()
       !create_action(&m_action_thumbstick_x, "thumbstick_x", "Thumbstick X",
                      XR_ACTION_TYPE_FLOAT_INPUT) ||
       !create_action(&m_action_thumbstick_y, "thumbstick_y", "Thumbstick Y",
+                     XR_ACTION_TYPE_FLOAT_INPUT) ||
+      !create_action(&m_action_trackpad_x, "trackpad_x", "Trackpad X",
+                     XR_ACTION_TYPE_FLOAT_INPUT) ||
+      !create_action(&m_action_trackpad_y, "trackpad_y", "Trackpad Y",
+                     XR_ACTION_TYPE_FLOAT_INPUT) ||
+      !create_action(&m_action_trackpad_force, "trackpad_force", "Trackpad Force",
                      XR_ACTION_TYPE_FLOAT_INPUT) ||
       !create_action(&m_action_aim_pose, "aim_pose", "Aim Pose", XR_ACTION_TYPE_POSE_INPUT) ||
       !create_action(&m_action_grip_pose, "grip_pose", "Grip Pose", XR_ACTION_TYPE_POSE_INPUT) ||
@@ -2182,8 +2191,9 @@ bool OpenXRManager::InitializeInputActions()
                        {m_action_haptic, "/user/hand/right/output/haptic"},
                    });
 
-  // Valve Index: has trigger/click but NOT squeeze/click (has squeeze/value + squeeze/force).
-  suggest_bindings("/interaction_profiles/valve/index_controller",
+  // Valve Index: has trigger/click but NOT squeeze/click (has squeeze/value + squeeze/force), nor
+  // trackpad/click (has trackpad/force).
+  suggest_bindings(INDEX_CONTROLLER_PROFILE,
                    {
                        {m_action_primary_click, "/user/hand/left/input/a/click"},
                        {m_action_secondary_click, "/user/hand/left/input/b/click"},
@@ -2194,6 +2204,9 @@ bool OpenXRManager::InitializeInputActions()
                        {m_action_trigger_value, "/user/hand/left/input/trigger/value"},
                        {m_action_squeeze_value, "/user/hand/left/input/squeeze/value"},
                        {m_action_squeeze_force, "/user/hand/left/input/squeeze/force"},
+                       {m_action_trackpad_x, "/user/hand/left/input/trackpad/x"},
+                       {m_action_trackpad_y, "/user/hand/left/input/trackpad/y"},
+                       {m_action_trackpad_force, "/user/hand/left/input/trackpad/force"},
                        {m_action_aim_pose, "/user/hand/left/input/aim/pose"},
                        {m_action_grip_pose, "/user/hand/left/input/grip/pose"},
                        {m_action_primary_click, "/user/hand/right/input/a/click"},
@@ -2205,6 +2218,9 @@ bool OpenXRManager::InitializeInputActions()
                        {m_action_trigger_value, "/user/hand/right/input/trigger/value"},
                        {m_action_squeeze_value, "/user/hand/right/input/squeeze/value"},
                        {m_action_squeeze_force, "/user/hand/right/input/squeeze/force"},
+                       {m_action_trackpad_x, "/user/hand/right/input/trackpad/x"},
+                       {m_action_trackpad_y, "/user/hand/right/input/trackpad/y"},
+                       {m_action_trackpad_force, "/user/hand/right/input/trackpad/force"},
                        {m_action_aim_pose, "/user/hand/right/input/aim/pose"},
                        {m_action_grip_pose, "/user/hand/right/input/grip/pose"},
                        {m_action_haptic, "/user/hand/left/output/haptic"},
@@ -2397,7 +2413,7 @@ bool OpenXRManager::InitializeInputActions()
 
   INFO_LOG_FMT(OPENXR,
                "OpenXR: Input action system initialized — "
-               "action set 'dolphin_input' with 17 actions, spaces created for both hands.");
+               "action set 'dolphin_input' with 20 actions, spaces created for both hands.");
   return true;
 }
 
@@ -2437,6 +2453,9 @@ void OpenXRManager::DestroyInputActions()
   m_action_squeeze_force = XR_NULL_HANDLE;
   m_action_thumbstick_x = XR_NULL_HANDLE;
   m_action_thumbstick_y = XR_NULL_HANDLE;
+  m_action_trackpad_x = XR_NULL_HANDLE;
+  m_action_trackpad_y = XR_NULL_HANDLE;
+  m_action_trackpad_force = XR_NULL_HANDLE;
   m_action_aim_pose = XR_NULL_HANDLE;
   m_action_grip_pose = XR_NULL_HANDLE;
   m_action_haptic = XR_NULL_HANDLE;
@@ -2614,7 +2633,7 @@ void OpenXRManager::UpdateMenuGate(
     for (const Common::VR::OpenXRControllerState& controller : controllers)
     {
       any_held |= controller.AnyButtonPressed() || controller.trigger_value > 0.2f ||
-                  controller.squeeze_value > 0.2f;
+                  controller.squeeze_value > 0.2f || controller.trackpad_force > 0.2f;
     }
     gate.release_pending = any_held;
   }
@@ -2975,6 +2994,16 @@ void OpenXRManager::UpdateInputActions()
     controller.trigger_value = std::clamp(get_float(m_action_trigger_value), 0.0f, 1.0f);
     controller.squeeze_value = std::clamp(get_float(m_action_squeeze_value), 0.0f, 1.0f);
     controller.squeeze_force = std::clamp(get_float(m_action_squeeze_force), 0.0f, 1.0f);
+    if (m_index_controller_profile != XR_NULL_PATH &&
+        m_logged_interaction_profiles[hand] == m_index_controller_profile)
+    {
+      // Its squeeze/value is how far the fingers close: 1 as soon as the controller is held.
+      controller.squeeze_value = controller.squeeze_force;
+      controller.has_trackpad = true;
+      controller.trackpad_x = std::clamp(get_float(m_action_trackpad_x), -1.0f, 1.0f);
+      controller.trackpad_y = std::clamp(get_float(m_action_trackpad_y), -1.0f, 1.0f);
+      controller.trackpad_force = std::clamp(get_float(m_action_trackpad_force), 0.0f, 1.0f);
+    }
     controller.thumbstick_x = std::clamp(get_float(m_action_thumbstick_x), -1.0f, 1.0f);
     controller.thumbstick_y = std::clamp(get_float(m_action_thumbstick_y), -1.0f, 1.0f);
 
@@ -3025,6 +3054,9 @@ void OpenXRManager::UpdateInputActions()
       controller.trigger_value = std::clamp(agent->trigger, 0.0f, 1.0f);
       controller.squeeze_value = std::clamp(agent->squeeze, 0.0f, 1.0f);
       controller.squeeze_force = controller.squeeze_value;
+      controller.trackpad_x = 0.0f;
+      controller.trackpad_y = 0.0f;
+      controller.trackpad_force = 0.0f;
       controller.primary_button = agent->primary;
       controller.secondary_button = agent->secondary;
       controller.button_3 = agent->button_3;

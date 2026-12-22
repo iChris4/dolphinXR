@@ -31,6 +31,8 @@ std::string BuildExpression(const Core::InputDetector::Results&,
                             const Core::DeviceQualifier& default_device, Quote quote);
 
 void RemoveSpuriousTriggerCombinations(Core::InputDetector::Results*);
+// A press on a trackpad (OpenXR device) also tells where the finger is: keeps only its force.
+void RemoveSpuriousTrackpadPositions(Core::InputDetector::Results*);
 void RemoveDetectionsAfterTimePoint(Core::InputDetector::Results*, Clock::time_point after);
 bool ContainsCompleteDetection(const Core::InputDetector::Results&);
 
