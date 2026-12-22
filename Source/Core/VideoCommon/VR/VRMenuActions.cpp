@@ -16,7 +16,8 @@ namespace
 constexpr u64 STATUS_DURATION_US = 8'000'000;
 }
 
-VRMenuActions::VRMenuActions() : m_shared(std::make_shared<Shared>())
+VRMenuActions::VRMenuActions(bool without_game)
+    : m_without_game(without_game), m_shared(std::make_shared<Shared>())
 {
 }
 
@@ -33,24 +34,26 @@ void VRMenuActions::Run(std::string pending_status,
     }
   }
 
-  Core::QueueHostJob([shared = m_shared, job = std::move(job)](Core::System& system) {
-    std::string result = job(system);
-    if (!result.empty())
-      INFO_LOG_FMT(OPENXR, "VRMenu: {}", result);
+  Core::QueueHostJob(
+      [shared = m_shared, job = std::move(job)](Core::System& system) {
+        std::string result = job(system);
+        if (!result.empty())
+          INFO_LOG_FMT(OPENXR, "VRMenu: {}", result);
 
-    std::lock_guard lock(shared->mutex);
-    --shared->pending_jobs;
-    if (!result.empty())
-    {
-      shared->status = std::move(result);
-      shared->status_time_us = Common::Timer::NowUs();
-    }
-  });
+        std::lock_guard lock(shared->mutex);
+        --shared->pending_jobs;
+        if (!result.empty())
+        {
+          shared->status = std::move(result);
+          shared->status_time_us = Common::Timer::NowUs();
+        }
+      },
+      m_without_game);
 }
 
 void VRMenuActions::RunInBackground(std::function<void(Core::System&)> job)
 {
-  Core::QueueHostJob(std::move(job));
+  Core::QueueHostJob(std::move(job), m_without_game);
 }
 
 void VRMenuActions::SetStatus(std::string text)

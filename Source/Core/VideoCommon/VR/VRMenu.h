@@ -74,6 +74,7 @@ private:
   // In front of the head, or where it was moved to relative to the head (m_placement).
   void PlacePanel();
   bool InitializeContext();
+  VRMenuContext MakeContext();
   void FeedInput(const Common::VR::OpenXRInputSnapshot& snapshot);
   // The grab bar (VR::PanelHandle): a press on it grabs the panel, which follows that laser until
   // released. The press, the release and that thumbstick's scrolling are not ImGui input.

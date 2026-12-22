@@ -8,8 +8,11 @@
 #include <memory>
 #include <string>
 
+struct BackendInfo;
+
 namespace VR
 {
+class OpenXRManager;
 class VRMenuActions;
 namespace MenuWidgets
 {
@@ -19,10 +22,20 @@ class TouchedKeys;
 // What a tab can use while drawing. Tabs run on the video thread inside the menu's ImGui
 // frame; anything that must not run there (savestates, audio stream, controller profiles)
 // goes through `actions`.
+//
+// The VR, Graphics, Audio and Controls tabs are also shown by the game library, while no game runs
+// (`in_game` false). They run on the library session's thread then, where g_openxr is null and
+// g_backend_info belongs to the GUI thread: tabs use the ones here.
 struct VRMenuContext
 {
   VRMenuActions& actions;
   MenuWidgets::TouchedKeys& touched;
+  // The session the tab is shown in.
+  OpenXRManager& manager;
+  // What the configured video backend supports.
+  const BackendInfo& backend_info;
+  bool in_game = true;
+  // Empty in the library.
   std::string game_id;
   // Flat-screen mode: the game is shown on a flat panel, stereo-only settings do not apply.
   bool flat_screen = false;

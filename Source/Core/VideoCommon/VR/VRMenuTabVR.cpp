@@ -79,9 +79,9 @@ public:
   void Draw(VRMenuContext& context) override
   {
     MenuWidgets::TouchedKeys* touched = &context.touched;
-    DrawMode(touched);
-    DrawRendering(touched);
-    DrawPassthrough(context.flat_screen, touched);
+    DrawMode(context, touched);
+    DrawRendering(context, touched);
+    DrawPassthrough(context, touched);
     DrawScreen(context, touched);
     if (!context.flat_screen)
       DrawCamera(touched);
@@ -93,25 +93,28 @@ public:
         Config::GFX_VR_MENU_TOGGLE_BUTTON, MENU_BUTTONS, touched);
 
     DrawSaveForGameSection(context);
-    DrawVRHacks(touched);
+    DrawVRHacks(context, touched);
   }
 
 private:
   // VR stereo or the flat screen. The switch happens at the next frame: the eye swapchains, the
   // EFB and the shaders are rebuilt for the new mode.
-  static void DrawMode(MenuWidgets::TouchedKeys* touched)
+  static void DrawMode(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("Mode");
     // OpenGL picks its depth setup for VR stereo or the flat screen when the game starts.
-    const bool locked = g_backend_info.api_type == APIType::OpenGL;
+    const bool locked = context.in_game && context.backend_info.api_type == APIType::OpenGL;
     ImGui::BeginDisabled(locked);
     MenuWidgets::Checkbox(
         "Flat Screen",
         locked ? "Shows the game on a flat screen in front of you instead of all around you. "
                  "OpenGL cannot switch while a game runs: change it in the settings before "
                  "starting the game." :
+        context.in_game ?
                  "Shows the game on a flat screen in front of you instead of all around you. "
-                 "Switches right away; the screen's 3D settings appear below it.",
+                 "Switches right away; the screen's 3D settings appear below it." :
+                 "Shows games on a flat screen in front of you instead of all around you. The "
+                 "screen's 3D settings appear below it.",
         Config::GFX_VR_FLAT_SCREEN, touched);
     ImGui::EndDisabled();
 
@@ -161,15 +164,15 @@ private:
   }
 
   // The "VR Hacks" group of the desktop VR settings.
-  static void DrawVRHacks(MenuWidgets::TouchedKeys* touched)
+  static void DrawVRHacks(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("VR Hacks");
 
-    if (g_backend_info.api_type == APIType::Vulkan)
+    if (context.backend_info.api_type == APIType::Vulkan)
     {
       // The renderer reads this live, but the eye swapchains were created for one mode: like the
       // desktop pane, only show it while a game runs.
-      ImGui::BeginDisabled();
+      ImGui::BeginDisabled(context.in_game);
       MenuWidgets::Checkbox(
           "Use Vulkan Multiview",
           "Renders both eyes through a multiview render pass instead of geometry-shader stereo "
@@ -314,7 +317,7 @@ private:
         Config::GFX_VR_FRAME_INTERPOLATION, touched);
   }
 
-  static void DrawRendering(MenuWidgets::TouchedKeys* touched)
+  static void DrawRendering(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("Rendering");
 
@@ -329,15 +332,14 @@ private:
          .step = Config::GFX_VR_RESOLUTION_SCALE_STEP,
          .format = "%.2fx"},
         Apply::OnRelease, touched);
-    if (const OpenXRManager* manager = g_openxr.get(); manager && manager->GetSwapchain())
+    if (const IOpenXRSwapchain* swapchain = context.manager.GetSwapchain())
     {
-      const IOpenXRSwapchain* swapchain = manager->GetSwapchain();
       std::string size = fmt::format("{} x {} per eye", swapchain->GetEyeWidth(),
                                      swapchain->GetEyeHeight());
       const float wanted = Config::Get(Config::GFX_VR_RESOLUTION_SCALE);
-      if (std::abs(wanted - manager->GetFailedEyeResolutionScale()) < 0.001f)
+      if (std::abs(wanted - context.manager.GetFailedEyeResolutionScale()) < 0.001f)
         size += "  (could not resize)";
-      else if (std::abs(wanted - manager->GetEyeResolutionScale()) > 0.001f)
+      else if (std::abs(wanted - context.manager.GetEyeResolutionScale()) > 0.001f)
         size += "  (applying...)";
       MenuWidgets::ValueRow("Eye Buffer Size", size);
     }
@@ -485,14 +487,14 @@ private:
         Config::GFX_ASPECT_RATIO, ASPECT_MODES, touched);
   }
 
-  static void DrawPassthrough(bool flat_screen, MenuWidgets::TouchedKeys* touched)
+  static void DrawPassthrough(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
-    const OpenXRManager* manager = g_openxr.get();
-    if (!manager || !manager->SupportsPassthrough())
+    const bool flat_screen = context.flat_screen;
+    if (!context.manager.SupportsPassthrough())
       return;
     // In VR stereo the game's empty areas become see-through, which needs the backend's
     // coverage target (Vulkan). The flat screen shows the room around its opaque panel.
-    if (!flat_screen && !g_backend_info.bSupportsVRPassthroughCoverage)
+    if (!flat_screen && !context.backend_info.bSupportsVRPassthroughCoverage)
       return;
 
     MenuWidgets::SectionHeader("Passthrough");

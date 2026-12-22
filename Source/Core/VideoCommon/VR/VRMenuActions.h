@@ -19,13 +19,15 @@ class System;
 
 namespace VR
 {
-// Runs work for the in-game VR menu on the host thread (Core::QueueHostJob) and carries the
+// Runs work for the VR menu on the host thread (Core::QueueHostJob) and carries the
 // result text back to the menu's status line. The menu itself runs on the video thread, where
 // savestates, audio-stream and controller changes would deadlock against the CPU thread.
 class VRMenuActions
 {
 public:
-  VRMenuActions();
+  // `without_game`: for the game library, whose jobs run while no game does. The host thread drops
+  // the others then.
+  explicit VRMenuActions(bool without_game = false);
 
   // Queues `job` on the host thread. The returned text (if any) replaces the status line.
   // `pending_status` is shown until the job finishes, and GetPendingJobs() counts it.
@@ -50,6 +52,7 @@ private:
     u64 status_time_us = 0;
     int pending_jobs = 0;
   };
+  bool m_without_game = false;
   // Shared with queued jobs, which may run after the menu is gone.
   std::shared_ptr<Shared> m_shared;
 };

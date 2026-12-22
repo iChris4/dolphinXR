@@ -255,7 +255,7 @@ public:
 
   void OnOpen(VRMenuContext& context) override { Refresh(context); }
 
-  void OnClose(VRMenuContext& context) override { EndCapture(); }
+  void OnClose(VRMenuContext& context) override { EndCapture(context); }
 
   void Draw(VRMenuContext& context) override
   {
@@ -294,10 +294,9 @@ private:
     WaitingForRelease,
   };
 
-  void StartCapture(const ControllerMapping& mapping, const Binding& binding)
+  void StartCapture(VRMenuContext& context, const ControllerMapping& mapping,
+                    const Binding& binding)
   {
-    if (!g_openxr)
-      return;
     m_capture_phase = CapturePhase::WaitingForNeutral;
     m_capture_config = mapping.config;
     m_capture_reference = binding.reference;
@@ -306,16 +305,15 @@ private:
     m_capture_phase_start_us = Common::Timer::NowUs();
     m_capture_neutral_since_us = 0;
     // Suspends the menu's buttons, opens the OpenXR device to the detector and gates the game.
-    g_openxr->SetMenuBindingCapture(true);
+    context.manager.SetMenuBindingCapture(true);
   }
 
-  void EndCapture()
+  void EndCapture(VRMenuContext& context)
   {
     m_detector.reset();
     m_capture_phase = CapturePhase::Idle;
     m_capture_reference = nullptr;
-    if (g_openxr)
-      g_openxr->SetMenuBindingCapture(false);
+    context.manager.SetMenuBindingCapture(false);
   }
 
   void UpdateCapture(VRMenuContext& context)
@@ -334,7 +332,7 @@ private:
         if (now_us - m_capture_phase_start_us > RELEASE_TIMEOUT_US)
         {
           context.actions.SetStatus("Binding cancelled: release all buttons to start");
-          EndCapture();
+          EndCapture(context);
         }
         return;
       }
@@ -351,7 +349,7 @@ private:
       if (m_detector->IsComplete())
       {
         context.actions.SetStatus("The OpenXR controller device is unavailable");
-        EndCapture();
+        EndCapture(context);
         return;
       }
       m_capture_phase = CapturePhase::Detecting;
@@ -389,7 +387,7 @@ private:
 
     case CapturePhase::WaitingForRelease:
       if (neutral || now_us - m_capture_phase_start_us > RELEASE_TIMEOUT_US)
-        EndCapture();
+        EndCapture(context);
       return;
 
     case CapturePhase::Idle:
@@ -471,7 +469,7 @@ private:
                         ImVec2(MenuWidgets::ControlWidth() - clear_width - spacing, 0.0f)) &&
           !capturing)
       {
-        StartCapture(mapping, binding);
+        StartCapture(context, mapping, binding);
       }
       if (capturing_this)
         ImGui::PopStyleColor();
@@ -489,26 +487,28 @@ private:
 
   void Refresh(VRMenuContext& context)
   {
-    context.actions.RunInBackground([shared = m_info](Core::System& system) {
-      ControlsInfo info;
-      info.valid = true;
-      info.is_wii = system.IsWii();
-      info.wiimote_source = Config::Get(Config::GetInfoForWiimoteSource(0));
-      if (const ControllerEmu::Attachments* attachments = GetWiimoteAttachments())
-      {
-        for (const auto& attachment : attachments->GetAttachmentList())
-          info.extensions.push_back(attachment->GetDisplayName());
-        info.extension = attachments->GetSelectedAttachment();
-      }
-      info.wiimote_profiles = FindProfiles(*Wiimote::GetConfig());
-      info.gcpad_profiles = FindProfiles(*Pad::GetConfig());
-      if (info.is_wii)
-        info.wiimote_mapping = ReadMapping(Wiimote::GetConfig(), true);
-      info.gcpad_mapping = ReadMapping(Pad::GetConfig(), false);
+    // Without a game, no game decides which of the two controllers applies: both are shown.
+    context.actions.RunInBackground(
+        [shared = m_info, in_game = context.in_game](Core::System& system) {
+          ControlsInfo info;
+          info.valid = true;
+          info.is_wii = !in_game || system.IsWii();
+          info.wiimote_source = Config::Get(Config::GetInfoForWiimoteSource(0));
+          if (const ControllerEmu::Attachments* attachments = GetWiimoteAttachments())
+          {
+            for (const auto& attachment : attachments->GetAttachmentList())
+              info.extensions.push_back(attachment->GetDisplayName());
+            info.extension = attachments->GetSelectedAttachment();
+          }
+          info.wiimote_profiles = FindProfiles(*Wiimote::GetConfig());
+          info.gcpad_profiles = FindProfiles(*Pad::GetConfig());
+          if (info.is_wii)
+            info.wiimote_mapping = ReadMapping(Wiimote::GetConfig(), true);
+          info.gcpad_mapping = ReadMapping(Pad::GetConfig(), false);
 
-      std::lock_guard lock(shared->mutex);
-      shared->info = std::move(info);
-    });
+          std::lock_guard lock(shared->mutex);
+          shared->info = std::move(info);
+        });
   }
 
   void DrawWiiRemote(VRMenuContext& context, const ControlsInfo& info)

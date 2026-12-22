@@ -61,18 +61,18 @@ public:
   void Draw(VRMenuContext& context) override
   {
     MenuWidgets::TouchedKeys* touched = &context.touched;
-    DrawEnhancements(touched);
+    DrawEnhancements(context, touched);
     DrawShaderCompilation(touched);
-    DrawHacks(touched);
+    DrawHacks(context, touched);
     DrawSaveForGameSection(context);
   }
 
 private:
-  static void DrawEnhancements(MenuWidgets::TouchedKeys* touched)
+  static void DrawEnhancements(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("Enhancements");
     MenuWidgets::InternalResolutionCombo(touched);
-    DrawAntiAliasing(touched);
+    DrawAntiAliasing(context, touched);
     MenuWidgets::Combo<AnisotropicFilteringMode>(
         "Anisotropic Filtering", "Sharpens textures seen at oblique angles.",
         Config::GFX_ENHANCE_MAX_ANISOTROPY, ANISOTROPIC_FILTERING, touched);
@@ -96,8 +96,24 @@ private:
                           Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION, touched);
   }
 
+  // Whether games are drawn in stereo with Vulkan multiview: as this game started, or as the next
+  // one will.
+  static bool UsesMultiview(const VRMenuContext& context)
+  {
+    if (context.in_game)
+    {
+      const bool stereo =
+          g_ActiveConfig.stereo_mode == StereoMode::OpenXR ||
+          (g_ActiveConfig.vr_flat_screen && g_ActiveConfig.stereo_mode != StereoMode::Off);
+      return stereo && g_ActiveConfig.vr_use_vulkan_multiview;
+    }
+    const bool stereo =
+        !context.flat_screen || Config::Get(Config::GFX_STEREO_MODE) != StereoMode::Off;
+    return stereo && Config::Get(Config::GFX_VR_USE_VULKAN_MULTIVIEW);
+  }
+
   // MSAA and SSAA share one list, as in the desktop and Android settings.
-  static void DrawAntiAliasing(MenuWidgets::TouchedKeys* touched)
+  static void DrawAntiAliasing(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     struct Mode
     {
@@ -106,14 +122,14 @@ private:
       std::string name;
     };
     std::vector<Mode> modes{{1, false, "None"}};
-    for (const u32 samples : g_backend_info.AAModes)
+    for (const u32 samples : context.backend_info.AAModes)
     {
       if (samples > 1)
         modes.push_back({samples, false, fmt::format("{}x MSAA", samples)});
     }
-    if (g_backend_info.bSupportsSSAA)
+    if (context.backend_info.bSupportsSSAA)
     {
-      for (const u32 samples : g_backend_info.AAModes)
+      for (const u32 samples : context.backend_info.AAModes)
       {
         if (samples > 1)
           modes.push_back({samples, true, fmt::format("{}x SSAA", samples)});
@@ -155,10 +171,7 @@ private:
 
     // Multiview needs single-sampled eye targets, so any MSAA or SSAA mode falls back to
     // rendering each eye separately (see ShaderGenCommon's vk_multiview bit).
-    const bool stereo =
-        g_ActiveConfig.stereo_mode == StereoMode::OpenXR ||
-        (g_ActiveConfig.vr_flat_screen && g_ActiveConfig.stereo_mode != StereoMode::Off);
-    if (stereo && g_backend_info.bSupportsMultiview && g_ActiveConfig.vr_use_vulkan_multiview)
+    if (context.backend_info.bSupportsMultiview && UsesMultiview(context))
     {
       ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
       ImGui::TextWrapped("MSAA and SSAA turn off Vulkan multiview (both eyes in one pass), which "
@@ -177,7 +190,7 @@ private:
         Config::GFX_SHADER_COMPILATION_MODE, SHADER_COMPILATION_MODES, touched);
   }
 
-  static void DrawHacks(MenuWidgets::TouchedKeys* touched)
+  static void DrawHacks(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SectionHeader("Embedded Frame Buffer (EFB)");
     MenuWidgets::CheckboxInverted("Skip EFB Access from CPU",
@@ -219,7 +232,7 @@ private:
                           "Skips VBI interrupts when the game lags, to keep audio from "
                           "stuttering.",
                           Config::GFX_HACK_VI_SKIP, touched);
-    if (g_backend_info.api_type == APIType::Vulkan)
+    if (context.backend_info.api_type == APIType::Vulkan)
     {
       MenuWidgets::Checkbox("Quest Screen Recording Compatibility",
                             "Avoids the GPU driver fault that freezes the image while Meta's "

@@ -182,6 +182,17 @@ void VRMenu::PlacePanel()
   m_size = {PANEL_WIDTH_METERS, PANEL_WIDTH_METERS * aspect};
 }
 
+VRMenuContext VRMenu::MakeContext()
+{
+  return {.actions = m_actions,
+          .touched = m_touched,
+          .manager = *g_openxr,
+          .backend_info = g_backend_info,
+          .in_game = true,
+          .game_id = m_game_id,
+          .flat_screen = g_ActiveConfig.vr_flat_screen};
+}
+
 void VRMenu::Open(uint32_t open_serial)
 {
   EndDrag();
@@ -198,7 +209,7 @@ void VRMenu::Open(uint32_t open_serial)
   m_active_hand = DefaultPointerHand();
   m_reset_mouse = true;
 
-  VRMenuContext context{m_actions, m_touched, m_game_id, g_ActiveConfig.vr_flat_screen};
+  VRMenuContext context = MakeContext();
   for (auto& tab : m_tabs)
     tab->OnOpen(context);
 }
@@ -210,7 +221,7 @@ void VRMenu::Close()
   // A pick still armed ends with the menu, and the hunter's own option comes back.
   DrawPick::DisarmVRPick();
   m_pick_hand.reset();
-  VRMenuContext context{m_actions, m_touched, m_game_id, g_ActiveConfig.vr_flat_screen};
+  VRMenuContext context = MakeContext();
   for (auto& tab : m_tabs)
     tab->OnClose(context);
 
@@ -697,7 +708,7 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
 
   FeedInput(snapshot);
   ImGui::NewFrame();
-  VRMenuContext context{m_actions, m_touched, m_game_id, g_ActiveConfig.vr_flat_screen};
+  VRMenuContext context = MakeContext();
   DrawMenu(context);
   DrawPointers();
   PanelHandle::DrawTexture(ImGui::GetForegroundDrawList(), static_cast<float>(HANDLE_TEXTURE_LEFT),
