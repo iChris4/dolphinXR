@@ -9,12 +9,6 @@
 
 namespace VR
 {
-namespace
-{
-constexpr std::array<ImU32, 2> POINTER_COLORS{IM_COL32(255, 170, 35, 255),
-                                              IM_COL32(35, 210, 255, 255)};
-}  // namespace
-
 XrVector3f GetHeadCenter(const OpenXRManager& manager)
 {
   const auto& views = manager.GetEyeViews();

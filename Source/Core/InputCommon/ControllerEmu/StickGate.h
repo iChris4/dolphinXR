@@ -105,14 +105,16 @@ public:
   const ReshapeData& GetCenter() const;
   void SetCenter(ReshapeData center);
 
+  // From raw values to those of the emulated stick: calibration, notches, modifier, dead zone,
+  // gate.
+  ReshapeData Reshape(ControlState x, ControlState y, ControlState modifier = 0.0,
+                      ControlState clamp = 1.0) const;
+
   static constexpr const char* X_INPUT_OVERRIDE = "X";
   static constexpr const char* Y_INPUT_OVERRIDE = "Y";
   static constexpr const char* Z_INPUT_OVERRIDE = "Z";
 
 protected:
-  ReshapeData Reshape(ControlState x, ControlState y, ControlState modifier = 0.0,
-                      ControlState clamp = 1.0) const;
-
   virtual Control* GetModifierInput() const;
 
 private:

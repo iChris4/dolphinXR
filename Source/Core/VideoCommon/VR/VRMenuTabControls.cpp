@@ -169,17 +169,6 @@ ControllerMapping ReadMapping(InputConfig* config, bool with_extension)
   return mapping;
 }
 
-std::string DisplayExpression(std::string_view expression)
-{
-  std::string display;
-  for (const char c : expression)
-  {
-    if (c != '`')
-      display += c;
-  }
-  return display;
-}
-
 // The user's profiles, then the stock ones, as the desktop lists them.
 std::vector<Profile> FindProfiles(const InputConfig& config)
 {
@@ -409,9 +398,8 @@ private:
         controller->UpdateReferences(g_controller_interface);
       }
       config->SaveConfig();
-      return expression.empty() ?
-                 fmt::format("{} cleared", label) :
-                 fmt::format("{} bound to {}", label, DisplayExpression(expression));
+      return expression.empty() ? fmt::format("{} cleared", label) :
+                                  fmt::format("{} bound to {}", label, GetBindingText(expression));
     });
     Refresh(context);
   }
@@ -461,7 +449,7 @@ private:
       }
       else
       {
-        label = binding.expression.empty() ? "(none)" : DisplayExpression(binding.expression);
+        label = binding.expression.empty() ? "(none)" : GetBindingText(binding.expression);
       }
 
       ImGui::BeginDisabled(capturing && !capturing_this);

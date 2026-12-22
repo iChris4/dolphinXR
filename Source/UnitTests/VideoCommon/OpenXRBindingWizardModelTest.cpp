@@ -87,3 +87,38 @@ TEST(OpenXRBindingWizardModel, FinishPublishesWholeStagedSet)
   EXPECT_EQ(model.GetResult(), VR::OpenXRBindingWizardModel::Result::Apply);
   EXPECT_EQ(model.GetExpressions(), (std::vector<std::string>{"X", ""}));
 }
+
+TEST(OpenXRBindingWizardModel, CountsTheChangesApplyMakes)
+{
+  VR::OpenXRBindingWizardModel model({"A", "B", ""});
+  EXPECT_EQ(model.GetChangeCount(), 0u);
+  EXPECT_TRUE(model.Select(1));
+  model.AcceptBinding("X");
+  EXPECT_TRUE(model.Select(0));
+  model.Clear();
+  EXPECT_TRUE(model.IsChanged(0));
+  EXPECT_TRUE(model.IsChanged(1));
+  EXPECT_FALSE(model.IsChanged(2));
+  EXPECT_EQ(model.GetChangeCount(), 2u);
+  // Bound to the same input as before.
+  model.AcceptBinding("A");
+  EXPECT_FALSE(model.IsChanged(0));
+  EXPECT_EQ(model.GetChangeCount(), 1u);
+}
+
+TEST(OpenXRBindingWizardModel, ShowsExpressionsWithoutQuotes)
+{
+  EXPECT_EQ(VR::GetBindingText("`Right Button Squeeze`&`Right Squeeze`"),
+            "Right Button Squeeze&Right Squeeze");
+  EXPECT_EQ(VR::GetBindingText("@(Ctrl+O)"), "@(Ctrl+O)");
+  EXPECT_EQ(VR::GetBindingText(""), "");
+}
+
+TEST(OpenXRBindingWizardModel, DealsGroupsToTheShortestColumn)
+{
+  // The GameCube controller's groups: buttons, sticks, triggers, D-pad, Triforce and microphone.
+  const std::vector<float> heights{6, 5, 5, 4, 4, 3, 1};
+  EXPECT_EQ(VR::AssignColumns(heights, 3), (std::vector<size_t>{0, 1, 2, 1, 2, 0, 0}));
+  EXPECT_EQ(VR::AssignColumns(heights, 1), std::vector<size_t>(heights.size(), 0));
+  EXPECT_TRUE(VR::AssignColumns({}, 3).empty());
+}

@@ -36,6 +36,10 @@ XrVector3f GetHeadCenter(const OpenXRManager& manager);
 class LaserPanel
 {
 public:
+  // Of the left and right controllers' pointers.
+  static constexpr std::array<ImU32, 2> POINTER_COLORS{IM_COL32(255, 170, 35, 255),
+                                                       IM_COL32(35, 210, 255, 255)};
+
   LaserPanel(u32 canvas_width, u32 canvas_height);
 
   u32 GetCanvasWidth() const { return m_canvas_width; }

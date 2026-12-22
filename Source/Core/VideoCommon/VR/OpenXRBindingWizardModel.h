@@ -3,10 +3,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -33,6 +36,29 @@ inline bool IsOpenXRMapperMappableGroup(ControllerEmu::GroupType type)
   }
 }
 
+// An expression as the headset's panels show it: without the quotes around the inputs' names.
+inline std::string GetBindingText(std::string_view expression)
+{
+  std::string text(expression);
+  std::erase(text, '`');
+  return text;
+}
+
+// Deals items out to columns, each to the shortest one so far. Returns the column of each item.
+inline std::vector<size_t> AssignColumns(std::span<const float> heights, size_t column_count)
+{
+  std::vector<float> column_heights(column_count);
+  std::vector<size_t> columns;
+  columns.reserve(heights.size());
+  for (const float height : heights)
+  {
+    const auto shortest = std::ranges::min_element(column_heights);
+    *shortest += height;
+    columns.push_back(static_cast<size_t>(shortest - column_heights.begin()));
+  }
+  return columns;
+}
+
 // UI-independent staged state for the immersive mapper. No controller configuration is changed
 // until the owner consumes Expressions() after Finish().
 class OpenXRBindingWizardModel
@@ -48,7 +74,7 @@ public:
   using Clock = std::chrono::steady_clock;
 
   explicit OpenXRBindingWizardModel(std::vector<std::string> expressions)
-      : m_expressions(std::move(expressions))
+      : m_expressions(std::move(expressions)), m_original_expressions(m_expressions)
   {
   }
 
@@ -58,6 +84,17 @@ public:
   const std::string& GetExpression() const { return m_expressions.at(m_index); }
   const std::vector<std::string>& GetExpressions() const { return m_expressions; }
   Result GetResult() const { return m_result; }
+  bool IsChanged(size_t index) const
+  {
+    return m_expressions.at(index) != m_original_expressions.at(index);
+  }
+  size_t GetChangeCount() const
+  {
+    size_t count = 0;
+    for (size_t i = 0; i < m_expressions.size(); ++i)
+      count += IsChanged(i);
+    return count;
+  }
 
   bool Select(size_t index)
   {
@@ -121,6 +158,7 @@ public:
 
 private:
   std::vector<std::string> m_expressions;
+  std::vector<std::string> m_original_expressions;
   size_t m_index = 0;
   bool m_waiting_for_neutral = false;
   std::optional<Clock::time_point> m_neutral_since;
