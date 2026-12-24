@@ -660,8 +660,10 @@ u64 GetUnixTimeOfSlot(u32 slot)
 {
   std::lock_guard lk{s_state_saves_in_progress};
 
+  // Reading the header of an empty slot would show a message.
+  const std::string filename = MakeStateFilename(slot);
   State::StateHeader header;
-  if (!ReadHeader(MakeStateFilename(slot), header))
+  if (!File::Exists(filename) || !ReadHeader(filename, header))
     return 0;
 
   constexpr u64 MS_PER_SEC = 1000;
