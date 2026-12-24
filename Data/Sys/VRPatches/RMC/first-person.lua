@@ -1,4 +1,4 @@
--- Mario Kart Wii (PAL and NTSC-U): first-person view from the driver's seat.
+-- Mario Kart Wii (every version): first-person view from the driver's seat.
 --
 -- With Camera Anchor on (VR settings, or its hotkey), the VR camera sits at your driver's eyes,
 -- behind the steering wheel or the handlebar, at a life-size scale: the cockpit view of
@@ -22,7 +22,8 @@
 -- - Split-screen races, spectating and the menus keep the game's camera.
 --
 -- Memory (PAL RMCP01 addresses, from Wiicompiled VR and the Mario Kart Wii decompilation; the
--- NTSC-U ones from Wiicompiled's region table, checked live; the objects' layouts are the same):
+-- other versions' from Wiicompiled's and mkw-sp's region tables; the objects' layouts are the
+-- same). PAL and NTSC-U were checked live, NTSC-J and NTSC-K were not:
 -- - RaceConfig [809BD728]: + 0x24 the race's players (u8), + 0x26 its local players (u8),
 --   + 0xB84 the racer shown on the first screen (u8), + 0x38 + i * 0xF0 racer i's type (u32,
 --   0 = a local player).
@@ -68,15 +69,17 @@
 patch = {
   title = "First-person cockpit",
   author = "DolphinXR",
-  version = "1.3",
+  version = "1.4",
   description = "With Camera Anchor on, the VR camera is at your driver's eyes, behind the wheel, "
     .. "at life size; it follows the kart, not the game's camera. The right thumbstick click "
-    .. "switches to the game's camera for the race. For Mario Kart Wii PAL and NTSC-U.",
-  games = {"RMCP01", "RMCE01"},
+    .. "switches to the game's camera for the race. For every version of Mario Kart Wii.",
+  -- Every version, and the mods, which have IDs of their own (RMCEA2...).
+  games = {"RMC"},
   -- The heading frame, the caves and their data, the draw's camera, the seated pose (POSE_MAX
   -- matrices).
   scratch = 0x7D0,
-  conflicts = {texture = {"Mario Face"}},
+  -- Camera anchors of earlier profiles ("Element Draw 61": Mario Kart Midnight's).
+  conflicts = {texture = {"Mario Face"}, elements = {"Element Draw 61"}},
   settings = {
     {name = "default_camera", label = "Default camera", type = "choice",
      options = {"First person", "Game camera"}, default = 0,
@@ -115,14 +118,17 @@ patch = {
   },
 }
 
--- The addresses of each disc (the objects' layouts are the same).
+-- The addresses of each version (the objects' layouts are the same). A mod keeps those of the
+-- version it was made from, whatever its ID.
 local REGIONS = {
-  RMCP01 = {race_config = 0x809BD728, race_manager = 0x809BD730, karts = 0x809C18F8,
-            camera = 0x802BBAB4, body_hook = 0x80066D70, face_hook = 0x800C0AA4,
-            view_hook = 0x80066AA4},
-  RMCE01 = {race_config = 0x809B8F68, race_manager = 0x809B8F70, karts = 0x809BD110,
-            camera = 0x802B7734, body_hook = 0x80066CD0, face_hook = 0x800C0A04,
-            view_hook = 0x80066A04},
+  {name = "PAL", race_config = 0x809BD728, race_manager = 0x809BD730, karts = 0x809C18F8,
+   camera = 0x802BBAB4, body_hook = 0x80066D70, face_hook = 0x800C0AA4, view_hook = 0x80066AA4},
+  {name = "NTSC-U", race_config = 0x809B8F68, race_manager = 0x809B8F70, karts = 0x809BD110,
+   camera = 0x802B7734, body_hook = 0x80066CD0, face_hook = 0x800C0A04, view_hook = 0x80066A04},
+  {name = "NTSC-J", race_config = 0x809BC788, race_manager = 0x809BC790, karts = 0x809C0958,
+   camera = 0x802BB434, body_hook = 0x80066C90, face_hook = 0x800C09C4, view_hook = 0x800669C4},
+  {name = "NTSC-K", race_config = 0x809ABD68, race_manager = 0x809ABD70, karts = 0x809AFF38,
+   camera = 0x802A9AB4, body_hook = 0x80066DD0, face_hook = 0x800C0B04, view_hook = 0x80066B04},
 }
 
 local MDL0 = 0x4D444C30
@@ -358,16 +364,22 @@ local function cave_branch(hook, word)
   return target ~= nil and target >= 0x80001800 and target < 0x80003100
 end
 
+-- Whether the game's code is around a hook. A check's third number masks the word: a call's
+-- distance is not the same in every version.
+local function signature_fits(hook)
+  for _, check in ipairs(hook.signature) do
+    local word = mem.u32(hook.at + check[1])
+    if not word or word & (check[3] or 0xFFFFFFFF) ~= check[2] then
+      return false
+    end
+  end
+  return true
+end
+
 local function install()
   for _, hook in ipairs(hooks) do
-    local ok = true
-    for _, check in ipairs(hook.signature) do
-      if mem.u32(hook.at + check[1]) ~= check[2] then
-        ok = false
-      end
-    end
     local word = mem.u32(hook.at)
-    ok = ok and (word == hook.original or cave_branch(hook, word))
+    local ok = signature_fits(hook) and (word == hook.original or cave_branch(hook, word))
     if not ok then
       if hook.installed then warn("the game's code changed at", mem.hex(hook.at), ": its cave is off") end
       hook.installed = false
@@ -1185,30 +1197,54 @@ local function apply_options(upm)
   }
 end
 
-function on_load()
-  region = REGIONS[game.id()]
-  if not region then
-    warn("no addresses for", game.id())
-    return
-  end
-  -- The caves follow each other in the scratch memory.
-  hooks = {
-    {at = region.body_hook, original = 0x7DE37B78, cave = BODY_CAVE, cave_end = FACE_CAVE,
+local CALL, CALL_MASK = 0x48000001, 0xFC000003
+
+-- The hooks in a version's code. The caves follow each other in the scratch memory.
+local function hooks_of(r)
+  return {
+    {at = r.body_hook, original = 0x7DE37B78, cave = BODY_CAVE, cave_end = FACE_CAVE,
      text = body_cave,
      -- The end of the normal matrix loop; "mr r4, r14; bl DCFlushRangeNoSync; cmpwi r16, 0".
-     signature = {{-4, 0x4180FF78}, {4, 0x7DC47378}, {8, 0x4813A915}, {12, 0x2C100000}}},
-    {at = region.face_hook, original = 0x80010014, cave = FACE_CAVE,
+     signature = {{-4, 0x4180FF78}, {4, 0x7DC47378}, {8, CALL, CALL_MASK}, {12, 0x2C100000}}},
+    {at = r.face_hook, original = 0x80010014, cave = FACE_CAVE,
      cave_end = HOLD, text = face_cave,
      -- "addi r4, r31, 0x30; bl PSMTXInvXpose"; "lwz r31, 0xC(r1); lwz r30, 8(r1)".
-     signature = {{-8, 0x389F0030}, {-4, 0x480D9621}, {4, 0x83E1000C}, {8, 0x83C10008}}},
-    {at = region.view_hook, original = 0x7C0802A6, cave = VIEW_CAVE,
+     signature = {{-8, 0x389F0030}, {-4, CALL, CALL_MASK}, {4, 0x83E1000C}, {8, 0x83C10008}}},
+    {at = r.view_hook, original = 0x7C0802A6, cave = VIEW_CAVE,
      cave_end = POSE, text = view_cave,
      -- "stwu r1, -0xA0(r1)"; "stw r0, 0xA4(r1); stfd f31, 0x90(r1)".
      signature = {{-4, 0x9421FF60}, {4, 0x900100A4}, {8, 0xDBE10090}}},
   }
+end
+
+-- Finds the version of the game by its code, not its ID: the one with at least two of the three
+-- hooks (a mod may have changed the code at one of them). False until it is in memory.
+local missing_logged = false
+local function find_region()
+  for _, r in ipairs(REGIONS) do
+    local found, fits = hooks_of(r), 0
+    for _, hook in ipairs(found) do
+      if signature_fits(hook) then fits = fits + 1 end
+    end
+    if fits >= 2 then
+      region, hooks = r, found
+      log("Mario Kart Wii", r.name, "(" .. game.id() .. ")")
+      return true
+    end
+  end
+  if not missing_logged and game.field() > 600 then
+    missing_logged = true
+    warn("the code of", game.id(), "is not a known version of Mario Kart Wii")
+  end
+  return false
+end
+
+function on_load()
   disarm()
   apply_options(settings.upm)
-  install()
+  if find_region() then
+    install()
+  end
 end
 
 function on_state_loaded()
@@ -1468,7 +1504,9 @@ end
 local was_first_person = false
 
 function on_frame()
-  if not region then return end
+  if not region and (game.field() % 60 ~= 0 or not find_region()) then
+    return
+  end
   if game.field() % 60 == 0 or not installed() then
     install()
   end
