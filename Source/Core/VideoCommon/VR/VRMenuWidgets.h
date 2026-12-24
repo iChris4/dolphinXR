@@ -21,13 +21,15 @@
 // Values are written with Config::SetBaseOrCurrent, like the desktop settings panes.
 namespace VR::MenuWidgets
 {
-// Keys the menu changed this session, for "Save VR settings for this game".
+// Keys the menu changed this session, for "Save VR settings for this game". In the game library,
+// those the desktop is still to be told about.
 class TouchedKeys
 {
 public:
   void Add(const Config::Location& location) { m_keys.insert(location); }
   const std::set<Config::Location>& Get() const { return m_keys; }
   bool Empty() const { return m_keys.empty(); }
+  void Clear() { m_keys.clear(); }
 
 private:
   std::set<Config::Location> m_keys;
@@ -88,8 +90,11 @@ void EndPage();
 // Each returns true when the stored config value changed.
 bool SliderFloat(const char* label, const char* tooltip, const Config::Info<float>& info,
                  const FloatRange& range, Apply apply, TouchedKeys* touched);
+// `min` and `max` are multiples of `step`.
 bool SliderInt(const char* label, const char* tooltip, const Config::Info<int>& info, int min,
-               int max, const char* format, TouchedKeys* touched);
+               int max, const char* format, TouchedKeys* touched, int step = 1);
+bool SliderInt(const char* label, const char* tooltip, const Config::Info<u32>& info, int min,
+               int max, const char* format, TouchedKeys* touched, int step = 1);
 bool Checkbox(const char* label, const char* tooltip, const Config::Info<bool>& info,
               TouchedKeys* touched);
 // Checked when the setting is off (options phrased as "Skip ...", "Disable ...").
@@ -113,6 +118,9 @@ bool Checkbox(const char* label, const char* tooltip, bool* value);
 
 // GFX_EFB_SCALE as a list of multipliers of the native resolution.
 bool InternalResolutionCombo(TouchedKeys* touched);
+
+// A row with a button. Returns true when it was pressed.
+bool ButtonRow(const char* label, const char* tooltip, const char* button);
 
 // Text-only row.
 void ValueRow(const char* label, const std::string& value, const char* tooltip = nullptr);

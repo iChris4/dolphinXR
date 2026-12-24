@@ -9,9 +9,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 
 #include "Common/CommonTypes.h"
+#include "Common/Config/Config.h"
 #include "VideoCommon/VR/VRLibraryModel.h"
 
 struct BackendInfo;
@@ -49,15 +51,18 @@ public:
   std::optional<std::string> TakeStartRequest();
   // GUI thread: the game taken last did not start.
   void NotifyStartFailed();
-  // GUI thread: whether the user changed the option to download covers.
-  bool TakeCoverOptionChange();
+  // GUI thread: the settings the user changed, once. Some need more than their new value.
+  std::set<Config::Location> TakeChangedSettings();
+  // GUI thread: whether the user asked to read the game folders again, once.
+  bool TakeRefreshRequest();
 
   // The session's thread.
   std::shared_ptr<const Content> GetContent() const;
   std::shared_ptr<const BackendInfo> GetBackendInfo() const;
   void RequestStart(std::string path);
   bool TakeStartFailure();
-  void NotifyCoverOptionChanged();
+  void NotifySettingsChanged(const std::set<Config::Location>& settings);
+  void RequestRefresh();
   View GetView() const;
   void SetView(const View& view);
 
@@ -67,7 +72,8 @@ private:
   std::shared_ptr<const BackendInfo> m_backend_info;
   std::optional<std::string> m_start_request;
   bool m_start_failed = false;
-  bool m_cover_option_changed = false;
+  std::set<Config::Location> m_changed_settings;
+  bool m_refresh_requested = false;
   View m_view;
 };
 

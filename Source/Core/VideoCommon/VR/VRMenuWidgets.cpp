@@ -180,6 +180,16 @@ void ValueRow(const char* label, const std::string& value, const char* tooltip)
   ImGui::TextUnformatted(value.c_str());
 }
 
+bool ButtonRow(const char* label, const char* tooltip, const char* button)
+{
+  ImGui::PushID(label);
+  BeginRow(label, tooltip, Config::LayerType::Base);
+  const bool pressed = ImGui::Button(button);
+  Tooltip(tooltip);
+  ImGui::PopID();
+  return pressed;
+}
+
 bool KeyboardField(const char* id, const std::string& text, u32* request, const char* hint,
                    float width)
 {
@@ -285,39 +295,55 @@ bool SliderFloat(const char* label, const char* tooltip, float* value, const Flo
   return changed;
 }
 
-bool SliderInt(const char* label, const char* tooltip, const Config::Info<int>& info, int min,
-               int max, const char* format, TouchedKeys* touched)
+namespace
+{
+template <typename T>
+bool SliderIntRow(const char* label, const char* tooltip, const Config::Info<T>& info, int min,
+                  int max, const char* format, TouchedKeys* touched, int step)
 {
   ImGui::PushID(label);
   BeginRow(label, tooltip, Config::GetActiveLayerForConfig(info));
 
-  const int value = Config::Get(info);
+  const int value = static_cast<int>(Config::Get(info));
   int new_value = value;
   const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
   const float button_width = StepButtonWidth();
 
   if (ImGui::Button("-", {button_width, 0.0f}))
-    new_value = std::max(min, value - 1);
+    new_value = std::clamp((value - 1) / step * step, min, max);
   ImGui::SameLine(0.0f, spacing);
   int shown = value;
   ImGui::SetNextItemWidth(ControlWidth() - button_width - spacing);
   if (ImGui::SliderInt("##slider", &shown, min, max, format,
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
   {
-    new_value = shown;
+    new_value = std::clamp((shown + step / 2) / step * step, min, max);
   }
   ImGui::SameLine(0.0f, spacing);
   if (ImGui::Button("+", {button_width, 0.0f}))
-    new_value = std::min(max, value + 1);
+    new_value = std::clamp((value / step + 1) * step, min, max);
 
   const bool changed = new_value != value;
   if (changed)
   {
-    Config::SetBaseOrCurrent(info, new_value);
+    Config::SetBaseOrCurrent(info, static_cast<T>(new_value));
     MarkTouched(touched, info.GetLocation());
   }
   ImGui::PopID();
   return changed;
+}
+}  // namespace
+
+bool SliderInt(const char* label, const char* tooltip, const Config::Info<int>& info, int min,
+               int max, const char* format, TouchedKeys* touched, int step)
+{
+  return SliderIntRow(label, tooltip, info, min, max, format, touched, step);
+}
+
+bool SliderInt(const char* label, const char* tooltip, const Config::Info<u32>& info, int min,
+               int max, const char* format, TouchedKeys* touched, int step)
+{
+  return SliderIntRow(label, tooltip, info, min, max, format, touched, step);
 }
 
 bool CheckboxInverted(const char* label, const char* tooltip, const Config::Info<bool>& info,

@@ -17,11 +17,16 @@
 #include "Common/WindowSystemInfo.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/UISettings.h"
 #include "Core/Core.h"
+#include "Core/DolphinAnalytics.h"
 #include "Core/System.h"
 #include "DolphinQt/GameList/GameListModel.h"
 #include "DolphinQt/QtUtils/ModalMessageBox.h"
 #include "DolphinQt/Settings.h"
+#ifdef USE_DISCORD_PRESENCE
+#include "UICommon/DiscordPresence.h"
+#endif
 #include "UICommon/GameFile.h"
 #include "VideoCommon/GPUDeviceLost.h"
 #include "VideoCommon/VR/HeadsetRuntime.h"
@@ -176,10 +181,62 @@ void VRLibraryController::Poll()
   }
 
   UpdateBackendInfo();
-  if (m_link->TakeCoverOptionChange())
-    emit Settings::Instance().MetadataRefreshRequested();
+  for (const Config::Location& setting : m_link->TakeChangedSettings())
+    OnSettingChanged(setting);
+  if (m_link->TakeRefreshRequest())
+  {
+    Settings::Instance().ReloadTitleDB();
+    Settings::Instance().RefreshGameList();
+  }
   if (const std::optional<std::string> path = m_link->TakeStartRequest())
     StartPickedGame(*path);
+}
+
+void VRLibraryController::OnSettingChanged(const Config::Location& setting)
+{
+  Settings& settings = Settings::Instance();
+  if (setting == Config::MAIN_USE_GAME_COVERS.GetLocation())
+  {
+    emit settings.MetadataRefreshRequested();
+  }
+  else if (setting == Config::MAIN_USE_BUILT_IN_TITLE_DATABASE.GetLocation() ||
+           setting == Config::MAIN_RECURSIVE_ISO_PATHS.GetLocation())
+  {
+    settings.RefreshGameList();
+  }
+  else if (setting == Config::MAIN_ENABLE_CHEATS.GetLocation())
+  {
+    emit settings.EnableCheatsChanged(Config::Get(Config::MAIN_ENABLE_CHEATS));
+  }
+  else if (setting == Config::GFX_MODS_ENABLE.GetLocation())
+  {
+    emit settings.EnableGfxModsChanged(Config::Get(Config::GFX_MODS_ENABLE));
+  }
+  else if (setting == Config::MAIN_FALLBACK_REGION.GetLocation())
+  {
+    emit settings.FallbackRegionChanged(settings.GetFallbackRegion());
+  }
+  else if (setting == Config::MAIN_AUTOUPDATE_UPDATE_TRACK.GetLocation())
+  {
+    emit settings.AutoUpdateTrackChanged(settings.GetAutoUpdateTrack());
+  }
+#if defined(USE_ANALYTICS) && USE_ANALYTICS
+  else if (setting == Config::MAIN_ANALYTICS_ENABLED.GetLocation())
+  {
+    DolphinAnalytics::Instance().ReloadConfig();
+    emit settings.AnalyticsToggled(settings.IsAnalyticsEnabled());
+  }
+#endif
+#ifdef USE_DISCORD_PRESENCE
+  else if (setting == Config::MAIN_USE_DISCORD_PRESENCE.GetLocation())
+  {
+    // It connects or disconnects when it is what changes the setting.
+    const Config::ConfigChangeCallbackGuard guard;
+    const bool enabled = Config::Get(Config::MAIN_USE_DISCORD_PRESENCE);
+    Config::SetBase(Config::MAIN_USE_DISCORD_PRESENCE, !enabled);
+    Discord::SetDiscordPresenceEnabled(enabled);
+  }
+#endif
 }
 
 void VRLibraryController::StartPickedGame(const std::string& path)

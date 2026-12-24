@@ -18,6 +18,10 @@ class GameListModel;
 class QTimer;
 struct WindowSystemInfo;
 
+namespace Config
+{
+struct Location;
+}
 namespace UICommon
 {
 class GameFile;
@@ -76,6 +80,8 @@ private:
   void StartPickedGame(const std::string& path);
   void SendGames();
   void UpdateBackendInfo();
+  // What the desktop's settings do beside storing the value.
+  void OnSettingChanged(const Config::Location& setting);
   // Null without one, and `old` when it is the same picture.
   static std::shared_ptr<const VR::Library::Picture>
   MakeCover(const UICommon::GameFile& game, std::shared_ptr<const VR::Library::Picture> old);

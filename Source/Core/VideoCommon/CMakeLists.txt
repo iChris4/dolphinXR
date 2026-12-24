@@ -378,6 +378,8 @@ if(ENABLE_VR)
     VR/VRLibraryModel.h
     VR/VRLibraryPage.cpp
     VR/VRLibraryPage.h
+    VR/VRLibrarySettings.cpp
+    VR/VRLibrarySettings.h
     VR/VRMappingModel.h
     VR/VRMappingPanel.cpp
     VR/VRMappingPanel.h
@@ -413,6 +415,11 @@ if(ENABLE_VR)
   # Agent jobs report errors with C++ exceptions (see Core/AgentServer in Core/CMakeLists.txt).
   if(NOT MSVC)
     set_source_files_properties(VR/AgentVideoJobs.cpp PROPERTIES COMPILE_OPTIONS -fexceptions)
+  endif()
+  # For the game library's settings.
+  if(USE_DISCORD_PRESENCE)
+    set_property(SOURCE VR/VRLibrarySettings.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+                 USE_DISCORD_PRESENCE)
   endif()
   # Expose the OpenXR headers to all targets that depend on videocommon.
   target_include_directories(videocommon PUBLIC "${CMAKE_SOURCE_DIR}/Externals/OpenXR/include")

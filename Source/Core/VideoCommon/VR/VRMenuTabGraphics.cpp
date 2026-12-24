@@ -12,9 +12,11 @@
 
 #include "Common/Config/Config.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
 
 #include "VideoCommon/VR/VRMenuTabs.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
+#include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace VR
@@ -52,7 +54,7 @@ constexpr std::array<std::pair<int, const char*>, 3> TEXTURE_CACHE_ACCURACY{{
 
 // The graphics settings of the desktop and Android apps that Dolphin applies while a game runs
 // and that still mean something in VR (the stereo projection, aspect ratio and widescreen hack
-// are VR's own; the backend needs a restart).
+// are VR's own). The library also has those a game reads as it starts, on a page of their own.
 class GraphicsTab final : public VRMenuTab
 {
 public:
@@ -64,6 +66,11 @@ public:
     DrawSaveForGameButton(context);
     if (!ImGui::BeginTabBar("##pages"))
       return;
+    if (!context.in_game && MenuWidgets::BeginPage("General"))
+    {
+      DrawGeneral(context, touched);
+      MenuWidgets::EndPage();
+    }
     if (MenuWidgets::BeginPage("Enhancements"))
     {
       DrawEnhancements(context, touched);
@@ -85,6 +92,59 @@ public:
   }
 
 private:
+  static void DrawGeneral(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
+  {
+    MenuWidgets::SectionHeader("Rendering");
+    DrawBackend(touched);
+    if (!context.backend_info.Adapters.empty())
+    {
+      std::vector<std::pair<int, const char*>> adapters;
+      for (const std::string& name : context.backend_info.Adapters)
+        adapters.emplace_back(static_cast<int>(adapters.size()), name.c_str());
+      MenuWidgets::Combo<int>("Adapter",
+                              "The graphics card games are drawn with: the one the headset uses.",
+                              Config::GFX_ADAPTER, adapters, touched);
+    }
+    MenuWidgets::Checkbox("Compile Shaders Before Starting",
+                          "Waits for all of a game's known shaders before it starts: less stutter "
+                          "in the first minutes, for a longer start.",
+                          Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, touched);
+
+    MenuWidgets::SectionHeader("Custom Content");
+    MenuWidgets::Checkbox("Load Custom Textures",
+                          "Texture packs, from User/Load/Textures/<game ID>.",
+                          Config::GFX_HIRES_TEXTURES, touched);
+    ImGui::BeginDisabled(!Config::Get(Config::GFX_HIRES_TEXTURES));
+    MenuWidgets::Checkbox("Prefetch Custom Textures",
+                          "Loads a game's whole texture pack into memory as it starts. Avoids "
+                          "stutter, but can take a lot of memory.",
+                          Config::GFX_CACHE_HIRES_TEXTURES, touched);
+    ImGui::EndDisabled();
+    MenuWidgets::Checkbox("Enable Graphics Mods", "Loads the mods in User/Load/GraphicsMods.",
+                          Config::GFX_MODS_ENABLE, touched);
+  }
+
+  // The backends that can draw in the headset.
+  static void DrawBackend(MenuWidgets::TouchedKeys* touched)
+  {
+    const std::string value = Config::Get(Config::MAIN_GFX_BACKEND);
+    std::vector<std::pair<std::string, std::string>> backends;
+    for (const auto& backend : VideoBackendBase::GetAvailableBackends())
+    {
+      const std::string name = backend->GetConfigName();
+      if ((name != "Software Renderer" && name != "Null") || name == value)
+        backends.emplace_back(name, backend->GetDisplayName());
+    }
+    std::vector<std::pair<std::string, const char*>> items;
+    for (const auto& [name, display_name] : backends)
+      items.emplace_back(name, display_name.c_str());
+    MenuWidgets::Combo<std::string>(
+        "Backend",
+        "The graphics API games are drawn with. Frame Interpolation needs Direct3D 12 or Vulkan. "
+        "If games stutter or do not show, try another one.",
+        Config::MAIN_GFX_BACKEND, items, touched);
+  }
+
   static void DrawEnhancements(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::InternalResolutionCombo(touched);

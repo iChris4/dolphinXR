@@ -71,6 +71,24 @@ constexpr std::array<std::pair<int, const char*>, 3> GAZE_RAM_COPIES{{
     {Config::GFX_VR_GAZE_RAM_COPIES_VIEW, "Reticle in the 3D scene"},
 }};
 
+constexpr std::array<std::pair<OpenXRMirrorView, const char*>, 4> MIRROR_VIEWS{{
+    {OpenXRMirrorView::BothEyes, "Both Eyes"},
+    {OpenXRMirrorView::LeftEye, "Left Eye"},
+    {OpenXRMirrorView::RightEye, "Right Eye"},
+    {OpenXRMirrorView::None, "None"},
+}};
+
+constexpr std::array<std::pair<OpenXRReferenceSpaceMode, const char*>, 3> REFERENCE_SPACES{{
+    {OpenXRReferenceSpaceMode::Local, "Local (where the headset is)"},
+    {OpenXRReferenceSpaceMode::StageHeight, "Play Space, Headset's Height"},
+    {OpenXRReferenceSpaceMode::Stage, "Play Space, on the Floor"},
+}};
+
+constexpr std::array<std::pair<VRPassthroughCoverageMode, const char*>, 2> COVERAGE_MODES{{
+    {VRPassthroughCoverageMode::Exact, "Exact"},
+    {VRPassthroughCoverageMode::Fast, "Fast"},
+}};
+
 class VRSettingsTab final : public VRMenuTab
 {
 public:
@@ -97,7 +115,7 @@ public:
     }
     if (!context.flat_screen && MenuWidgets::BeginPage("Camera"))
     {
-      DrawCamera(touched);
+      DrawCamera(context, touched);
       MenuWidgets::EndPage();
     }
     if (MenuWidgets::BeginPage("Performance"))
@@ -108,7 +126,7 @@ public:
     }
     if (MenuWidgets::BeginPage("Hacks"))
     {
-      DrawVRHacks(touched);
+      DrawVRHacks(context, touched);
       MenuWidgets::EndPage();
     }
     ImGui::EndTabBar();
@@ -267,7 +285,7 @@ private:
   }
 
   // The rest of that group: what the picture of some games needs.
-  static void DrawVRHacks(MenuWidgets::TouchedKeys* touched)
+  static void DrawVRHacks(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::Checkbox(
         "Don't Clear Screen",
@@ -340,6 +358,23 @@ private:
         "back over it, distorted (the warp around Metroid Prime's charged shots). This takes and "
         "draws each eye's block where that eye sees the point. Turn it on per game.",
         Config::GFX_VR_PER_EYE_SCREEN_COPIES, touched);
+    MenuWidgets::SliderInt(
+        "Clear EFB (min width)",
+        "Empties the copies games make of the screen when they are at least this wide (the whole "
+        "screen is 640). 400 to 640 removes full-screen effects such as bloom and blur and keeps "
+        "smaller copies, such as parts of the HUD. If unsure, leave this at 0 (off).",
+        Config::GFX_VR_CLEAR_EFB_COPIES, Config::GFX_VR_CLEAR_EFB_MIN, Config::GFX_VR_CLEAR_EFB_MAX,
+        Config::Get(Config::GFX_VR_CLEAR_EFB_COPIES) == 0 ? "Off" : "%d", touched,
+        Config::GFX_VR_CLEAR_EFB_STEP);
+    // Read as a game starts.
+    if (!context.in_game)
+    {
+      MenuWidgets::Checkbox("Load Custom Shaders",
+                            "Replaces the game's shaders with the files in "
+                            "User/Load/Shaders/<game ID> (the desktop's Shader Hunter writes "
+                            "them). If unsure, leave this unchecked.",
+                            Config::GFX_VR_LOAD_CUSTOM_SHADERS, touched);
+    }
   }
 
   static void DrawRendering(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
@@ -376,6 +411,12 @@ private:
                               .step = Config::GFX_VR_GAMMA_STEP,
                               .format = "%.1f"},
                              Apply::Live, touched);
+#ifndef ANDROID
+    MenuWidgets::Combo<OpenXRMirrorView>(
+        "Desktop Mirror View",
+        "What the game's window on the desktop shows. The headset shows both eyes anyway.",
+        Config::GFX_VR_MIRROR_VIEW, MIRROR_VIEWS, touched);
+#endif
   }
 
   static void DrawScreen(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
@@ -424,9 +465,14 @@ private:
                           "Keeps the game's own depth on the virtual screen. Turn off if 2D "
                           "elements flicker (e.g. Mario Kart: Double Dash!!).",
                           Config::GFX_VR_EXACT_SCREEN_DEPTH, touched);
+    MenuWidgets::Checkbox("Auto-Exclude EFB Effects",
+                          "Keeps full-screen effects (bloom, motion blur, heat) off the virtual "
+                          "screen and draws them over each eye. Turn off if a menu or HUD element "
+                          "leaves the screen.",
+                          Config::GFX_VR_AUTO_NATIVE_EFB_EFFECTS, touched);
   }
 
-  static void DrawCamera(MenuWidgets::TouchedKeys* touched)
+  static void DrawCamera(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
   {
     MenuWidgets::SliderFloat("Units per Meter",
                              "World scale: game units that make one real meter. Lower makes "
@@ -490,10 +536,31 @@ private:
     }
     MenuWidgets::Combo<OpenXRTrackingMode>("Head Tracking", nullptr, Config::GFX_VR_TRACKING_MODE,
                                            TRACKING_MODES, touched);
+    // Of the game's session, made as it starts.
+    if (!context.in_game)
+    {
+      MenuWidgets::Combo<OpenXRReferenceSpaceMode>(
+          "Reference Space",
+          "Where the view starts: in front of the headset as a game starts, or in the middle of "
+          "your play space, at your height or on its floor. If unsure, leave this on Local.",
+          Config::GFX_VR_REFERENCE_SPACE_MODE, REFERENCE_SPACES, touched);
+    }
     MenuWidgets::Checkbox("Camera Anchor",
                           "Let Camera Anchor overrides move the camera to a game element "
                           "(first-person views).",
                           Config::GFX_VR_ENABLE_CAMERA_ANCHOR, touched);
+    if (Config::Get(Config::GFX_VR_ENABLE_CAMERA_ANCHOR))
+    {
+      MenuWidgets::SliderFloat("Camera Anchor Smoothing",
+                               "Softens the anchored camera's movements. 0 follows the element "
+                               "exactly, with every bob of its animation.",
+                               Config::GFX_VR_CAMERA_ANCHOR_SMOOTHING,
+                               {.min = Config::GFX_VR_CAMERA_ANCHOR_SMOOTHING_MIN,
+                                .max = Config::GFX_VR_CAMERA_ANCHOR_SMOOTHING_MAX,
+                                .step = Config::GFX_VR_CAMERA_ANCHOR_SMOOTHING_STEP,
+                                .format = "%.2f"},
+                               Apply::Live, touched);
+    }
     MenuWidgets::Checkbox("Controller Anchor",
                           "Let Controller Anchor overrides attach game elements to your "
                           "controllers.",
@@ -557,6 +624,20 @@ private:
                                 .step = Config::GFX_VR_PASSTHROUGH_SCENE_OPACITY_STEP,
                                 .format = "%.2f"},
                                Apply::Live, touched);
+      MenuWidgets::Checkbox("Reveal Unrendered Areas",
+                            "Shows your surroundings wherever the game drew nothing. Off keeps "
+                            "the whole picture opaque, but for the elements with a Passthrough "
+                            "override. If unsure, leave this checked.",
+                            Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_BG, touched);
+      MenuWidgets::Checkbox("Remove Black EFB Clears",
+                            "Takes the black most games fill the screen with before each frame as "
+                            "not drawn. If unsure, leave this checked.",
+                            Config::GFX_VR_PASSTHROUGH_REMOVE_BLACK_CLEARS, touched);
+      MenuWidgets::Combo<VRPassthroughCoverageMode>(
+          "Coverage Mode",
+          "How Dolphin follows what the game draws. Exact keeps the game's blending; Fast is "
+          "cheaper and can change some of it. If unsure, Exact.",
+          Config::GFX_VR_PASSTHROUGH_COVERAGE_MODE, COVERAGE_MODES, touched);
     }
   }
 };

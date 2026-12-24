@@ -24,11 +24,13 @@
 #include "Common/Logging/Log.h"
 #include "Common/Timer.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/Config/UISettings.h"
 
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/OpenXRPanelPage.h"
 #include "VideoCommon/VR/OpenXRUtilityPage.h"
+#include "VideoCommon/VR/VRLibrarySettings.h"
 #include "VideoCommon/VR/VRMenuActions.h"
 #include "VideoCommon/VR/VRMenuTabs.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
@@ -41,7 +43,8 @@ void Link::Reset()
   std::lock_guard lock(m_mutex);
   m_start_request.reset();
   m_start_failed = false;
-  m_cover_option_changed = false;
+  m_changed_settings.clear();
+  m_refresh_requested = false;
 }
 
 void Link::SetContent(std::shared_ptr<const Content> content)
@@ -68,10 +71,16 @@ void Link::NotifyStartFailed()
   m_start_failed = true;
 }
 
-bool Link::TakeCoverOptionChange()
+std::set<Config::Location> Link::TakeChangedSettings()
 {
   std::lock_guard lock(m_mutex);
-  return std::exchange(m_cover_option_changed, false);
+  return std::exchange(m_changed_settings, {});
+}
+
+bool Link::TakeRefreshRequest()
+{
+  std::lock_guard lock(m_mutex);
+  return std::exchange(m_refresh_requested, false);
 }
 
 std::shared_ptr<const Content> Link::GetContent() const
@@ -98,10 +107,16 @@ bool Link::TakeStartFailure()
   return std::exchange(m_start_failed, false);
 }
 
-void Link::NotifyCoverOptionChanged()
+void Link::NotifySettingsChanged(const std::set<Config::Location>& settings)
 {
   std::lock_guard lock(m_mutex);
-  m_cover_option_changed = true;
+  m_changed_settings.insert(settings.begin(), settings.end());
+}
+
+void Link::RequestRefresh()
+{
+  std::lock_guard lock(m_mutex);
+  m_refresh_requested = true;
 }
 
 Link::View Link::GetView() const
@@ -291,9 +306,14 @@ public:
       : OpenXRPanelPage(MAX_PICTURES), m_link(std::move(link)), m_view(m_link->GetView()),
         m_controls_tab(CreateControlsTab())
   {
+    m_settings_tabs.push_back(CreateGeneralTab());
     m_settings_tabs.push_back(CreateVRSettingsTab());
     m_settings_tabs.push_back(CreateGraphicsTab());
     m_settings_tabs.push_back(CreateAudioTab());
+    m_settings_tabs.push_back(CreateInterfaceTab());
+    m_settings_tabs.push_back(CreateGameCubeTab());
+    m_settings_tabs.push_back(CreateWiiTab());
+    m_settings_tabs.push_back(CreateAdvancedTab());
   }
 
   ~Page() override
@@ -538,6 +558,11 @@ private:
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
+    if (!m_touched.Empty())
+    {
+      m_link->NotifySettingsChanged(m_touched.Get());
+      m_touched.Clear();
+    }
     SetShowsInput(m_view.tab == Tab::Controls && m_controls_tab->ShowsInput());
   }
 
@@ -588,16 +613,29 @@ private:
                           Config::GFX_VR_LIBRARY_AFTER_GAME, nullptr);
 #endif
 
-    MenuWidgets::SectionHeader("Look");
-    if (MenuWidgets::Checkbox("Download Covers",
-                              "Downloads the games' covers from GameTDB.com and shows them here "
-                              "and in the desktop's grid. Without it, the games' own banners show.",
-                              Config::MAIN_USE_GAME_COVERS, nullptr))
+    MenuWidgets::SectionHeader("Games");
+    MenuWidgets::Checkbox("Download Covers",
+                          "Downloads the games' covers from GameTDB.com and shows them here "
+                          "and in the desktop's grid. Without it, the games' own banners show.",
+                          Config::MAIN_USE_GAME_COVERS, &m_touched);
+    MenuWidgets::Checkbox("Built-In Game Names",
+                          "Shows the names of Dolphin's database, instead of those the games have "
+                          "on their discs.",
+                          Config::MAIN_USE_BUILT_IN_TITLE_DATABASE, &m_touched);
+    MenuWidgets::Checkbox("Search Subfolders",
+                          "Also looks for games in the folders inside your game folders, which "
+                          "are chosen in Dolphin's window: Config > Paths.",
+                          Config::MAIN_RECURSIVE_ISO_PATHS, &m_touched);
+    if (MenuWidgets::ButtonRow("Game Folders", "Reads your game folders again.",
+                               "Refresh the List"))
     {
-      m_link->NotifyCoverOptionChanged();
+      m_link->RequestRefresh();
+      m_actions.SetStatus("Reading the game folders...");
     }
+
     if (GetManager()->SupportsPassthrough())
     {
+      MenuWidgets::SectionHeader("Look");
       MenuWidgets::Checkbox("Passthrough",
                             "Shows your room around the library, and around the flat screen in "
                             "games. Black without it.",
