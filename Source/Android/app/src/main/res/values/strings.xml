@@ -1033,6 +1033,8 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="wiimote_openxr">OpenXR Wii Remote</string>
     <string name="openxr_controller_mapper">Configure in VR</string>
     <string name="openxr_controller_mapper_description">Open an immersive controller binding wizard. Emulation must be stopped.</string>
+    <string name="openxr_controller_mapper_gcpad_description">Map GameCube Controller 1 to your VR controllers, in the headset. Emulation must be stopped.</string>
+    <string name="openxr_controller_mapper_wiimote_description">Map Wii Remote 1 to your VR controllers, in the headset. Emulation must be stopped.</string>
     <string name="openxr_controller_mapper_applied">OpenXR controller bindings applied.</string>
     <string name="wiimote_real">Real Wii Remote (DolphinBar required)</string>
 

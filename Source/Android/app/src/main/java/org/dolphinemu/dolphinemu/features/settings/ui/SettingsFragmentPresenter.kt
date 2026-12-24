@@ -143,6 +143,13 @@ class SettingsFragmentPresenter(
             }
         }
 
+    // Whether the VR controller mapper was opened from this list, whose rows show what it changes.
+    private var controllerMapperOpened = false
+
+    fun takeControllerMapperOpened(): Boolean {
+        return controllerMapperOpened.also { controllerMapperOpened = false }
+    }
+
     fun loadSettingsList() {
         invalidateSearchIndex()
         settingsList = tryBuildSettingsList(menuTag, menuExtras, true)
@@ -1544,6 +1551,14 @@ class SettingsFragmentPresenter(
     }
 
     private fun addGcPadSettings(sl: ArrayList<SettingsItem>) {
+        if (BuildConfig.IS_QUEST && gameId.isNullOrEmpty()) {
+            addOpenXRControllerMapperSetting(
+                sl,
+                0,
+                OpenXRControllerMapperActivity.TARGET_GAMECUBE_CONTROLLER,
+                R.string.openxr_controller_mapper_gcpad_description
+            )
+        }
         sl.add(
             SingleChoiceSetting(
                 context,
@@ -1591,6 +1606,14 @@ class SettingsFragmentPresenter(
     }
 
     private fun addWiimoteSettings(sl: ArrayList<SettingsItem>) {
+        if (BuildConfig.IS_QUEST && gameId.isNullOrEmpty()) {
+            addOpenXRControllerMapperSetting(
+                sl,
+                0,
+                OpenXRControllerMapperActivity.TARGET_WII_REMOTE,
+                R.string.openxr_controller_mapper_wiimote_description
+            )
+        }
         sl.add(
             SingleChoiceSetting(
                 context,
@@ -3903,17 +3926,19 @@ class SettingsFragmentPresenter(
     private fun addOpenXRControllerMapperSetting(
         sl: ArrayList<SettingsItem>,
         controllerPort: Int,
-        targetType: Int
+        targetType: Int,
+        descriptionId: Int = R.string.openxr_controller_mapper_description
     ) {
         sl.add(
             RunRunnable(
                 context,
                 R.string.openxr_controller_mapper,
-                R.string.openxr_controller_mapper_description,
+                descriptionId,
                 0,
                 0,
                 true
             ) {
+                controllerMapperOpened = true
                 context.startActivity(
                     Intent(context, OpenXRControllerMapperActivity::class.java)
                         .setAction(Intent.ACTION_MAIN)

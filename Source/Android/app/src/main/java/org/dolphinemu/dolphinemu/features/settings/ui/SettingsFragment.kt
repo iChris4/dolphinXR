@@ -266,6 +266,13 @@ class SettingsFragment : Fragment(), SettingsFragmentView {
         activityView!!.showDialogFragment(fragment)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (presenter.takeControllerMapperOpened()) {
+            adapter?.let { it.notifyItemRangeChanged(0, it.itemCount) }
+        }
+    }
+
     override fun showToastMessage(message: String) {
         activityView!!.showToastMessage(message)
     }

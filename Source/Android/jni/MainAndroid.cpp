@@ -38,6 +38,8 @@
 #include "Core/Boot/Boot.h"
 #include "Core/BootManager.h"
 #include "Core/CommonTitles.h"
+#include "Core/Config/MainSettings.h"
+#include "Core/Config/WiimoteSettings.h"
 #include "Core/ConfigLoaders/GameConfigLoader.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
@@ -45,10 +47,11 @@
 #include "Core/HW/DVD/DVDInterface.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/ProcessorInterface.h"
+#include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/HW/WiimoteReal/WiimoteReal.h"
-#include "Core/HotkeyManager.h"
 #include "Core/Host.h"
+#include "Core/HotkeyManager.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/State.h"
@@ -288,6 +291,37 @@ static std::string GetAnalyticValue(const std::string& key)
   return value;
 }
 
+#if defined(ENABLE_VR) && defined(HAS_VULKAN)
+// The settings offer the mapper above the list of controllers, whatever they are set to: a mapped
+// controller is made one that uses the mapping.
+static void UseMappedController(const VR::OpenXRUtilitySessionTarget& target)
+{
+  if (target.type == VR::OpenXRUtilitySessionTargetType::WiiRemote)
+  {
+    const auto& source = Config::GetInfoForWiimoteSource(target.port);
+    if (Config::Get(source) == WiimoteSource::OpenXR)
+      return;
+    Config::SetBaseOrCurrent(source, WiimoteSource::OpenXR);
+  }
+  else if (target.type == VR::OpenXRUtilitySessionTargetType::GameCubeController)
+  {
+    const auto& device = Config::GetInfoForSIDevice(target.port);
+    const SerialInterface::SIDevices type = Config::Get(device);
+    if (SerialInterface::SIDevice_IsGCController(type) &&
+        type != SerialInterface::SIDEVICE_WIIU_ADAPTER)
+    {
+      return;
+    }
+    Config::SetBaseOrCurrent(device, SerialInterface::SIDEVICE_GC_CONTROLLER);
+  }
+  else
+  {
+    return;
+  }
+  Config::Save();
+}
+#endif
+
 extern "C" {
 
 JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_UnPauseEmulation(JNIEnv*,
@@ -457,6 +491,7 @@ Java_org_dolphinemu_dolphinemu_NativeLibrary_ApplyOpenXRControllerMapper(JNIEnv*
   controller->LoadConfig(&pending.config);
   controller->UpdateReferences(g_controller_interface);
   config->SaveConfig();
+  UseMappedController(pending.target);
   s_openxr_mapper->MarkApplied();
   return JNI_TRUE;
 #else
