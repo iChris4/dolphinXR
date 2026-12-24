@@ -157,6 +157,8 @@ public:
   rc_client_t* GetClient();
   const Badge& GetGameBadge() const;
   const Badge& GetAchievementBadge(AchievementId id, bool locked) const;
+  // Whether a badge from the functions above only stands in for one that was not downloaded (yet).
+  bool IsDefaultBadge(const Badge& badge) const;
   const LeaderboardStatus* GetLeaderboardInfo(AchievementId leaderboard_id);
   RichPresence GetRichPresence() const;
   bool AreChallengesUpdated() const;

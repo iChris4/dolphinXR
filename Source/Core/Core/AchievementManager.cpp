@@ -650,6 +650,12 @@ const AchievementManager::Badge& AchievementManager::GetAchievementBadge(Achieve
              (locked ? m_default_locked_badge : m_default_unlocked_badge);
 }
 
+bool AchievementManager::IsDefaultBadge(const Badge& badge) const
+{
+  return &badge == &m_default_player_badge || &badge == &m_default_game_badge ||
+         &badge == &m_default_unlocked_badge || &badge == &m_default_locked_badge;
+}
+
 const AchievementManager::LeaderboardStatus*
 AchievementManager::GetLeaderboardInfo(AchievementManager::AchievementId leaderboard_id)
 {

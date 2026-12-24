@@ -68,6 +68,9 @@ std::unique_ptr<VRMenuTab> CreateControlsTab();
 std::unique_ptr<VRMenuTab> CreateAudioTab();
 std::unique_ptr<VRMenuTab> CreateSavestatesTab();
 std::unique_ptr<VRMenuTab> CreateStatsTab();
+#ifdef USE_RETRO_ACHIEVEMENTS
+std::unique_ptr<VRMenuTab> CreateAchievementsTab();
+#endif
 
 // "Save for This Game", at the right end of the line the sub-tabs' names are then drawn on: stores
 // the VR and graphics settings changed in the menu as the running game's own settings. Shared by

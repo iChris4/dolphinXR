@@ -54,6 +54,9 @@ VRMenu::VRMenu() : m_panel(CANVAS_WIDTH, CANVAS_HEIGHT)
   m_tabs.push_back(CreateControlsTab());
   m_tabs.push_back(CreateAudioTab());
   m_tabs.push_back(CreateSavestatesTab());
+#ifdef USE_RETRO_ACHIEVEMENTS
+  m_tabs.push_back(CreateAchievementsTab());
+#endif
   m_tabs.push_back(CreateStatsTab());
 }
 
