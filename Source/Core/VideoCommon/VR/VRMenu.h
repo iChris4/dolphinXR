@@ -71,6 +71,7 @@ private:
   // The armed pick's laser (DrawPick): previews while it rests, picks on a press.
   void FeedPick(const Common::VR::OpenXRInputSnapshot& snapshot);
   void DrawMenu(VRMenuContext& context);
+  void DrawHeadsetOSD(VideoCommon::OnScreenUI* osd);
   void DrawAlerts();
 
   ImGuiContext* m_context = nullptr;

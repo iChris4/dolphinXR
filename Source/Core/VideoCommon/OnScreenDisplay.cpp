@@ -51,7 +51,7 @@ struct Message
   bool should_discard = false;
   u32 color = 0;
   const VideoCommon::CustomTextureData::ArraySlice::Level* icon;
-  std::unique_ptr<AbstractTexture> texture;
+  std::shared_ptr<AbstractTexture> texture;
 };
 static std::multimap<MessageType, Message> s_messages;
 static std::mutex s_messages_mutex;
@@ -194,6 +194,25 @@ void ClearMessages()
 {
   std::lock_guard lock{s_messages_mutex};
   s_messages.clear();
+}
+
+std::vector<HeadsetMessage> GetHeadsetMessages()
+{
+  std::vector<HeadsetMessage> result;
+  if (!Config::Get(Config::MAIN_OSD_MESSAGES))
+    return result;
+  std::lock_guard lock{s_messages_mutex};
+  for (const auto& [type, msg] : s_messages)
+  {
+    if (!msg.should_discard && msg.TimeRemaining() > 0 && (!msg.text.empty() || msg.texture))
+      result.push_back({msg.text, msg.color, msg.texture,
+                        msg.icon && msg.texture ? msg.icon->width : 0,
+                        msg.icon && msg.texture ? msg.icon->height : 0});
+  }
+  // Keep the most recent messages visible when the OSD is busy.
+  if (result.size() > 7)
+    result.erase(result.begin(), result.end() - 7);
+  return result;
 }
 
 void SetObscuredPixelsLeft(int width)
