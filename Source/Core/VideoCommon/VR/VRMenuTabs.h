@@ -67,7 +67,6 @@ std::unique_ptr<VRMenuTab> CreateOverridesTab();
 std::unique_ptr<VRMenuTab> CreateControlsTab();
 std::unique_ptr<VRMenuTab> CreateAudioTab();
 std::unique_ptr<VRMenuTab> CreateSavestatesTab();
-std::unique_ptr<VRMenuTab> CreateStatsTab();
 #ifdef USE_RETRO_ACHIEVEMENTS
 std::unique_ptr<VRMenuTab> CreateAchievementsTab();
 #endif
@@ -77,11 +76,9 @@ std::unique_ptr<VRMenuTab> CreateAchievementsTab();
 // the VR and Graphics tabs.
 void DrawSaveForGameButton(VRMenuContext& context);
 
-// The rows that show what Dolphin shows over the game's window, over the virtual screen too
-// (VR::VRScreenOverlay): its messages, and the performance statistics. Turning one on also turns
-// on what it needs of the on-screen display's own settings.
+// The row that shows Dolphin's messages over the virtual screen too (VR::VRScreenOverlay). Turning
+// it on also turns on the on-screen display's own messages, which it needs.
 void DrawScreenMessagesRow();
-void DrawScreenStatisticsRow();
 }  // namespace VR
 
 #endif  // ENABLE_VR

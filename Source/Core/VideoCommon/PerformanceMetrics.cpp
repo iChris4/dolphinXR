@@ -151,151 +151,6 @@ void PerformanceMetrics::SetLatestFrameBufferSize(u32 width, u32 height)
   m_frame_buffer_size.store(FrameBufferSize{width, height}, std::memory_order_relaxed);
 }
 
-void PerformanceMetrics::DrawFrameTimesPlot(const ImVec2& size, float line_weight,
-                                            double* graph_max_time)
-{
-  static constexpr std::size_t num_ticks = 17;
-  static constexpr std::array<double, num_ticks> tick_marks = {0.0,
-                                                               1000.0 / 360.0,
-                                                               1000.0 / 240.0,
-                                                               1000.0 / 180.0,
-                                                               1000.0 / 120.0,
-                                                               1000.0 / 90.00,
-                                                               1000.0 / 59.94,
-                                                               1000.0 / 40.00,
-                                                               1000.0 / 29.97,
-                                                               1000.0 / 24.00,
-                                                               1000.0 / 20.00,
-                                                               1000.0 / 15.00,
-                                                               1000.0 / 10.00,
-                                                               1000.0 / 5.000,
-                                                               1000.0 / 2.000,
-                                                               1000.0,
-                                                               2000.0};
-
-  const DT vblank_time = m_vps_counter.GetDtAvg() + 2 * m_vps_counter.GetDtStd();
-  const DT frame_time = m_fps_counter.GetDtAvg() + 2 * m_fps_counter.GetDtStd();
-  const double target_max_time = DT_ms(vblank_time + frame_time).count();
-  const double a =
-      std::max(0.0, 1.0 - std::exp(-4.0 * (DT_s(m_fps_counter.GetLastRawDt()) /
-                                           DT_s(m_fps_counter.GetSampleWindow()))));
-
-  if (std::isfinite(*graph_max_time))
-    *graph_max_time += a * (target_max_time - *graph_max_time);
-  else
-    *graph_max_time = target_max_time;
-
-  const double total_frame_time =
-      DT_ms(std::max(m_fps_counter.GetSampleWindow(), m_vps_counter.GetSampleWindow())).count();
-
-  if (ImPlot::BeginPlot("PerformanceGraphs", size,
-                        ImPlotFlags_NoFrame | ImPlotFlags_NoTitle | ImPlotFlags_NoMenus |
-                            ImPlotFlags_NoInputs))
-  {
-    ImPlot::PushStyleColor(ImPlotCol_PlotBg, {0, 0, 0, 0});
-    ImPlot::PushStyleColor(ImPlotCol_LegendBg, {0, 0, 0, 0.2f});
-    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.f, 0.f));
-    ImPlot::PushStyleVar(ImPlotStyleVar_LineWeight, line_weight);
-    ImPlot::SetupAxes(nullptr, nullptr,
-                      ImPlotAxisFlags_Lock | ImPlotAxisFlags_Invert |
-                          ImPlotAxisFlags_NoDecorations | ImPlotAxisFlags_NoHighlight,
-                      ImPlotAxisFlags_Lock | ImPlotAxisFlags_Invert | ImPlotAxisFlags_NoLabel |
-                          ImPlotAxisFlags_NoHighlight);
-    ImPlot::SetupAxisFormat(ImAxis_Y1, "%.1f");
-    ImPlot::SetupAxisTicks(ImAxis_Y1, tick_marks.data(), num_ticks);
-    ImPlot::SetupAxesLimits(0, total_frame_time, 0, *graph_max_time, ImGuiCond_Always);
-    ImPlot::SetupLegend(ImPlotLocation_SouthEast, ImPlotLegendFlags_None);
-    m_vps_counter.ImPlotPlotLines("V-Blank (ms)");
-    m_fps_counter.ImPlotPlotLines("Frame (ms)");
-    if (ShowsInterpolatedFrames())
-      m_ifps_counter.ImPlotPlotLines("Interpolated (ms)");
-    ImPlot::EndPlot();
-    ImPlot::PopStyleVar(2);
-    ImPlot::PopStyleColor(2);
-  }
-}
-
-void PerformanceMetrics::DrawInterpolatedFrameStats(const ImVec4& color, bool rate, bool times)
-{
-  const bool shows = ShowsInterpolatedFrames();
-  if (rate)
-    ImGui::TextColored(color, "IFPS:%6.2lf", shows ? m_ifps_counter.GetHzAvg() : 0.0);
-  if (times)
-  {
-    ImGui::TextColored(color, "dt:%6.2lfms",
-                       shows ? DT_ms(m_ifps_counter.GetDtAvg()).count() : 0.0);
-    ImGui::TextColored(color, " ±:%6.2lfms",
-                       shows ? DT_ms(m_ifps_counter.GetDtStd()).count() : 0.0);
-  }
-}
-
-void PerformanceMetrics::DrawImGuiStatsPanel(float graph_height, float line_weight)
-{
-  m_vps_counter.UpdateStats();
-  m_fps_counter.UpdateStats();
-  m_ifps_counter.UpdateStats();
-
-  const double speed = GetSpeed();
-  float r = 0.0f, g = 1.0f, b = 1.0f;
-  if (g_ActiveConfig.bShowSpeedColors)
-  {
-    r = 1.0 - (speed - 0.8) / 0.2;
-    g = speed / 0.8;
-    b = (speed - 0.9) / 0.1;
-  }
-  const ImVec4 color(r, g, b, 1.0f);
-
-  ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.35f));
-  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetFontSize() * 0.5f);
-
-  // The frame time graph, with smaller tick numbers like the on-screen display.
-  if (ImGui::BeginChild("FrameTimes", ImVec2(-1.0f, graph_height)))
-  {
-    ImGui::PushFont(nullptr, ImGui::GetFontSize() * 0.75f);
-    DrawFrameTimesPlot(ImVec2(-1.0f, -1.0f), line_weight, &m_panel_graph_max_time);
-    ImGui::PopFont();
-  }
-  ImGui::EndChild();
-  ImGui::Spacing();
-
-  // VPS, FPS (and the interpolated frames' rate) and speed side by side, as on the on-screen
-  // display.
-  const bool interpolation = IsFrameInterpolationActive();
-  if (ImGui::BeginTable(interpolation ? "PerformanceStatsInterpolation" : "PerformanceStats",
-                        interpolation ? 4 : 3, ImGuiTableFlags_SizingStretchSame))
-  {
-    ImGui::TableNextColumn();
-    ImGui::TextColored(color, "VPS:%7.2lf", GetVPS());
-    ImGui::TextColored(color, "dt:%6.2lfms", DT_ms(m_vps_counter.GetDtAvg()).count());
-    ImGui::TextColored(color, " ±:%6.2lfms", DT_ms(m_vps_counter.GetDtStd()).count());
-
-    ImGui::TableNextColumn();
-    ImGui::TextColored(color, "FPS:%7.2lf", GetFPS());
-    ImGui::TextColored(color, "dt:%6.2lfms", DT_ms(m_fps_counter.GetDtAvg()).count());
-    ImGui::TextColored(color, " ±:%6.2lfms", DT_ms(m_fps_counter.GetDtStd()).count());
-    ImGui::TextColored(
-        color, "ofs:%5.1lfms",
-        DT_ms(m_frame_presentation_offset.load(std::memory_order_relaxed)).count());
-
-    if (interpolation)
-    {
-      ImGui::TableNextColumn();
-      DrawInterpolatedFrameStats(color, true, true);
-    }
-
-    ImGui::TableNextColumn();
-    ImGui::TextColored(color, "Speed:%4.0lf%%", 100.0 * speed);
-    ImGui::TextColored(color, "Max:%6.0lf%%", 100.0 * GetMaxSpeed());
-    const FrameBufferSize size = m_frame_buffer_size.load(std::memory_order_relaxed);
-    ImGui::TextColored(color, "XFB: %ux%u", size.width, size.height);
-
-    ImGui::EndTable();
-  }
-
-  ImGui::PopStyleVar();
-  ImGui::PopStyleColor();
-}
-
 bool PerformanceMetrics::HasImGuiStats()
 {
   return g_ActiveConfig.bShowGraphs || g_ActiveConfig.bShowSpeed || g_ActiveConfig.bShowFPS ||
@@ -398,10 +253,68 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale, StatsTarge
     ImGui::SetNextWindowBgAlpha(bg_alpha);
     if (ImGui::Begin("PerformanceGraphs", nullptr, graph_flags))
     {
+      static constexpr std::size_t num_ticks = 17;
+      static constexpr std::array<double, num_ticks> tick_marks = {0.0,
+                                                                   1000.0 / 360.0,
+                                                                   1000.0 / 240.0,
+                                                                   1000.0 / 180.0,
+                                                                   1000.0 / 120.0,
+                                                                   1000.0 / 90.00,
+                                                                   1000.0 / 59.94,
+                                                                   1000.0 / 40.00,
+                                                                   1000.0 / 29.97,
+                                                                   1000.0 / 24.00,
+                                                                   1000.0 / 20.00,
+                                                                   1000.0 / 15.00,
+                                                                   1000.0 / 10.00,
+                                                                   1000.0 / 5.000,
+                                                                   1000.0 / 2.000,
+                                                                   1000.0,
+                                                                   2000.0};
+
       clamp_window_position();
       window_y += ImGui::GetWindowHeight() + window_padding;
 
-      DrawFrameTimesPlot(ImVec2(-1.0, -1.0), 1.5f * backbuffer_scale, &layout.graph_max_time);
+      const DT vblank_time = m_vps_counter.GetDtAvg() + 2 * m_vps_counter.GetDtStd();
+      const DT frame_time = m_fps_counter.GetDtAvg() + 2 * m_fps_counter.GetDtStd();
+      const double target_max_time = DT_ms(vblank_time + frame_time).count();
+      const double a =
+          std::max(0.0, 1.0 - std::exp(-4.0 * (DT_s(m_fps_counter.GetLastRawDt()) /
+                                               DT_s(m_fps_counter.GetSampleWindow()))));
+
+      if (std::isfinite(layout.graph_max_time))
+        layout.graph_max_time += a * (target_max_time - layout.graph_max_time);
+      else
+        layout.graph_max_time = target_max_time;
+
+      const double total_frame_time =
+          DT_ms(std::max(m_fps_counter.GetSampleWindow(), m_vps_counter.GetSampleWindow())).count();
+
+      if (ImPlot::BeginPlot("PerformanceGraphs", ImVec2(-1.0, -1.0),
+                            ImPlotFlags_NoFrame | ImPlotFlags_NoTitle | ImPlotFlags_NoMenus |
+                                ImPlotFlags_NoInputs))
+      {
+        ImPlot::PushStyleColor(ImPlotCol_PlotBg, {0, 0, 0, 0});
+        ImPlot::PushStyleColor(ImPlotCol_LegendBg, {0, 0, 0, 0.2f});
+        ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.f, 0.f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_LineWeight, 1.5f * backbuffer_scale);
+        ImPlot::SetupAxes(nullptr, nullptr,
+                          ImPlotAxisFlags_Lock | ImPlotAxisFlags_Invert |
+                              ImPlotAxisFlags_NoDecorations | ImPlotAxisFlags_NoHighlight,
+                          ImPlotAxisFlags_Lock | ImPlotAxisFlags_Invert | ImPlotAxisFlags_NoLabel |
+                              ImPlotAxisFlags_NoHighlight);
+        ImPlot::SetupAxisFormat(ImAxis_Y1, "%.1f");
+        ImPlot::SetupAxisTicks(ImAxis_Y1, tick_marks.data(), num_ticks);
+        ImPlot::SetupAxesLimits(0, total_frame_time, 0, layout.graph_max_time, ImGuiCond_Always);
+        ImPlot::SetupLegend(ImPlotLocation_SouthEast, ImPlotLegendFlags_None);
+        m_vps_counter.ImPlotPlotLines("V-Blank (ms)");
+        m_fps_counter.ImPlotPlotLines("Frame (ms)");
+        if (ShowsInterpolatedFrames())
+          m_ifps_counter.ImPlotPlotLines("Interpolated (ms)");
+        ImPlot::EndPlot();
+        ImPlot::PopStyleVar(2);
+        ImPlot::PopStyleColor(2);
+      }
       ImGui::PopStyleVar();
     }
     ImGui::End();
@@ -443,8 +356,19 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale, StatsTarge
       else
         window_x -= ImGui::GetWindowWidth() + window_padding;
       clamp_window_position();
-      DrawInterpolatedFrameStats(ImVec4(r, g, b, 1.0f), g_ActiveConfig.bShowFPS,
-                                 g_ActiveConfig.bShowFTimes);
+      const bool shows = ShowsInterpolatedFrames();
+      if (g_ActiveConfig.bShowFPS)
+      {
+        ImGui::TextColored(ImVec4(r, g, b, 1.0f), "IFPS:%6.2lf",
+                           shows ? m_ifps_counter.GetHzAvg() : 0.0);
+      }
+      if (g_ActiveConfig.bShowFTimes)
+      {
+        ImGui::TextColored(ImVec4(r, g, b, 1.0f), "dt:%6.2lfms",
+                           shows ? DT_ms(m_ifps_counter.GetDtAvg()).count() : 0.0);
+        ImGui::TextColored(ImVec4(r, g, b, 1.0f), " ±:%6.2lfms",
+                           shows ? DT_ms(m_ifps_counter.GetDtStd()).count() : 0.0);
+      }
     }
     ImGui::End();
   }

@@ -15,6 +15,7 @@
 #include "Common/Config/Config.h"
 #include "Common/Config/Layer.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/ConfigLoaders/VRGameConfigLoader.h"
 #include "Core/ConfigManager.h"
 
@@ -231,8 +232,8 @@ private:
         "Frame Interpolation",
         "Gives every headset refresh a new image: the last game frame drawn again from the head "
         "pose of that refresh, with moving objects blended between the game's last two frames. "
-        "Costs one more drawing of the scene per refresh. The Stats tab displays its images per "
-        "second (IFPS). D3D12 and Vulkan (PC), without passthrough.",
+        "Costs one more drawing of the scene per refresh. The FPS statistic (Graphics > Stats) "
+        "also displays its images per second (IFPS). D3D12 and Vulkan (PC), without passthrough.",
         Config::GFX_VR_FRAME_INTERPOLATION, touched);
   }
 
@@ -479,7 +480,6 @@ private:
   {
     MenuWidgets::SectionHeader("Shown on the Screen");
     DrawScreenMessagesRow();
-    DrawScreenStatisticsRow();
   }
 
   static void DrawCamera(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)
@@ -710,6 +710,22 @@ void DrawSaveForGameButton(VRMenuContext& context)
       context.game_id);
   MenuWidgets::ItemTooltip(tooltip.c_str());
   ImGui::SetCursorPos(line);
+}
+
+void DrawScreenMessagesRow()
+{
+  bool shown = Config::Get(Config::GFX_VR_SHOW_MESSAGES) && Config::Get(Config::MAIN_OSD_MESSAGES);
+  if (!MenuWidgets::Checkbox("Messages on the Screen",
+                             "What Dolphin says while a game runs (saved states, achievements, "
+                             "warnings), for a few seconds at the top left of the virtual screen, "
+                             "as in the game's window on the desktop.",
+                             &shown))
+  {
+    return;
+  }
+  Config::SetBaseOrCurrent(Config::GFX_VR_SHOW_MESSAGES, shown);
+  if (shown)
+    Config::SetBaseOrCurrent(Config::MAIN_OSD_MESSAGES, true);
 }
 
 std::unique_ptr<VRMenuTab> CreateVRSettingsTab()

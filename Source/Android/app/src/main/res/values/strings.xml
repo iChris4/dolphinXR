@@ -891,7 +891,7 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="quest_show_mirror_surface">Show 2D mirror surface</string>
     <string name="quest_show_mirror_surface_description">Keeps the Android surface visible while OpenXR is active for debugging and capture.</string>
     <string name="quest_show_perf_hud">Show FPS</string>
-    <string name="quest_show_perf_hud_description">Shows the frame rate at the top right of the virtual screen, if \"Statistics on the Virtual Screen\" is on. The in-game VR menu\'s Stats tab offers more statistics.</string>
+    <string name="quest_show_perf_hud_description">Shows the frame rate at the top right of the virtual screen, if \"Statistics on the Virtual Screen\" is on. The in-game VR menu offers more statistics (Graphics &gt; Stats).</string>
     <string name="quest_detect_skybox">Detect Skybox</string>
     <string name="quest_detect_skybox_description">Treats objects drawn at the camera origin as skyboxes and locks them to head rotation only, so the sky renders at infinity instead of appearing too close. Disable if it incorrectly affects non-sky geometry.</string>
     <string name="quest_skip_background_fill">Skip Background Fill</string>
@@ -923,7 +923,7 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="quest_show_messages">Messages on the Virtual Screen</string>
     <string name="quest_show_messages_description">Shows what Dolphin says while a game runs (saved states, achievements, warnings) at the top left of the virtual screen for a few seconds. Needs Interface &gt; Show On-Screen Display Messages.</string>
     <string name="quest_show_performance">Statistics on the Virtual Screen</string>
-    <string name="quest_show_performance_description">Shows the performance statistics that are turned on (frame rate, speed, graphs) at the top right of the virtual screen. The in-game VR menu\'s Stats tab turns them on and off while playing.</string>
+    <string name="quest_show_performance_description">Shows the performance statistics that are turned on (frame rate, speed, graphs) at the top right of the virtual screen. The in-game VR menu turns them on and off while playing (Graphics &gt; Stats).</string>
     <string name="quest_exact_screen_depth">Exact Screen Depth</string>
     <string name="quest_exact_screen_depth_description">Writes the game\'s original depth values on the 2D Virtual Screen, eliminating Z-fighting between menu elements.</string>
     <string name="quest_auto_native_efb_effects">Auto-Exclude EFB Effects</string>

@@ -57,7 +57,6 @@ VRMenu::VRMenu() : m_panel(CANVAS_WIDTH, CANVAS_HEIGHT)
 #ifdef USE_RETRO_ACHIEVEMENTS
   m_tabs.push_back(CreateAchievementsTab());
 #endif
-  m_tabs.push_back(CreateStatsTab());
 }
 
 // The owner holds the OSD's ImGui lock here (VRImGuiContext).

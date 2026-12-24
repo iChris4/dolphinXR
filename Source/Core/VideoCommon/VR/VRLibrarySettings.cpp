@@ -258,8 +258,8 @@ private:
   }
 };
 
-// The desktop's Interface and On-Screen Display pages, without what only changes the look of its
-// windows.
+// The desktop's Interface page, without what only changes the look of its windows, and the messages
+// of its On-Screen Display page. The statistics of that one are on the Graphics tab.
 class InterfaceTab final : public VRMenuTab
 {
 public:
@@ -290,20 +290,10 @@ public:
 
     SectionHeader("Shown Over the Game");
     DrawScreenMessagesRow();
-    DrawScreenStatisticsRow();
-    constexpr char STATISTIC[] =
-        "At the top right of the game's window on the desktop, and of the virtual screen with "
-        "Statistics on the Screen.";
     Checkbox("Messages in the Window",
              "What Dolphin says while a game runs, for a few seconds, in the game's window on the "
              "desktop. Messages on the Screen needs it too.",
              Config::MAIN_OSD_MESSAGES, touched);
-    Checkbox("FPS", STATISTIC, Config::GFX_SHOW_FPS, touched);
-    Checkbox("VPS", STATISTIC, Config::GFX_SHOW_VPS, touched);
-    Checkbox("% Speed", STATISTIC, Config::GFX_SHOW_SPEED, touched);
-    Checkbox("Frame Times", STATISTIC, Config::GFX_SHOW_FTIMES, touched);
-    Checkbox("VBlank Times", STATISTIC, Config::GFX_SHOW_VTIMES, touched);
-    Checkbox("Performance Graphs", STATISTIC, Config::GFX_SHOW_GRAPHS, touched);
   }
 };
 

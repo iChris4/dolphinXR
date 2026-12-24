@@ -342,8 +342,7 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
          "Costs one more drawing of the scene per headset refresh. When the GPU cannot keep up, "
          "or a frame cannot be drawn again (pixels the game writes with the CPU, bounding box), "
          "the headset shows the game's frames as without this option.<br><br>"
-         "Show FPS and the VR menu's Stats tab also display the images it shows per second "
-         "(IFPS).<br><br>"
+         "Show FPS also displays the images it shows per second (IFPS).<br><br>"
          "D3D12 and Vulkan (PC), without passthrough. Can be toggled while a game is running."));
   framerate_layout->addWidget(m_frame_interpolation, 4, 1, 1, 2);
 
@@ -801,7 +800,7 @@ void VRPane::AddDescriptions()
   static constexpr char TR_SHOW_PERFORMANCE_DESCRIPTION[] = QT_TR_NOOP(
       "Shows the performance statistics chosen in the On-Screen Display settings in the headset "
       "too: at the top right of the virtual screen (or of the flat screen), as in the game's "
-      "window. The in-game VR menu's Stats tab can turn them on and off while playing."
+      "window. The in-game VR menu can turn them on and off while playing (Graphics &gt; Stats)."
       "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static constexpr char TR_DONT_CLEAR_SCREEN_DESCRIPTION[] = QT_TR_NOOP(
       "Prevents clearing the VR eye framebuffers before rendering each frame."

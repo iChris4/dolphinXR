@@ -1,6 +1,7 @@
 // Copyright 2026 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -52,6 +53,45 @@ constexpr std::array<std::pair<int, const char*>, 3> TEXTURE_CACHE_ACCURACY{{
     {128, "Fast (Default)"},
 }};
 
+// The on-screen display's statistics, with their names on the desktop (On-Screen Display).
+struct Statistic
+{
+  const char* name;
+  const char* tooltip;
+  const Config::Info<bool>& info;
+};
+
+const std::array<Statistic, 7>& GetStatistics()
+{
+  static const std::array<Statistic, 7> s_statistics{{
+      {"FPS",
+       "The frames the game draws per second. With Frame Interpolation, also the images it shows "
+       "per second (IFPS).",
+       Config::GFX_SHOW_FPS},
+      {"VPS", "How often per second the console's video signal starts a new picture.",
+       Config::GFX_SHOW_VPS},
+      {"% Speed", "The emulation's speed: 100% is the console's.", Config::GFX_SHOW_SPEED},
+      {"Graphs", "The times of the last frames as a graph.", Config::GFX_SHOW_GRAPHS},
+      {"Frame Times", "The average time between two frames, and how much it varies.",
+       Config::GFX_SHOW_FTIMES},
+      {"VBlank Times",
+       "The average time between two pictures of the console's video signal, and how much it "
+       "varies.",
+       Config::GFX_SHOW_VTIMES},
+      {"Resolution", "The size of the frames the game sends to the screen.",
+       Config::GFX_SHOW_INTERNAL_RESOLUTION},
+  }};
+  return s_statistics;
+}
+
+bool AreStatisticsOnScreen()
+{
+  return Config::Get(Config::GFX_VR_SHOW_PERFORMANCE) &&
+         std::ranges::any_of(GetStatistics(), [](const Statistic& statistic) {
+           return Config::Get(statistic.info);
+         });
+}
+
 // The graphics settings of the desktop and Android apps that Dolphin applies while a game runs
 // and that still mean something in VR (the stereo projection, aspect ratio and widescreen hack
 // are VR's own). The library also has those a game reads as it starts, on a page of their own.
@@ -86,6 +126,11 @@ public:
       DrawShaderCompilation(touched);
       DrawTextureCache(touched);
       DrawOther(context, touched);
+      MenuWidgets::EndPage();
+    }
+    if (MenuWidgets::BeginPage("Stats"))
+    {
+      DrawStatistics();
       MenuWidgets::EndPage();
     }
     ImGui::EndTabBar();
@@ -325,6 +370,32 @@ private:
     }
     MenuWidgets::Checkbox("Save Texture Cache to State", nullptr,
                           Config::GFX_SAVE_TEXTURE_CACHE_TO_STATE, touched);
+  }
+
+  // The performance statistics VR::VRScreenOverlay shows over the virtual screen. They are the
+  // player's choice, not a game's: "Save for This Game" leaves them out.
+  static void DrawStatistics()
+  {
+    bool shown = AreStatisticsOnScreen();
+    if (MenuWidgets::Checkbox("Statistics on the Screen",
+                              "The performance statistics at the top right of the virtual screen "
+                              "while you play, as in the game's window on the desktop.",
+                              &shown))
+    {
+      Config::SetBaseOrCurrent(Config::GFX_VR_SHOW_PERFORMANCE, shown);
+      if (shown && !AreStatisticsOnScreen())
+      {
+        // None chosen yet.
+        Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, true);
+        Config::SetBaseOrCurrent(Config::GFX_SHOW_GRAPHS, true);
+      }
+    }
+
+    MenuWidgets::SectionHeader("Shown Statistics");
+    ImGui::BeginDisabled(!AreStatisticsOnScreen());
+    for (const Statistic& statistic : GetStatistics())
+      MenuWidgets::Checkbox(statistic.name, statistic.tooltip, statistic.info, nullptr);
+    ImGui::EndDisabled();
   }
 };
 }  // namespace

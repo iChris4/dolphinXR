@@ -11,9 +11,6 @@
 #include "Common/HookableEvent.h"
 #include "VideoCommon/PerformanceTracker.h"
 
-struct ImVec2;
-struct ImVec4;
-
 namespace Core
 {
 class System;
@@ -68,17 +65,10 @@ public:
   void DrawImGuiStats(const float backbuffer_scale, StatsTarget target = StatsTarget::Window);
   // Whether DrawImGuiStats has anything to draw with the current settings.
   static bool HasImGuiStats();
-  // The same statistics laid out in the current ImGui window, all of them regardless of the
-  // on-screen display settings (the in-game VR menu's Stats tab).
-  void DrawImGuiStatsPanel(float graph_height, float line_weight);
 
 private:
-  // The frame time graph. `graph_max_time` is the smoothed top of the time axis, kept per caller.
-  void DrawFrameTimesPlot(const ImVec2& size, float line_weight, double* graph_max_time);
   // Whether frame interpolation showed an image in the last half second.
   bool ShowsInterpolatedFrames() const;
-  // The interpolated frames' rate (IFPS) and their time between images, in the current window.
-  void DrawInterpolatedFrameStats(const ImVec4& color, bool rate, bool times);
 
   struct FrameBufferSize
   {
@@ -102,7 +92,6 @@ private:
     double graph_max_time = 0.0;
   };
   std::array<StatsLayout, 2> m_stats_layouts;  // By StatsTarget.
-  double m_panel_graph_max_time = 0.0;
 
   std::atomic<double> m_speed{};
   std::atomic<double> m_max_speed{};
