@@ -8,11 +8,8 @@
 #include <optional>
 
 #include <fmt/format.h>
-#include <implot.h>
 
-#include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
-#include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
 #include "Common/Timer.h"
@@ -39,31 +36,6 @@ constexpr float PANEL_WIDTH_METERS = 1.2f;
 constexpr float PANEL_DISTANCE_METERS = 1.25f;
 constexpr float PANEL_VERTICAL_OFFSET_METERS = -0.12f;
 
-// Makes `context` (and `implot_context`) current for the scope and restores the previous ones.
-// The current-context pointers are process-wide, so the caller holds the OSD's ImGui lock.
-class ScopedImGuiContext
-{
-public:
-  ScopedImGuiContext(ImGuiContext* context, ImPlotContext* implot_context)
-      : m_previous(ImGui::GetCurrentContext()), m_previous_implot(ImPlot::GetCurrentContext())
-  {
-    ImGui::SetCurrentContext(context);
-    ImPlot::SetCurrentContext(implot_context);
-  }
-  ~ScopedImGuiContext()
-  {
-    ImGui::SetCurrentContext(m_previous);
-    ImPlot::SetCurrentContext(m_previous_implot);
-  }
-
-  ScopedImGuiContext(const ScopedImGuiContext&) = delete;
-  ScopedImGuiContext& operator=(const ScopedImGuiContext&) = delete;
-
-private:
-  ImGuiContext* m_previous;
-  ImPlotContext* m_previous_implot;
-};
-
 size_t DefaultPointerHand()
 {
   const bool left_handed =
@@ -85,43 +57,20 @@ VRMenu::VRMenu() : m_panel(CANVAS_WIDTH, CANVAS_HEIGHT)
   m_tabs.push_back(CreateStatsTab());
 }
 
-VRMenu::~VRMenu()
-{
-  // The owner holds the OSD's ImGui lock here. DestroyContext switches to the context it
-  // destroys and back, so it leaves the OSD context current. ImPlot's only resets the current
-  // context when it is the one destroyed, which ours never is outside OnPresent.
-  if (m_implot_context)
-    ImPlot::DestroyContext(m_implot_context);
-  if (m_context)
-    ImGui::DestroyContext(m_context);
-}
+// The owner holds the OSD's ImGui lock here (VRImGuiContext).
+VRMenu::~VRMenu() = default;
 
 bool VRMenu::InitializeContext()
 {
-  // Must be called with m_context current-to-be: CreateContext does not switch when another
-  // context is current, so switch explicitly.
-  m_context = ImGui::CreateContext();
-  if (!m_context)
+  if (!m_context.Create())
     return false;
-  ImGui::SetCurrentContext(m_context);
-  m_implot_context = ImPlot::CreateContext();
-  ImPlot::SetCurrentContext(m_implot_context);
 
   ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = nullptr;
-  io.LogFilename = nullptr;
-  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
   // The canvas, then the laser beams' texture strips (VR::Laser) and the grab bar's texture
   // (VR::PanelHandle) beside it.
   io.DisplaySize = {static_cast<float>(m_panel.GetImageWidth()), static_cast<float>(CANVAS_HEIGHT)};
   // A laser pointer wobbles: be generous before a press turns into a drag.
   io.MouseDragThreshold = 12.0f;
-
-  std::string font_path = File::GetUserPath(D_LOAD_IDX) + "OSD_Font.ttf";
-  if (!File::Exists(font_path))
-    font_path = File::GetSysDirectory() + DIR_SEP + RESOURCES_DIR + DIR_SEP + "OSD_Font.ttf";
-  if (!File::Exists(font_path) || !io.Fonts->AddFontFromFileTTF(font_path.c_str()))
-    io.Fonts->AddFontDefault();
 
   MenuWidgets::SetStyle(&ImGui::GetStyle());
   // ImGuiRenderer samples textures without filtering, which breaks the outlines that ImGui would
@@ -353,8 +302,8 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
     return;
 
   IOpenXRSwapchain* swapchain = manager->GetSwapchain();
-  if (swapchain->GetMenuSwapchain() == XR_NULL_HANDLE &&
-      !swapchain->CreateMenuSwapchain(m_panel.GetImageWidth(), CANVAS_HEIGHT))
+  if (swapchain->GetPanelSwapchain(UIPanel::Menu) == XR_NULL_HANDLE &&
+      !swapchain->CreatePanelSwapchain(UIPanel::Menu, m_panel.GetImageWidth(), CANVAS_HEIGHT))
   {
     ERROR_LOG_FMT(OPENXR, "VRMenu: could not create the menu swapchain; the menu is unavailable");
     m_swapchain_failed = true;
@@ -366,8 +315,8 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
 
   std::unique_lock<std::mutex> imgui_lock =
       osd ? osd->GetImGuiLock() : std::unique_lock<std::mutex>(m_fallback_imgui_mutex);
-  ScopedImGuiContext context_scope(m_context, m_implot_context);
-  if (!m_context && !InitializeContext())
+  const VRImGuiContext::Scope context_scope(m_context);
+  if (!m_context.IsCreated() && !InitializeContext())
   {
     ERROR_LOG_FMT(OPENXR, "VRMenu: ImGui initialization failed; the menu is unavailable");
     m_context_failed = true;
@@ -401,26 +350,30 @@ void VRMenu::OnPresent(VideoCommon::OnScreenUI* osd)
   m_renderer.UpdateTextures(draw_data);
 
   AbstractFramebuffer* saved_framebuffer = g_gfx->GetCurrentFramebuffer();
-  AbstractFramebuffer* framebuffer = swapchain->AcquireMenuFramebuffer();
+  AbstractFramebuffer* framebuffer = swapchain->AcquirePanelFramebuffer(UIPanel::Menu);
   if (!framebuffer)
     return;
   g_gfx->SetAndClearFramebuffer(framebuffer, {0.0f, 0.0f, 0.0f, 0.0f});
   m_renderer.RenderDrawData(draw_data, framebuffer->GetWidth(), framebuffer->GetHeight(),
                             {.format = framebuffer->GetColorFormat(), .write_alpha = true});
-  const bool released = swapchain->ReleaseMenuTexture();
+  const bool released = swapchain->ReleasePanelTexture(UIPanel::Menu);
   if (saved_framebuffer)
     g_gfx->SetFramebuffer(saved_framebuffer);
 
   if (released)
   {
+    const XrSwapchain image = swapchain->GetPanelSwapchain(UIPanel::Menu);
     OpenXRManager::MenuLayerDesc layer{
         m_panel.GetPose(),
         m_panel.GetSize(),
-        swapchain->GetMenuSwapchain(),
+        image,
         {static_cast<int32_t>(CANVAS_WIDTH), static_cast<int32_t>(CANVAS_HEIGHT)}};
-    layer.handle = m_panel.MakeHandleLayer(*manager, swapchain->GetMenuSwapchain());
-    layer.beam_count = m_panel.MakeBeamLayers(*manager, snapshot, swapchain->GetMenuSwapchain(),
-                                              m_pick_hand, GetPickLength(), &layer.beams);
+    XrCompositionLayerQuad handle = m_panel.MakeHandleLayer(*manager, image);
+    handle.subImage.imageRect =
+        swapchain->GetImageRect(handle.subImage.imageRect, static_cast<int32_t>(CANVAS_HEIGHT));
+    layer.handle = handle;
+    layer.beam_count = m_panel.MakeBeamLayers(*manager, snapshot, image, m_pick_hand,
+                                              GetPickLength(), &layer.beams);
     manager->SetMenuLayer(layer, m_open_serial);
   }
 }

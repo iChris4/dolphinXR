@@ -288,20 +288,22 @@ public:
              "Counts the time you play each game, for the desktop's list of games.",
              Config::MAIN_TIME_TRACKING, touched);
 
-    SectionHeader("Shown in the Desktop's Game Window");
-    constexpr char DESKTOP_ONLY[] =
-        "In the game's window on the desktop. In the headset, the in-game menu's Stats tab shows "
-        "these numbers.";
-    Checkbox("Messages",
+    SectionHeader("Shown Over the Game");
+    DrawScreenMessagesRow();
+    DrawScreenStatisticsRow();
+    constexpr char STATISTIC[] =
+        "At the top right of the game's window on the desktop, and of the virtual screen with "
+        "Statistics on the Screen.";
+    Checkbox("Messages in the Window",
              "What Dolphin says while a game runs, for a few seconds, in the game's window on the "
-             "desktop.",
+             "desktop. Messages on the Screen needs it too.",
              Config::MAIN_OSD_MESSAGES, touched);
-    Checkbox("FPS", DESKTOP_ONLY, Config::GFX_SHOW_FPS, touched);
-    Checkbox("VPS", DESKTOP_ONLY, Config::GFX_SHOW_VPS, touched);
-    Checkbox("% Speed", DESKTOP_ONLY, Config::GFX_SHOW_SPEED, touched);
-    Checkbox("Frame Times", DESKTOP_ONLY, Config::GFX_SHOW_FTIMES, touched);
-    Checkbox("VBlank Times", DESKTOP_ONLY, Config::GFX_SHOW_VTIMES, touched);
-    Checkbox("Performance Graphs", DESKTOP_ONLY, Config::GFX_SHOW_GRAPHS, touched);
+    Checkbox("FPS", STATISTIC, Config::GFX_SHOW_FPS, touched);
+    Checkbox("VPS", STATISTIC, Config::GFX_SHOW_VPS, touched);
+    Checkbox("% Speed", STATISTIC, Config::GFX_SHOW_SPEED, touched);
+    Checkbox("Frame Times", STATISTIC, Config::GFX_SHOW_FTIMES, touched);
+    Checkbox("VBlank Times", STATISTIC, Config::GFX_SHOW_VTIMES, touched);
+    Checkbox("Performance Graphs", STATISTIC, Config::GFX_SHOW_GRAPHS, touched);
   }
 };
 

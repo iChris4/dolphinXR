@@ -23,6 +23,7 @@ enum class DolphinKey;
 namespace VR
 {
 class VRMenu;
+class VRScreenOverlay;
 struct XREyeView;
 }  // namespace VR
 #endif
@@ -286,6 +287,7 @@ private:
   double m_openxr_timing_locate_ms = 0.0;
   // In-game VR settings menu, created with the first VR present.
   std::unique_ptr<VR::VRMenu> m_vr_menu;
+  std::unique_ptr<VR::VRScreenOverlay> m_vr_screen_overlay;
   // Live eye resolution changes (GFX_VR_RESOLUTION_SCALE): applied once the value has been
   // stable for a moment, since the desktop slider writes every step while it is dragged.
   void UpdateEyeResolutionScale();

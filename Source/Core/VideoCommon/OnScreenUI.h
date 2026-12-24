@@ -49,8 +49,19 @@ public:
   bool RecompileImGuiPipeline();
 
   void SetScale(float backbuffer_scale);
+  // Gives the current ImGui context the on-screen display's look at this scale. Other pictures
+  // that repeat the on-screen display use it too (VR::VRScreenOverlay).
+  static void SetContextScale(float scale);
 
   void Finalize();
+
+  // The RetroAchievements challenges and leaderboards in progress, at the bottom right of the
+  // current ImGui context's display. With the ImGui lock held, on the video thread.
+  void DrawChallengesAndLeaderboards();
+  // Counts up when the pictures of the challenges change.
+  u32 GetChallengeTexturesSerial() const { return m_challenge_textures_serial; }
+  // Whether there may be any to draw.
+  static bool HasChallengesOrLeaderboards();
 
   // Receive keyboard and mouse from QT
   void SetKeyMap(const DolphinKeyMap& key_map);
@@ -60,7 +71,6 @@ public:
 
 private:
   void DrawDebugText();
-  void DrawChallengesAndLeaderboards();
 
   // ImGui resources.
   ImGuiRenderer m_renderer;
@@ -72,6 +82,7 @@ private:
   u32 m_backbuffer_height = 1;
   float m_backbuffer_scale = 1.0;
 
+  u32 m_challenge_textures_serial = 0;
 #ifdef USE_RETRO_ACHIEVEMENTS
   std::map<int, std::unique_ptr<AbstractTexture>, std::less<>> m_challenge_texture_map;
 #endif  // USE_RETRO_ACHIEVEMENTS

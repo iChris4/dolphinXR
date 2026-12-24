@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <deque>
 
@@ -58,7 +59,15 @@ public:
   void SetLatestFrameBufferSize(u32 width, u32 height);
 
   // ImGui Functions
-  void DrawImGuiStats(const float backbuffer_scale);
+  // The pictures the statistics are drawn in. Each keeps its own layout between its frames.
+  enum class StatsTarget
+  {
+    Window,   // The render window.
+    Headset,  // The overlay on the virtual screen in VR. Its windows cannot be moved.
+  };
+  void DrawImGuiStats(const float backbuffer_scale, StatsTarget target = StatsTarget::Window);
+  // Whether DrawImGuiStats has anything to draw with the current settings.
+  static bool HasImGuiStats();
   // The same statistics laid out in the current ImGui window, all of them regardless of the
   // on-screen display settings (the in-game VR menu's Stats tab).
   void DrawImGuiStatsPanel(float graph_height, float line_weight);
@@ -86,7 +95,13 @@ private:
   std::atomic<bool> m_frame_interpolation_active{false};
   std::atomic<TimePoint> m_last_interpolated_frame{};
 
-  double m_graph_max_time = 0.0;
+  struct StatsLayout
+  {
+    float display_width = -1.0f;
+    float display_height = -1.0f;
+    double graph_max_time = 0.0;
+  };
+  std::array<StatsLayout, 2> m_stats_layouts;  // By StatsTarget.
   double m_panel_graph_max_time = 0.0;
 
   std::atomic<double> m_speed{};

@@ -37,6 +37,7 @@
 #include "VideoCommon/VR/OpenXRManager.h"
 #include "VideoCommon/VR/VRFrameRegion.h"
 #include "VideoCommon/VR/VRMenu.h"
+#include "VideoCommon/VR/VRScreenOverlay.h"
 #include "VideoCommon/VR/VRVideoRecorder.h"
 #endif
 
@@ -127,14 +128,15 @@ Presenter::~Presenter()
   g_controller_interface.SetAspectRatioAdjustment(1);
 
 #ifdef ENABLE_VR
-  // The menu destroys its ImGui context, which briefly switches ImGui's process-wide current
-  // context: hold the OSD's ImGui lock like every other context switch does.
-  if (m_vr_menu)
+  // The menu and the overlay destroy their ImGui contexts, which briefly switches ImGui's
+  // process-wide current context: hold the OSD's ImGui lock like every other context switch does.
+  if (m_vr_menu || m_vr_screen_overlay)
   {
     std::unique_lock<std::mutex> imgui_lock;
     if (m_onscreen_ui)
       imgui_lock = m_onscreen_ui->GetImGuiLock();
     m_vr_menu.reset();
+    m_vr_screen_overlay.reset();
   }
 #endif
 }
@@ -1579,6 +1581,13 @@ void Presenter::Present(PresentInfo* present_info)
     if (!m_vr_menu)
       m_vr_menu = std::make_unique<VR::VRMenu>();
     m_vr_menu->OnPresent(m_onscreen_ui.get());
+
+    // What the on-screen display shows over the window, over the virtual screen. Mono frames in a
+    // stereo session show on the flat panel (SubmitOpenXRFrameFromCurrentSource).
+    if (!m_vr_screen_overlay)
+      m_vr_screen_overlay = std::make_unique<VR::VRScreenOverlay>();
+    m_vr_screen_overlay->OnPresent(
+        m_onscreen_ui.get(), IsOpenXRFlat() || m_openxr_mono_frames >= m_openxr_mono_frames_needed);
   }
 #endif
   const bool backbuffer_bound =

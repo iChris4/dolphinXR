@@ -117,11 +117,14 @@ public:
     return {sc.swapchain, sc.width, sc.height};
   }
 
-  // In-game VR menu panel.
-  bool CreateMenuSwapchain(uint32_t width, uint32_t height) override;
-  XrSwapchain GetMenuSwapchain() const override { return m_menu_swapchain.swapchain; }
-  AbstractFramebuffer* AcquireMenuFramebuffer() override;
-  bool ReleaseMenuTexture() override;
+  // Panels of Dolphin's own UI.
+  bool CreatePanelSwapchain(VR::UIPanel panel, uint32_t width, uint32_t height) override;
+  XrSwapchain GetPanelSwapchain(VR::UIPanel panel) const override
+  {
+    return GetPanel(panel).swapchain.swapchain;
+  }
+  AbstractFramebuffer* AcquirePanelFramebuffer(VR::UIPanel panel) override;
+  bool ReleasePanelTexture(VR::UIPanel panel) override;
 
   // Live eye resolution change.
   bool RecreateEyeSwapchains(u64 retiring_generation) override;
@@ -151,9 +154,19 @@ private:
   std::array<XREyeSwapchain, 2> m_eye_swapchains{};
   int64_t m_swapchain_format = 0;
 
-  XREyeSwapchain m_menu_swapchain;
-  uint32_t m_menu_image_index = 0;
-  bool m_menu_image_acquired = false;
+  // The swapchain of one VR::UIPanel, created when the panel is first shown.
+  struct PanelSwapchain
+  {
+    XREyeSwapchain swapchain;
+    uint32_t image_index = 0;
+    bool image_acquired = false;
+  };
+  PanelSwapchain& GetPanel(VR::UIPanel panel) { return m_panels[static_cast<size_t>(panel)]; }
+  const PanelSwapchain& GetPanel(VR::UIPanel panel) const
+  {
+    return m_panels[static_cast<size_t>(panel)];
+  }
+  std::array<PanelSwapchain, VR::NUM_UI_PANELS> m_panels{};
 
   // Eye swapchains replaced by a resolution change. Once the compositor is done with them
   // (swapchain generation) our wrappers are dropped; the runtime swapchains are destroyed once

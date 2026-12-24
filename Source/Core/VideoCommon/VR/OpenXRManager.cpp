@@ -1242,6 +1242,7 @@ void OpenXRManager::SetSwapchain(IOpenXRSwapchain* swapchain)
     // Stop before the backend destroys the swapchains: the pacing thread's heartbeat
     // layers reference swapchain handles, and EndFrame takes the graphics queue lock.
     StopFrameThread();
+    HideScreenOverlay();
     m_swapchain = nullptr;
     // XFB pose stamps hold poses in the (possibly outgoing) session's reference space.
     m_xfb_pose_stamps = {};
@@ -1420,6 +1421,11 @@ void OpenXRManager::DestroySession()
   {
     xrDestroySpace(m_reference_space);
     m_reference_space = XR_NULL_HANDLE;
+  }
+  if (m_view_space != XR_NULL_HANDLE)
+  {
+    xrDestroySpace(m_view_space);
+    m_view_space = XR_NULL_HANDLE;
   }
 
   if (m_session != XR_NULL_HANDLE)
@@ -2672,6 +2678,97 @@ void OpenXRManager::HideMenuLayer()
   m_menu_layer_serial = 0;
 }
 
+OpenXRManager::ScreenPlacement OpenXRManager::GetScreenPlacement(bool flat_panel) const
+{
+  const float height = g_ActiveConfig.vr_screen_size;
+  if (flat_panel)
+  {
+    const float panel_aspect = m_flat_screen_aspect.load(std::memory_order_relaxed);
+    return {GetFlatScreenPose(),
+            {height * (panel_aspect > 0.0f ? panel_aspect : 16.0f / 9.0f), height},
+            ScreenAnchor::World};
+  }
+
+  // The virtual screen of the stereo frames is always 16:9 (GeometryShaderManager's vr_screen).
+  ScreenPlacement placement{
+      GetVirtualScreenPose(m_game_camera_pitch.load(std::memory_order_relaxed)),
+      {height * (16.0f / 9.0f), height},
+      ScreenAnchor::World};
+  const OpenXRTrackingMode mode = g_ActiveConfig.vr_tracking_mode;
+  if (mode == OpenXRTrackingMode::Full6DoF || m_view_space == XR_NULL_HANDLE)
+    return placement;
+
+  // The screen goes with the head: placed when the frame is submitted, as the compositor moves
+  // the game's images then.
+  placement.anchor =
+      mode == OpenXRTrackingMode::None ? ScreenAnchor::Head : ScreenAnchor::HeadPosition;
+  placement.pose.position.x -=
+      0.5f * (m_eye_views[0].pose.position.x + m_eye_views[1].pose.position.x);
+  placement.pose.position.y -=
+      0.5f * (m_eye_views[0].pose.position.y + m_eye_views[1].pose.position.y);
+  placement.pose.position.z -=
+      0.5f * (m_eye_views[0].pose.position.z + m_eye_views[1].pose.position.z);
+  return placement;
+}
+
+void OpenXRManager::SetScreenOverlay(const ScreenOverlay& overlay)
+{
+  std::lock_guard lock(m_screen_overlay_mutex);
+  m_screen_overlay = overlay;
+}
+
+void OpenXRManager::HideScreenOverlay()
+{
+  std::lock_guard lock(m_screen_overlay_mutex);
+  m_screen_overlay.quad_count = 0;
+}
+
+uint32_t OpenXRManager::BuildScreenOverlayLayers(
+    XrTime display_time, std::array<XrCompositionLayerQuad, MAX_SCREEN_OVERLAY_QUADS>* layers)
+{
+  std::lock_guard lock(m_screen_overlay_mutex);
+  const ScreenOverlay& overlay = m_screen_overlay;
+  if (overlay.quad_count == 0 || overlay.swapchain == XR_NULL_HANDLE)
+    return 0;
+
+  XrPosef screen = overlay.placement.pose;
+  if (overlay.placement.anchor == ScreenAnchor::HeadPosition)
+  {
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    if (XR_SUCCEEDED(xrLocateSpace(m_view_space, m_reference_space, display_time, &location)) &&
+        (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0)
+    {
+      m_screen_overlay_head = location.pose.position;
+    }
+    screen.position.x += m_screen_overlay_head.x;
+    screen.position.y += m_screen_overlay_head.y;
+    screen.position.z += m_screen_overlay_head.z;
+  }
+
+  const uint32_t count =
+      std::min(overlay.quad_count, static_cast<uint32_t>(MAX_SCREEN_OVERLAY_QUADS));
+  for (uint32_t i = 0; i < count; ++i)
+  {
+    const ScreenOverlayQuad& quad = overlay.quads[i];
+    XrCompositionLayerQuad& layer = (*layers)[i];
+    layer = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    // Drawn with premultiplied alpha, like the menu.
+    layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    layer.space = overlay.placement.anchor == ScreenAnchor::Head ? m_view_space : m_reference_space;
+    layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    const XrVector3f offset =
+        PanelMath::RotateVector(screen.orientation, {quad.center.x, quad.center.y, 0.0f});
+    layer.pose = {
+        screen.orientation,
+        {screen.position.x + offset.x, screen.position.y + offset.y, screen.position.z + offset.z}};
+    layer.size = quad.size;
+    layer.subImage.swapchain = overlay.swapchain;
+    layer.subImage.imageArrayIndex = 0;
+    layer.subImage.imageRect = quad.image_rect;
+  }
+  return count;
+}
+
 void OpenXRManager::RequestMenuOpen(bool open)
 {
   m_menu_request.store(open ? MenuRequest::Open : MenuRequest::Close, std::memory_order_release);
@@ -3158,6 +3255,16 @@ bool OpenXRManager::CreateReferenceSpace()
     return false;
   }
 
+  XrReferenceSpaceCreateInfo view_space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+  view_space_info.poseInReferenceSpace = {{0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 0.f}};
+  view_space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+  if (XR_FAILED(xrCreateReferenceSpace(m_session, &view_space_info, &m_view_space)))
+  {
+    WARN_LOG_FMT(OPENXR, "OpenXR: no VIEW reference space; the overlay on the virtual screen "
+                         "does not follow the head.");
+    m_view_space = XR_NULL_HANDLE;
+  }
+
   m_reference_space_type = space_info.referenceSpaceType;
   m_home_set = false;
   m_home_position = {0.f, 0.f, 0.f};
@@ -3598,8 +3705,13 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
     }
   }
 
+  // The messages and statistics on the virtual screen, over the game and under the menu.
+  std::array<XrCompositionLayerQuad, MAX_SCREEN_OVERLAY_QUADS> overlay_layers;
+  const uint32_t overlay_layer_count =
+      layers.empty() ? 0 : BuildScreenOverlayLayers(display_time, &overlay_layers);
+
   std::vector<XrCompositionLayerBaseHeader*> submit_layers;
-  submit_layers.reserve(layers.size() + 3 + menu_beams.size());
+  submit_layers.reserve(layers.size() + 3 + overlay_layers.size() + menu_beams.size());
   if (m_fb_passthrough_running && m_fb_passthrough_layer != XR_NULL_HANDLE)
   {
     m_fb_passthrough_composition_layer = {XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
@@ -3610,6 +3722,8 @@ bool OpenXRManager::EndFrameDetached(XrTime display_time,
         reinterpret_cast<XrCompositionLayerBaseHeader*>(&m_fb_passthrough_composition_layer));
   }
   submit_layers.insert(submit_layers.end(), layers.begin(), layers.end());
+  for (uint32_t i = 0; i < overlay_layer_count; ++i)
+    submit_layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&overlay_layers[i]));
   if (show_menu_layer)
   {
     submit_layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&menu_layer));
@@ -3931,14 +4045,16 @@ void OpenXRManager::ResetFlatScreenAnchor()
   m_flat_screen_anchor.reset();
 }
 
-XrPosef OpenXRManager::GetVirtualScreenPose() const
+XrPosef OpenXRManager::GetVirtualScreenPose(float camera_pitch) const
 {
   // The virtual screen is centred vr_screen_distance in front of the origin of its view space,
   // facing back (GeometryShaderManager's vr_screen). That space has its origin at the home
   // position and the reference space's axes, without the game camera's Height and Forward, and
   // the eyes are turned down in it by the Lean Back Angle (ComputeEyeRigsFrom): a point V of it
   // shows at eye + Rx(lean) (V - eye_in_view), where eye_in_view is the eye relative to the home
-  // position, after a tracking mode that pins the head.
+  // position, after a tracking mode that pins the head. With the game camera's pitch removed, the
+  // game's view space is that one turned up by the pitch around the origin: V = Rx(pitch) (0, 0,
+  // -distance).
   const std::array<XREyeView, 2> adjusted = GetTrackingAdjustedEyeViews();
   XrVector3f eye{};
   XrVector3f eye_in_view{};
@@ -3953,10 +4069,12 @@ XrPosef OpenXRManager::GetVirtualScreenPose() const
   }
   const float lean = LeanBackRadians();
   const float cos_lean = std::cos(lean), sin_lean = std::sin(lean);
-  const float to_y = -eye_in_view.y;
-  const float to_z = -g_ActiveConfig.vr_screen_distance - eye_in_view.z;
+  const float distance = g_ActiveConfig.vr_screen_distance;
+  const float to_y = distance * std::sin(camera_pitch) - eye_in_view.y;
+  const float to_z = -distance * std::cos(camera_pitch) - eye_in_view.z;
+  const float half_turn = 0.5f * (lean + camera_pitch);
   XrPosef pose;
-  pose.orientation = {std::sin(0.5f * lean), 0.0f, 0.0f, std::cos(0.5f * lean)};
+  pose.orientation = {std::sin(half_turn), 0.0f, 0.0f, std::cos(half_turn)};
   pose.position = {eye.x - eye_in_view.x, eye.y + cos_lean * to_y - sin_lean * to_z,
                    eye.z + sin_lean * to_y + cos_lean * to_z};
   return pose;

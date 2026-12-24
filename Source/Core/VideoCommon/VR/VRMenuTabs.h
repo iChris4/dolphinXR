@@ -73,6 +73,12 @@ std::unique_ptr<VRMenuTab> CreateStatsTab();
 // the VR and graphics settings changed in the menu as the running game's own settings. Shared by
 // the VR and Graphics tabs.
 void DrawSaveForGameButton(VRMenuContext& context);
+
+// The rows that show what Dolphin shows over the game's window, over the virtual screen too
+// (VR::VRScreenOverlay): its messages, and the performance statistics. Turning one on also turns
+// on what it needs of the on-screen display's own settings.
+void DrawScreenMessagesRow();
+void DrawScreenStatisticsRow();
 }  // namespace VR
 
 #endif  // ENABLE_VR

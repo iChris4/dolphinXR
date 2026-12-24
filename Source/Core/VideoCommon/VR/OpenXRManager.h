@@ -57,6 +57,19 @@ struct FlatQuadSource
   uint32_t height = 0;
 };
 
+// The pictures of Dolphin's own UI, each in a swapchain of its own and shown as quad layers.
+enum class UIPanel : u32
+{
+  Menu,           // The in-game VR menu (VR::VRMenu).
+  ScreenOverlay,  // Messages and statistics over the virtual screen (VR::VRScreenOverlay).
+};
+constexpr size_t NUM_UI_PANELS = 2;
+
+constexpr const char* GetUIPanelName(UIPanel panel)
+{
+  return panel == UIPanel::Menu ? "VR menu" : "screen overlay";
+}
+
 // Abstract interface for backend-specific per-eye swapchain management.
 // Implemented by D3DOpenXR. Used by Presenter::RenderXFBToScreen() to blit game
 // frames into the HMD's eye textures without depending on D3D11-specific types.
@@ -109,18 +122,31 @@ public:
   // Defined in OpenXRManager.cpp; delegates the quad math to OpenXRManager::SubmitFlatQuadFrame.
   virtual bool SubmitFlatFrame(bool stereo);
 
-  // ---- In-game VR menu panel (VR::VRMenu) ----
-  // One extra non-foveated color swapchain the menu is drawn into and composited as a quad
-  // layer. Same format and view handling as the eye swapchains, so the UI's gamma-encoded
-  // colors reach the compositor exactly like the game image. Created on first use and kept
-  // until the swapchains are torn down.
-  virtual bool CreateMenuSwapchain(uint32_t width, uint32_t height) { return false; }
-  virtual XrSwapchain GetMenuSwapchain() const { return XR_NULL_HANDLE; }
-  // Acquire the next menu image (pair with ReleaseMenuTexture after drawing into it).
-  virtual AbstractFramebuffer* AcquireMenuFramebuffer() { return nullptr; }
-  // Submit the menu draws and release the image to the runtime. Returns true once the
+  // ---- Panels of Dolphin's own UI (UIPanel) ----
+  // Each has an extra non-foveated color swapchain it is drawn into, composited as quad layers.
+  // Same format and view handling as the eye swapchains, so the UI's gamma-encoded colors reach
+  // the compositor exactly like the game image. Created on first use and kept until the
+  // swapchains are torn down.
+  virtual bool CreatePanelSwapchain(UIPanel panel, uint32_t width, uint32_t height)
+  {
+    return false;
+  }
+  virtual XrSwapchain GetPanelSwapchain(UIPanel panel) const { return XR_NULL_HANDLE; }
+  // Acquire the panel's next image (pair with ReleasePanelTexture after drawing into it).
+  virtual AbstractFramebuffer* AcquirePanelFramebuffer(UIPanel panel) { return nullptr; }
+  // Submit the panel's draws and release the image to the runtime. Returns true once the
   // runtime has a fully rendered image it may composite.
-  virtual bool ReleaseMenuTexture() { return false; }
+  virtual bool ReleasePanelTexture(UIPanel panel) { return false; }
+  // Whether the runtime counts the rows of the images from the bottom one (OpenGL).
+  virtual bool UsesLowerLeftOrigin() const { return false; }
+  // A part of an image `image_height` pixels high, given from its top left corner, as the runtime
+  // takes it.
+  XrRect2Di GetImageRect(XrRect2Di rect, int32_t image_height) const
+  {
+    if (UsesLowerLeftOrigin())
+      rect.offset.y = image_height - rect.offset.y - rect.extent.height;
+    return rect;
+  }
 
   // ---- Video recording (VR::VideoRecorder), video thread only ----
   // Presents a copy of part of the left eye into an encoder's input surface (an ANativeWindow on
@@ -169,7 +195,7 @@ public:
 
 protected:
   // xrAcquireSwapchainImage + xrWaitSwapchainImage for a swapchain that is not part of the eye
-  // set (the menu panel), with the backend's queue lock around the runtime calls that need it.
+  // set (a UI panel), with the backend's queue lock around the runtime calls that need it.
   // The image is released again if the wait fails.
   bool AcquireExtraSwapchainImage(XrSwapchain swapchain, uint32_t* out_index, const char* what);
   bool ReleaseExtraSwapchainImage(XrSwapchain swapchain, const char* what);
@@ -437,6 +463,48 @@ public:
   void SetMenuLayer(const MenuLayerDesc& layer, uint32_t open_serial);
   // Removes the panel from the submitted frames. Any thread.
   void HideMenuLayer();
+
+  // ---- Overlay on the virtual screen (VR::VRScreenOverlay) ----
+  // Messages and statistics drawn over the screen the game's 2D shows on, as the desktop draws
+  // them over its window. The video thread draws the picture and places it at present time;
+  // EndFrameDetached composites it over the game and under the menu in every submitted frame.
+  enum class ScreenAnchor
+  {
+    World,         // The screen stands in the room (reference space).
+    HeadPosition,  // It follows the head's position, with the reference space's axes (3DoF).
+    Head,          // It follows the head (no tracking).
+  };
+  // The screen: its centre and size in metres. The pose is relative to its anchor.
+  struct ScreenPlacement
+  {
+    XrPosef pose{{0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 0.f}};
+    XrExtent2Df size{};
+    ScreenAnchor anchor = ScreenAnchor::World;
+  };
+  // Where the headset shows the game's 2D: the flat panel, or the virtual screen of the stereo
+  // frames. Video thread.
+  ScreenPlacement GetScreenPlacement(bool flat_panel) const;
+
+  static constexpr size_t MAX_SCREEN_OVERLAY_QUADS = 4;
+  // One part of the overlay's picture, and where it goes: its centre relative to the screen's
+  // (metres, right and up) and its size.
+  struct ScreenOverlayQuad
+  {
+    XrRect2Di image_rect{};
+    XrVector2f center{};
+    XrExtent2Df size{};
+  };
+  struct ScreenOverlay
+  {
+    ScreenPlacement placement;
+    XrSwapchain swapchain = XR_NULL_HANDLE;
+    std::array<ScreenOverlayQuad, MAX_SCREEN_OVERLAY_QUADS> quads{};
+    uint32_t quad_count = 0;
+  };
+  // Shows the overlay in the frames submitted from now on, until HideScreenOverlay.
+  void SetScreenOverlay(const ScreenOverlay& overlay);
+  void HideScreenOverlay();
+
   // Open or close the menu from the UI (Close button) or debug hooks. Any thread; applied by
   // the input thread like a button press.
   void RequestMenuOpen(bool open);
@@ -916,8 +984,13 @@ private:
   XrPosef GetFlatScreenPose() const;
   // Where the virtual screen is, in reference space: vr_screen_distance in front of the home
   // position, raised by the Lean Back Angle, as GeometryShaderManager places it in the game's view
-  // (video thread).
-  XrPosef GetVirtualScreenPose() const;
+  // (video thread). `camera_pitch` (radians): the game camera's pitch the view removes, which
+  // raises the screen of the frames drawn in stereo (LatchGameCameraPitch).
+  XrPosef GetVirtualScreenPose(float camera_pitch = 0.0f) const;
+  // The overlay's layers for a frame shown at `display_time`. Returns how many it wrote.
+  uint32_t
+  BuildScreenOverlayLayers(XrTime display_time,
+                           std::array<XrCompositionLayerQuad, MAX_SCREEN_OVERLAY_QUADS>* layers);
   // The flat panel's pose for the input thread, which must not capture the anchor (eye views
   // belong to the video thread), with the distance and lean (radians) of its aim mapping. Returns
   // nullopt until the video thread has anchored the panel.
@@ -931,6 +1004,8 @@ private:
   XrSystemId m_system_id = XR_NULL_SYSTEM_ID;
   XrSession m_session = XR_NULL_HANDLE;
   XrSpace m_reference_space = XR_NULL_HANDLE;
+  // The head (XR_REFERENCE_SPACE_TYPE_VIEW). Null if the runtime refused it.
+  XrSpace m_view_space = XR_NULL_HANDLE;
   XrReferenceSpaceType m_reference_space_type = XR_REFERENCE_SPACE_TYPE_LOCAL;
 
   // Non-owning pointer; lifetime managed by the backend (D3DOpenXR).
@@ -1189,6 +1264,11 @@ private:
   std::optional<XrCompositionLayerQuad> m_menu_handle;
   std::array<XrCompositionLayerQuad, 2> m_menu_beams{};
   uint32_t m_menu_beam_count = 0;
+  // Shown by EndFrameDetached while it has quads.
+  std::mutex m_screen_overlay_mutex;
+  ScreenOverlay m_screen_overlay;
+  // The head's position at the last frame it could be located for (ScreenAnchor::HeadPosition).
+  XrVector3f m_screen_overlay_head{};
   u64 m_recenter_generation = 0;  // Video thread only.
   std::array<XrPath, 2> m_logged_interaction_profiles{XR_NULL_PATH, XR_NULL_PATH};
 

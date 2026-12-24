@@ -1355,9 +1355,10 @@ bool VulkanOpenXR::CreateColorSwapchain(int64_t swapchain_format, uint32_t width
   return true;
 }
 
-bool VulkanOpenXR::CreateMenuSwapchain(uint32_t width, uint32_t height)
+bool VulkanOpenXR::CreatePanelSwapchain(VR::UIPanel panel, uint32_t width, uint32_t height)
 {
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  auto& sc = GetPanel(panel).swapchain;
+  if (sc.swapchain != XR_NULL_HANDLE)
     return true;
 
   bool foveated = false;
@@ -1365,41 +1366,43 @@ bool VulkanOpenXR::CreateMenuSwapchain(uint32_t width, uint32_t height)
   {
     // The runtime may use our graphics queue while creating swapchain images.
     auto queue_lock = AcquireGraphicsQueueLock();
-    created = CreateColorSwapchain(m_swapchain_format, width, height, false, "VR menu",
-                                   &m_menu_swapchain, &foveated);
+    created = CreateColorSwapchain(m_swapchain_format, width, height, false,
+                                   VR::GetUIPanelName(panel), &sc, &foveated);
   }
   if (created)
     return true;
 
   // Nothing was rendered with a partially created set: drop it right away.
-  DestroySwapchainVulkanObjects(m_menu_swapchain);
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  DestroySwapchainVulkanObjects(sc);
+  if (sc.swapchain != XR_NULL_HANDLE)
   {
     auto queue_lock = AcquireGraphicsQueueLock();
-    xrDestroySwapchain(m_menu_swapchain.swapchain);
-    m_menu_swapchain.swapchain = XR_NULL_HANDLE;
+    xrDestroySwapchain(sc.swapchain);
+    sc.swapchain = XR_NULL_HANDLE;
   }
   return false;
 }
 
-AbstractFramebuffer* VulkanOpenXR::AcquireMenuFramebuffer()
+AbstractFramebuffer* VulkanOpenXR::AcquirePanelFramebuffer(VR::UIPanel panel)
 {
-  if (!AcquireExtraSwapchainImage(m_menu_swapchain.swapchain, &m_menu_image_index, "VR menu"))
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
+  if (!AcquireExtraSwapchainImage(sc.swapchain, &image_index, VR::GetUIPanelName(panel)))
     return nullptr;
-  m_menu_image_acquired = true;
-  // The menu is cleared on bind, so the image's previous contents and layout don't matter.
-  m_menu_swapchain.textures[m_menu_image_index]->OverrideImageLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-  return m_menu_swapchain.framebuffers[m_menu_image_index].get();
+  image_acquired = true;
+  // The panel is cleared on bind, so the image's previous contents and layout don't matter.
+  sc.textures[image_index]->OverrideImageLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+  return sc.framebuffers[image_index].get();
 }
 
-bool VulkanOpenXR::ReleaseMenuTexture()
+bool VulkanOpenXR::ReleasePanelTexture(VR::UIPanel panel)
 {
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
   DrainRecordingWorkerForDirectAccess();
-  if (!m_menu_image_acquired)
+  if (!image_acquired)
     return false;
-  m_menu_image_acquired = false;
+  image_acquired = false;
 
-  // The spec only requires the menu draws to be submitted before the release. Submit them now
+  // The spec only requires the panel's draws to be submitted before the release. Submit them now
   // on this thread rather than deferring to the frame's eye submit: the menu also redraws on
   // presents that publish no eye images, and on Android the eye release is asynchronous. Keep
   // the PC fallback drain for runtimes that need it (see ReleaseEyeTexture).
@@ -1413,7 +1416,7 @@ bool VulkanOpenXR::ReleaseMenuTexture()
   g_command_buffer_mgr->SubmitCommandBuffer(false, wait_for_completion);
   StateTracker::GetInstance()->InvalidateCachedState();
 
-  return ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
+  return ReleaseExtraSwapchainImage(sc.swapchain, VR::GetUIPanelName(panel));
 }
 
 void VulkanOpenXR::DestroySwapchains()
@@ -1429,10 +1432,15 @@ void VulkanOpenXR::DestroySwapchains()
   else if (g_vulkan_context && (!g_command_buffer_mgr || !g_command_buffer_mgr->IsDeviceLost()))
     vkDeviceWaitIdle(g_vulkan_context->GetDevice());
 
-  if (m_menu_image_acquired)
+  for (size_t i = 0; i < m_panels.size(); ++i)
   {
-    ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
-    m_menu_image_acquired = false;
+    PanelSwapchain& panel = m_panels[i];
+    const char* const name = VR::GetUIPanelName(static_cast<VR::UIPanel>(i));
+    if (panel.image_acquired)
+    {
+      ReleaseExtraSwapchainImage(panel.swapchain.swapchain, name);
+      panel.image_acquired = false;
+    }
   }
 
   if (m_layered_image_acquired && m_layered_swapchain.swapchain != XR_NULL_HANDLE)
@@ -1483,16 +1491,20 @@ void VulkanOpenXR::DestroySwapchains()
 
   CollectRetiredSwapchains(true);
 
-  DestroySwapchainVulkanObjects(m_menu_swapchain);
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  for (size_t i = 0; i < m_panels.size(); ++i)
   {
-    const XrResult destroy_result = xrDestroySwapchain(m_menu_swapchain.swapchain);
+    PanelSwapchain& panel = m_panels[i];
+    const char* const name = VR::GetUIPanelName(static_cast<VR::UIPanel>(i));
+    DestroySwapchainVulkanObjects(panel.swapchain);
+    if (panel.swapchain.swapchain == XR_NULL_HANDLE)
+      continue;
+    const XrResult destroy_result = xrDestroySwapchain(panel.swapchain.swapchain);
     if (XR_FAILED(destroy_result))
     {
-      WARN_LOG_FMT(VIDEO, "OpenXR: xrDestroySwapchain failed for VR menu ({}).",
+      WARN_LOG_FMT(VIDEO, "OpenXR: xrDestroySwapchain failed for {} ({}).", name,
                    static_cast<int>(destroy_result));
     }
-    m_menu_swapchain.swapchain = XR_NULL_HANDLE;
+    panel.swapchain.swapchain = XR_NULL_HANDLE;
   }
 
   DestroySwapchainVulkanObjects(m_layered_swapchain);

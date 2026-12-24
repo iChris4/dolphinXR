@@ -142,7 +142,6 @@ void ImGuiRenderer::RenderDrawData(ImDrawData* draw_data, u32 width, u32 height,
 
   // Set up common state for drawing.
   g_gfx->SetPipeline(pipeline);
-  g_gfx->SetSamplerState(0, RenderState::GetPointSamplerState());
   g_vertex_manager->UploadUtilityUniforms(&ubo, sizeof(ubo));
 
   for (int i = 0; i < draw_data->CmdListsCount; i++)
@@ -172,6 +171,10 @@ void ImGuiRenderer::RenderDrawData(ImDrawData* draw_data, u32 width, u32 height,
         continue;
       g_gfx->SetScissorRect(
           g_gfx->ConvertFramebufferRectangle(clip, g_gfx->GetCurrentFramebuffer()));
+      // The font is drawn at the size it was rasterized for. Pictures (ImGui::Image with a texture
+      // of the caller's) may be scaled.
+      g_gfx->SetSamplerState(0, cmd.TexRef._TexData ? RenderState::GetPointSamplerState() :
+                                                      RenderState::GetLinearSamplerState());
       g_gfx->SetTexture(0, reinterpret_cast<const AbstractTexture*>(cmd.GetTexID()));
       // ImGuiBackendFlags_RendererHasVtxOffset: large lists split into 16-bit index windows.
       g_gfx->DrawIndexed(base_index + cmd.IdxOffset, cmd.ElemCount, base_vertex + cmd.VtxOffset);

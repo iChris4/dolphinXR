@@ -561,47 +561,49 @@ void D3D12OpenXR::CollectRetiredSwapchains(bool force)
     Gfx::GetInstance()->ExecuteCommandList(false);
 }
 
-bool D3D12OpenXR::CreateMenuSwapchain(uint32_t width, uint32_t height)
+bool D3D12OpenXR::CreatePanelSwapchain(VR::UIPanel panel, uint32_t width, uint32_t height)
 {
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  auto& sc = GetPanel(panel).swapchain;
+  if (sc.swapchain != XR_NULL_HANDLE)
     return true;
-  if (CreateColorSwapchain(m_swapchain_format, width, height, "VR menu", &m_menu_swapchain))
+  if (CreateColorSwapchain(m_swapchain_format, width, height, VR::GetUIPanelName(panel), &sc))
     return true;
 
   // Nothing was rendered with a partially created set: drop it right away.
-  m_menu_swapchain.framebuffers.clear();
-  m_menu_swapchain.textures.clear();
+  sc.framebuffers.clear();
+  sc.textures.clear();
   Gfx::GetInstance()->ExecuteCommandList(true);
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  if (sc.swapchain != XR_NULL_HANDLE)
   {
-    xrDestroySwapchain(m_menu_swapchain.swapchain);
-    m_menu_swapchain.swapchain = XR_NULL_HANDLE;
+    xrDestroySwapchain(sc.swapchain);
+    sc.swapchain = XR_NULL_HANDLE;
   }
   return false;
 }
 
-AbstractFramebuffer* D3D12OpenXR::AcquireMenuFramebuffer()
+AbstractFramebuffer* D3D12OpenXR::AcquirePanelFramebuffer(VR::UIPanel panel)
 {
-  if (!AcquireExtraSwapchainImage(m_menu_swapchain.swapchain, &m_menu_image_index, "VR menu"))
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
+  if (!AcquireExtraSwapchainImage(sc.swapchain, &image_index, VR::GetUIPanelName(panel)))
     return nullptr;
-  m_menu_image_acquired = true;
+  image_acquired = true;
   // Acquired color images come in a RENDER_TARGET-compatible state (see AcquireEyeFramebuffer).
-  m_menu_swapchain.textures[m_menu_image_index]->OverrideState(D3D12_RESOURCE_STATE_RENDER_TARGET);
-  return m_menu_swapchain.framebuffers[m_menu_image_index].get();
+  sc.textures[image_index]->OverrideState(D3D12_RESOURCE_STATE_RENDER_TARGET);
+  return sc.framebuffers[image_index].get();
 }
 
-bool D3D12OpenXR::ReleaseMenuTexture()
+bool D3D12OpenXR::ReleasePanelTexture(VR::UIPanel panel)
 {
-  if (!m_menu_image_acquired)
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
+  if (!image_acquired)
     return false;
-  m_menu_image_acquired = false;
+  image_acquired = false;
 
   // Same rules as ReleaseEyeTexture: back to RENDER_TARGET, and the draws submitted to the
   // queue before the release.
-  m_menu_swapchain.textures[m_menu_image_index]->TransitionToState(
-      D3D12_RESOURCE_STATE_RENDER_TARGET);
+  sc.textures[image_index]->TransitionToState(D3D12_RESOURCE_STATE_RENDER_TARGET);
   Gfx::GetInstance()->ExecuteCommandList(false);
-  return ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
+  return ReleaseExtraSwapchainImage(sc.swapchain, VR::GetUIPanelName(panel));
 }
 
 void D3D12OpenXR::DestroySwapchains()
@@ -610,14 +612,19 @@ void D3D12OpenXR::DestroySwapchains()
 
   bool had_wrappers = false;
 
-  if (m_menu_image_acquired)
+  for (size_t i = 0; i < m_panels.size(); ++i)
   {
-    ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
-    m_menu_image_acquired = false;
+    PanelSwapchain& panel = m_panels[i];
+    const char* const name = VR::GetUIPanelName(static_cast<VR::UIPanel>(i));
+    if (panel.image_acquired)
+    {
+      ReleaseExtraSwapchainImage(panel.swapchain.swapchain, name);
+      panel.image_acquired = false;
+    }
+    had_wrappers |= !panel.swapchain.textures.empty() || !panel.swapchain.framebuffers.empty();
+    panel.swapchain.framebuffers.clear();
+    panel.swapchain.textures.clear();
   }
-  had_wrappers |= !m_menu_swapchain.textures.empty() || !m_menu_swapchain.framebuffers.empty();
-  m_menu_swapchain.framebuffers.clear();
-  m_menu_swapchain.textures.clear();
 
   if (m_layered_image_acquired && m_layered_swapchain.swapchain != XR_NULL_HANDLE)
   {
@@ -688,15 +695,19 @@ void D3D12OpenXR::DestroySwapchains()
   m_use_layered_swapchain = false;
   m_frame_uses_layered_swapchain = false;
 
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  for (size_t i = 0; i < m_panels.size(); ++i)
   {
-    const XrResult destroy_result = xrDestroySwapchain(m_menu_swapchain.swapchain);
+    PanelSwapchain& panel = m_panels[i];
+    const char* const name = VR::GetUIPanelName(static_cast<VR::UIPanel>(i));
+    if (panel.swapchain.swapchain == XR_NULL_HANDLE)
+      continue;
+    const XrResult destroy_result = xrDestroySwapchain(panel.swapchain.swapchain);
     if (XR_FAILED(destroy_result))
     {
-      WARN_LOG_FMT(VIDEO, "OpenXR: xrDestroySwapchain failed for VR menu ({}).",
+      WARN_LOG_FMT(VIDEO, "OpenXR: xrDestroySwapchain failed for {} ({}).", name,
                    static_cast<int>(destroy_result));
     }
-    m_menu_swapchain.swapchain = XR_NULL_HANDLE;
+    panel.swapchain.swapchain = XR_NULL_HANDLE;
   }
 
   for (uint32_t eye = 0; eye < 2; ++eye)

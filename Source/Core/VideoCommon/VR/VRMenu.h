@@ -17,11 +17,11 @@
 
 #include "Common/CommonTypes.h"
 #include "VideoCommon/ImGuiRenderer.h"
+#include "VideoCommon/VR/VRImGuiContext.h"
 #include "VideoCommon/VR/VRLaserPanel.h"
 #include "VideoCommon/VR/VRMenuActions.h"
 #include "VideoCommon/VR/VRMenuWidgets.h"
 
-struct ImPlotContext;
 namespace Common::VR
 {
 struct OpenXRInputSnapshot;
@@ -38,8 +38,9 @@ struct VRMenuContext;
 
 // In-game VR menu: a panel in the headset, operated with a controller laser pointer, with tabs
 // for emulation control (pause, screenshot, disc change, exit), VR and graphics settings,
-// the game's overrides, controls, audio, savestates and performance statistics. Opening it does not pause the game; the OpenXR input thread withholds the VR
-// controllers from the game meanwhile.
+// the game's overrides, controls, audio, savestates, achievements and performance statistics.
+// Opening it does not pause the game; the OpenXR input thread withholds the VR controllers from the
+// game meanwhile.
 //
 // Opening and closing are decided on the input thread (OpenXRManager::UpdateMenuGate). This
 // class runs on the video thread: it draws the panel with its own ImGui context into the
@@ -73,9 +74,7 @@ private:
   void DrawMenu(VRMenuContext& context);
   void DrawAlerts();
 
-  ImGuiContext* m_context = nullptr;
-  // ImPlot keeps per-context state too (the Stats tab's graph).
-  ImPlotContext* m_implot_context = nullptr;
+  VRImGuiContext m_context;
   VideoCommon::ImGuiRenderer m_renderer;
   bool m_context_failed = false;
   bool m_swapchain_failed = false;

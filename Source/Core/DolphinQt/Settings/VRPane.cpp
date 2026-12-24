@@ -280,6 +280,12 @@ VRPane::VRPane(QWidget* parent) : QWidget(parent)
   virtual_screen_layout->addWidget(m_head_locked_curvature, 6, 1);
   virtual_screen_layout->addWidget(m_head_locked_curvature_value, 6, 2);
 
+  m_show_messages = new ConfigBool(tr("Show Messages"), Config::GFX_VR_SHOW_MESSAGES);
+  virtual_screen_layout->addWidget(m_show_messages, 7, 0, 1, 3);
+  m_show_performance =
+      new ConfigBool(tr("Show Performance Statistics"), Config::GFX_VR_SHOW_PERFORMANCE);
+  virtual_screen_layout->addWidget(m_show_performance, 8, 0, 1, 3);
+
   m_screen_distance_value->setText(QString::asprintf("%.1f", m_screen_distance->GetValue()));
   connect(m_screen_distance, &ConfigFloatSlider::valueChanged, this, [this] {
     m_screen_distance_value->setText(QString::asprintf("%.1f", m_screen_distance->GetValue()));
@@ -786,6 +792,17 @@ void VRPane::AddDescriptions()
       "Curves the virtual screen used by Head Locked shader overrides."
       "<br><br>0 keeps the screen flat. Higher values increase curvature."
       "<br><br>This only affects shaders using Head Locked handling.");
+  static constexpr char TR_SHOW_MESSAGES_DESCRIPTION[] = QT_TR_NOOP(
+      "Shows Dolphin's messages in the headset too: at the top left of the virtual screen (or of "
+      "the flat screen), as in the game's window. RetroAchievements notifications, challenges and "
+      "leaderboards are part of them."
+      "<br><br>Needs On-Screen Display &gt; Show Messages."
+      "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
+  static constexpr char TR_SHOW_PERFORMANCE_DESCRIPTION[] = QT_TR_NOOP(
+      "Shows the performance statistics chosen in the On-Screen Display settings in the headset "
+      "too: at the top right of the virtual screen (or of the flat screen), as in the game's "
+      "window. The in-game VR menu's Stats tab can turn them on and off while playing."
+      "<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static constexpr char TR_DONT_CLEAR_SCREEN_DESCRIPTION[] = QT_TR_NOOP(
       "Prevents clearing the VR eye framebuffers before rendering each frame."
       "<br><br>By default the screen is cleared to black, which prevents image trails when "
@@ -984,6 +1001,8 @@ void VRPane::AddDescriptions()
   m_screen_distance->SetDescription(tr(TR_SCREEN_DISTANCE_DESCRIPTION));
   m_screen_size->SetDescription(tr(TR_SCREEN_SIZE_DESCRIPTION));
   m_head_locked_curvature->SetDescription(tr(TR_HEAD_LOCKED_CURVATURE_DESCRIPTION));
+  m_show_messages->SetDescription(tr(TR_SHOW_MESSAGES_DESCRIPTION));
+  m_show_performance->SetDescription(tr(TR_SHOW_PERFORMANCE_DESCRIPTION));
   m_dont_clear_screen->SetDescription(tr(TR_DONT_CLEAR_SCREEN_DESCRIPTION));
   m_head_cpu_cull->SetDescription(tr(TR_HEAD_CPU_CULL_DESCRIPTION));
   m_nonblocking_efb_access->SetDescription(tr(TR_NONBLOCKING_EFB_ACCESS_DESCRIPTION));
@@ -1131,6 +1150,10 @@ void VRPane::ResetGeneralSettings()
                            Config::GFX_VR_SCREEN_SIZE.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_HEAD_LOCKED_CURVATURE,
                            Config::GFX_VR_HEAD_LOCKED_CURVATURE.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_SHOW_MESSAGES,
+                           Config::GFX_VR_SHOW_MESSAGES.GetDefaultValue());
+  Config::SetBaseOrCurrent(Config::GFX_VR_SHOW_PERFORMANCE,
+                           Config::GFX_VR_SHOW_PERFORMANCE.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_MIRROR_VIEW,
                            Config::GFX_VR_MIRROR_VIEW.GetDefaultValue());
   Config::SetBaseOrCurrent(Config::GFX_VR_FORCED_VBI_FREQUENCY,

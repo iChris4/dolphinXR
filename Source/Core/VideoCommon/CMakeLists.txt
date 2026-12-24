@@ -383,8 +383,13 @@ if(ENABLE_VR)
     VR/VRMappingModel.h
     VR/VRMappingPanel.cpp
     VR/VRMappingPanel.h
+    VR/OverlayRegions.h
+    VR/VRImGuiContext.cpp
+    VR/VRImGuiContext.h
     VR/VRMenu.cpp
     VR/VRMenu.h
+    VR/VRScreenOverlay.cpp
+    VR/VRScreenOverlay.h
     VR/VRStagedController.cpp
     VR/VRStagedController.h
     VR/VRStartFailure.cpp

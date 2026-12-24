@@ -44,6 +44,12 @@ struct Message
     timer.Start();
   }
   s64 TimeRemaining() const { return duration - timer.ElapsedMs(); }
+  // Make sure we draw them at least once if they were printed with 0ms,
+  // unless enough time has expired, in that case, we drop them
+  bool IsExpired(s64 time_left) const
+  {
+    return time_left <= 0 && (ever_drawn || -time_left >= MESSAGE_DROP_TIME);
+  }
   std::string text;
   Common::Timer timer;
   u32 duration = 0;
@@ -64,7 +70,8 @@ static ImVec4 ARGBToImVec4(const u32 argb)
                 static_cast<float>((argb >> 24) & 0xFF) / 255.0f);
 }
 
-static float DrawMessage(int index, Message& msg, const ImVec2& position, int time_left)
+static float DrawMessage(int index, Message& msg, const ImVec2& position, int time_left,
+                         float icon_scale)
 {
   // We have to provide a window name, and these shouldn't be duplicated.
   // So instead, we generate a name based on the number of messages drawn.
@@ -109,8 +116,8 @@ static float DrawMessage(int index, Message& msg, const ImVec2& position, int ti
 
       if (msg.texture)
       {
-        ImGui::Image(*msg.texture.get(), ImVec2(static_cast<float>(msg.icon->width),
-                                                static_cast<float>(msg.icon->height)));
+        ImGui::Image(*msg.texture.get(),
+                     ImVec2(msg.icon->width * icon_scale, msg.icon->height * icon_scale));
         ImGui::SameLine();
       }
     }
@@ -124,8 +131,6 @@ static float DrawMessage(int index, Message& msg, const ImVec2& position, int ti
 
   ImGui::End();
   ImGui::PopStyleVar();
-
-  msg.ever_drawn = true;
 
   return window_height;
 }
@@ -173,9 +178,7 @@ void DrawMessages()
 
     const s64 time_left = msg.TimeRemaining();
 
-    // Make sure we draw them at least once if they were printed with 0ms,
-    // unless enough time has expired, in that case, we drop them
-    if (time_left <= 0 && (msg.ever_drawn || -time_left >= MESSAGE_DROP_TIME))
+    if (msg.IsExpired(time_left))
     {
       it = s_messages.erase(it);
       continue;
@@ -186,8 +189,36 @@ void DrawMessages()
     }
 
     if (draw_messages)
-      current_y += DrawMessage(index++, msg, ImVec2(current_x, current_y), time_left);
+    {
+      current_y += DrawMessage(index++, msg, ImVec2(current_x, current_y), time_left, 1.0f);
+      msg.ever_drawn = true;
+    }
   }
+}
+
+void DrawMessagesCopy(float icon_scale)
+{
+  const float current_x = LEFT_MARGIN * ImGui::GetIO().DisplayFramebufferScale.x;
+  float current_y = TOP_MARGIN * ImGui::GetIO().DisplayFramebufferScale.y;
+  int index = 0;
+
+  std::lock_guard lock{s_messages_mutex};
+  for (auto& [type, msg] : s_messages)
+  {
+    const s64 time_left = msg.TimeRemaining();
+    if (msg.should_discard || msg.IsExpired(time_left))
+      continue;
+    current_y += DrawMessage(index++, msg, ImVec2(current_x, current_y), time_left, icon_scale);
+  }
+}
+
+bool HasMessages()
+{
+  std::lock_guard lock{s_messages_mutex};
+  return std::ranges::any_of(s_messages, [](const auto& entry) {
+    const Message& msg = entry.second;
+    return !msg.should_discard && !msg.IsExpired(msg.TimeRemaining());
+  });
 }
 
 void ClearMessages()

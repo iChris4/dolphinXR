@@ -255,6 +255,10 @@ extern const Info<OpenXRReferenceSpaceMode> GFX_VR_REFERENCE_SPACE_MODE;
 extern const Info<OpenXRTrackingMode> GFX_VR_TRACKING_MODE;
 // Controller button that opens the in-game VR menu (read by the OpenXR input thread).
 extern const Info<VRMenuToggleButton> GFX_VR_MENU_TOGGLE_BUTTON;
+// The on-screen display's messages, and its performance statistics, over the virtual screen in the
+// headset (VR::VRScreenOverlay).
+extern const Info<bool> GFX_VR_SHOW_MESSAGES;
+extern const Info<bool> GFX_VR_SHOW_PERFORMANCE;
 extern const Info<bool> GFX_VR_USE_OPENXR_PLAY_SPACE_CENTER;
 extern const Info<int> GFX_VR_FORCED_VBI_FREQUENCY;
 // Dedicated XR frame-pacing thread: owns xrWaitFrame/xrBeginFrame/xrEndFrame and

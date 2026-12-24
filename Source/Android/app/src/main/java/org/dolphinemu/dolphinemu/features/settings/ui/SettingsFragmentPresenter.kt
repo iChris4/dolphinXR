@@ -3524,6 +3524,22 @@ class SettingsFragmentPresenter(
                 true
             )
         )
+        sl.add(
+            SwitchSetting(
+                context,
+                QuestVrSettings.showMessagesSetting(),
+                R.string.quest_show_messages,
+                R.string.quest_show_messages_description
+            )
+        )
+        sl.add(
+            SwitchSetting(
+                context,
+                QuestVrSettings.showPerformanceSetting(),
+                R.string.quest_show_performance,
+                R.string.quest_show_performance_description
+            )
+        )
     }
 
     private fun addQuestVrRenderingSettings(sl: ArrayList<SettingsItem>) {

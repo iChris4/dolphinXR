@@ -149,6 +149,11 @@ object QuestVrSettings {
 
     fun headLockedCurvatureSetting() = vrFloatSetting("HeadLockedCurvature", 0.0f)
 
+    // Dolphin's messages and performance statistics over the virtual screen.
+    fun showMessagesSetting() = vrBooleanSetting("ShowMessages", true)
+
+    fun showPerformanceSetting() = vrBooleanSetting("ShowPerformanceOverlay", true)
+
     fun dontClearScreenSetting() = vrBooleanSetting("DontClearScreen", false)
 
     fun headCpuCullSetting() = vrBooleanSetting("HeadCPUCull", true)
@@ -304,6 +309,8 @@ object QuestVrSettings {
             screenSizeSetting(),
             hudThicknessSetting(),
             headLockedCurvatureSetting(),
+            showMessagesSetting(),
+            showPerformanceSetting(),
             // Rendering
             resolutionScaleSetting(),
             foveationLevelSetting(),

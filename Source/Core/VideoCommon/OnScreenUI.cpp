@@ -331,6 +331,19 @@ void OnScreenUI::DrawDebugText()
     ImGui::TextUnformatted(profile_output.c_str());
 }
 
+bool OnScreenUI::HasChallengesOrLeaderboards()
+{
+#ifdef USE_RETRO_ACHIEVEMENTS
+  if (!Config::Get(Config::RA_ENABLED))
+    return false;
+  auto& instance = AchievementManager::GetInstance();
+  std::lock_guard lg{instance.GetLock()};
+  return !instance.GetActiveChallenges().empty() || !instance.GetActiveLeaderboards().empty();
+#else
+  return false;
+#endif  // USE_RETRO_ACHIEVEMENTS
+}
+
 void OnScreenUI::DrawChallengesAndLeaderboards()
 {
   if (!Config::Get(Config::MAIN_OSD_MESSAGES))
@@ -354,6 +367,7 @@ void OnScreenUI::DrawChallengesAndLeaderboards()
     if (challenges_updated)
       instance.ResetChallengesUpdated();
     m_challenge_texture_map.clear();
+    ++m_challenge_textures_serial;
     for (const auto& name : challenges)
     {
       const auto& icon = instance.GetAchievementBadge(name, false);
@@ -439,19 +453,24 @@ std::unique_lock<std::mutex> OnScreenUI::GetImGuiLock()
 
 void OnScreenUI::SetScale(float backbuffer_scale)
 {
-  ImGui::GetIO().DisplayFramebufferScale.x = backbuffer_scale;
-  ImGui::GetIO().DisplayFramebufferScale.y = backbuffer_scale;
+  SetContextScale(backbuffer_scale);
+  m_backbuffer_scale = backbuffer_scale;
+}
+
+void OnScreenUI::SetContextScale(float scale)
+{
+  ImGui::GetIO().DisplayFramebufferScale.x = scale;
+  ImGui::GetIO().DisplayFramebufferScale.y = scale;
 
   // ScaleAllSizes scales in-place, so calling it twice will double-apply the scale
   // Reset the style first so that the scale is applied to the base style, not an already-scaled one
   ImGuiStyle& style = ImGui::GetStyle();
   style = {};
-  style.FontScaleMain = backbuffer_scale;
+  style.FontScaleMain = scale;
   style.WindowRounding = 7.0f;
-  style.ScaleAllSizes(backbuffer_scale);
-
-  m_backbuffer_scale = backbuffer_scale;
+  style.ScaleAllSizes(scale);
 }
+
 void OnScreenUI::SetKeyMap(const DolphinKeyMap& key_map)
 {
   static constexpr DolphinKeyMap dolphin_to_imgui_map = {

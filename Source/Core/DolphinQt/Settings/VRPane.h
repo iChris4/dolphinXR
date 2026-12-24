@@ -70,6 +70,8 @@ private:
   QLabel* m_screen_size_value = nullptr;
   ConfigFloatSlider* m_head_locked_curvature = nullptr;
   QLabel* m_head_locked_curvature_value = nullptr;
+  ConfigBool* m_show_messages = nullptr;
+  ConfigBool* m_show_performance = nullptr;
   ConfigBool* m_dont_clear_screen = nullptr;
   ConfigBool* m_head_cpu_cull = nullptr;
   ConfigBool* m_nonblocking_efb_access = nullptr;

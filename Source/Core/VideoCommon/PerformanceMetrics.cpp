@@ -296,13 +296,23 @@ void PerformanceMetrics::DrawImGuiStatsPanel(float graph_height, float line_weig
   ImGui::PopStyleColor();
 }
 
-void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
+bool PerformanceMetrics::HasImGuiStats()
 {
+  return g_ActiveConfig.bShowGraphs || g_ActiveConfig.bShowSpeed || g_ActiveConfig.bShowFPS ||
+         g_ActiveConfig.bShowFTimes || g_ActiveConfig.bShowVPS || g_ActiveConfig.bShowVTimes ||
+         g_ActiveConfig.bShowInternalResolution;
+}
+
+void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale, StatsTarget target)
+{
+  StatsLayout& layout = m_stats_layouts[static_cast<size_t>(target)];
+
   m_vps_counter.UpdateStats();
   m_fps_counter.UpdateStats();
   m_ifps_counter.UpdateStats();
 
-  const bool movable_overlays = Config::Get(Config::GFX_MOVABLE_PERFORMANCE_METRICS);
+  const bool movable_overlays =
+      target == StatsTarget::Window && Config::Get(Config::GFX_MOVABLE_PERFORMANCE_METRICS);
   const int movable_flag = movable_overlays ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoMove;
 
   const float bg_alpha = 0.7f;
@@ -313,8 +323,6 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
   const double fps = GetFPS();
   const double vps = GetVPS();
   const double speed = GetSpeed();
-
-  static ImVec2 last_display_size(-1.0f, -1.0f);
 
   // Change Color based on % Speed
   float r = 0.0f, g = 1.0f, b = 1.0f;
@@ -329,8 +337,9 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
 
   const ImVec2& display_size = ImGui::GetIO().DisplaySize;
   const bool display_size_changed =
-      display_size.x != last_display_size.x || display_size.y != last_display_size.y;
-  last_display_size = display_size;
+      display_size.x != layout.display_width || display_size.y != layout.display_height;
+  layout.display_width = display_size.x;
+  layout.display_height = display_size.y;
   // There are too many edge cases to reasonably handle when the display size changes, so just reset
   // the layout to default. Hopefully users aren't changing window sizes or resolutions too often.
   const ImGuiCond set_next_position_condition =
@@ -392,7 +401,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       clamp_window_position();
       window_y += ImGui::GetWindowHeight() + window_padding;
 
-      DrawFrameTimesPlot(ImVec2(-1.0, -1.0), 1.5f * backbuffer_scale, &m_graph_max_time);
+      DrawFrameTimesPlot(ImVec2(-1.0, -1.0), 1.5f * backbuffer_scale, &layout.graph_max_time);
       ImGui::PopStyleVar();
     }
     ImGui::End();

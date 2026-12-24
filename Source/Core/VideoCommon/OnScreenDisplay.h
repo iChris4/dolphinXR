@@ -51,6 +51,11 @@ void AddTypedMessage(MessageType type, std::string message, u32 ms = Duration::S
 
 // Draw the current messages on the screen. Only call once per frame.
 void DrawMessages();
+// Draws them once more in another picture (the VR overlay on the virtual screen), without counting
+// as the frame's DrawMessages(). `icon_scale`: the size of the icons, one image pixel being 1.
+void DrawMessagesCopy(float icon_scale);
+// Whether DrawMessages() has a message to draw.
+bool HasMessages();
 void ClearMessages();
 
 void SetObscuredPixelsLeft(int width);

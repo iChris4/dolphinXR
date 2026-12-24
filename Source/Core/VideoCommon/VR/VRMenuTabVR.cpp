@@ -443,6 +443,7 @@ private:
     if (context.flat_screen)
     {
       DrawFlatScreenAspect(touched);
+      DrawOnScreenDisplay();
       return;
     }
 
@@ -470,6 +471,15 @@ private:
                           "screen and draws them over each eye. Turn off if a menu or HUD element "
                           "leaves the screen.",
                           Config::GFX_VR_AUTO_NATIVE_EFB_EFFECTS, touched);
+    DrawOnScreenDisplay();
+  }
+
+  // What Dolphin itself shows on the screen.
+  static void DrawOnScreenDisplay()
+  {
+    MenuWidgets::SectionHeader("Shown on the Screen");
+    DrawScreenMessagesRow();
+    DrawScreenStatisticsRow();
   }
 
   static void DrawCamera(const VRMenuContext& context, MenuWidgets::TouchedKeys* touched)

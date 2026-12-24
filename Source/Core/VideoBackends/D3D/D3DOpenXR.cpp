@@ -304,42 +304,50 @@ void D3DOpenXR::CollectRetiredSwapchains(bool force)
   });
 }
 
-bool D3DOpenXR::CreateMenuSwapchain(uint32_t width, uint32_t height)
+bool D3DOpenXR::CreatePanelSwapchain(VR::UIPanel panel, uint32_t width, uint32_t height)
 {
-  if (m_menu_swapchain.swapchain != XR_NULL_HANDLE)
+  auto& sc = GetPanel(panel).swapchain;
+  if (sc.swapchain != XR_NULL_HANDLE)
     return true;
-  if (CreateColorSwapchain(width, height, "VR menu", &m_menu_swapchain))
+  if (CreateColorSwapchain(width, height, VR::GetUIPanelName(panel), &sc))
     return true;
-  DestroyColorSwapchain(&m_menu_swapchain, "VR menu");
+  DestroyColorSwapchain(&sc, VR::GetUIPanelName(panel));
   return false;
 }
 
-AbstractFramebuffer* D3DOpenXR::AcquireMenuFramebuffer()
+AbstractFramebuffer* D3DOpenXR::AcquirePanelFramebuffer(VR::UIPanel panel)
 {
-  if (!AcquireExtraSwapchainImage(m_menu_swapchain.swapchain, &m_menu_image_index, "VR menu"))
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
+  if (!AcquireExtraSwapchainImage(sc.swapchain, &image_index, VR::GetUIPanelName(panel)))
     return nullptr;
-  m_menu_image_acquired = true;
-  return m_menu_swapchain.framebuffers[m_menu_image_index].get();
+  image_acquired = true;
+  return sc.framebuffers[image_index].get();
 }
 
-bool D3DOpenXR::ReleaseMenuTexture()
+bool D3DOpenXR::ReleasePanelTexture(VR::UIPanel panel)
 {
-  if (!m_menu_image_acquired)
+  auto& [sc, image_index, image_acquired] = GetPanel(panel);
+  if (!image_acquired)
     return false;
-  m_menu_image_acquired = false;
-  return ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
+  image_acquired = false;
+  return ReleaseExtraSwapchainImage(sc.swapchain, VR::GetUIPanelName(panel));
 }
 
 void D3DOpenXR::DestroySwapchains()
 {
   CollectRetiredSwapchains(true);
 
-  if (m_menu_image_acquired)
+  for (size_t i = 0; i < m_panels.size(); ++i)
   {
-    ReleaseExtraSwapchainImage(m_menu_swapchain.swapchain, "VR menu");
-    m_menu_image_acquired = false;
+    PanelSwapchain& panel = m_panels[i];
+    const char* const name = VR::GetUIPanelName(static_cast<VR::UIPanel>(i));
+    if (panel.image_acquired)
+    {
+      ReleaseExtraSwapchainImage(panel.swapchain.swapchain, name);
+      panel.image_acquired = false;
+    }
+    DestroyColorSwapchain(&panel.swapchain, name);
   }
-  DestroyColorSwapchain(&m_menu_swapchain, "VR menu");
 
   for (uint32_t eye = 0; eye < 2; ++eye)
   {
