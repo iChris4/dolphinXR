@@ -117,8 +117,10 @@ void ModuleBuildDialog::CreateWidgets()
   auto* const description = new QLabel(tr(
       "A recompiled module is this game's own code compiled ahead of time from your disc. "
       "Dolphin then runs the game on it instead of recompiling the code while you play."
-      "<br><br>On a PC this works, but takes more processor time than the JIT: 2.6 times as much "
-      "in Super Mario Sunshine. Remove the module to go back to the JIT."
+      "<br><br>On a PC and on the Quest this works, but takes 2 to 3 times the processor time of "
+      "the JIT: on a Quest 3, Super Mario Sunshine drops from 57 to 37 FPS. Remove the module to "
+      "go "
+      "back to the JIT."
       "<br><br>The build takes several minutes. It needs Visual Studio 2022 (or its Build Tools) "
       "with Clang and CMake, Python 3 and Git, and for the Quest the Android NDK. The module "
       "contains code of the game: do not share it."));

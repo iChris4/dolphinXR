@@ -399,7 +399,7 @@
     <string name="cpu_core">CPU Core</string>
     <string name="static_recompiler">Static Recompiler (needs a module per game)</string>
     <string name="static_recomp_module">Use Recompiled Modules</string>
-    <string name="static_recomp_module_description">Runs a game on its recompiled module when it has one (built on a PC from your disc) instead of the JIT. Only with the default CPU core.</string>
+    <string name="static_recomp_module_description">Runs a game on its recompiled module when it has one (built on a PC from your disc) instead of the JIT, which is faster. Only with the default CPU core.</string>
     <string name="mmu_enable">Enable MMU</string>
     <string name="mmu_enable_description">Enables the Memory Management Unit. Needed for some games, but may reduce performance.</string>
     <string name="pause_on_panic">Pause on Panic</string>
