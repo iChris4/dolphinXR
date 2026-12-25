@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 project(recompcore_module C)
 
 # Per-game native module for RecompCore: generated chunks + DolRecomp CPU
@@ -192,6 +192,13 @@ endif()
 if(UNIX AND NOT APPLE)
   target_link_options(${MODULE_NAME} PRIVATE
     "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/module.exports")
+  # module.exports names what any module may export; a game without movable RELs lacks one of them,
+  # which lld refuses by default (and the NDK's toolchain file on purpose).
+  include(CheckLinkerFlag)
+  check_linker_flag(C "LINKER:--undefined-version" MODULE_LINKER_UNDEFINED_VERSION)
+  if(MODULE_LINKER_UNDEFINED_VERSION)
+    target_link_options(${MODULE_NAME} PRIVATE "LINKER:--undefined-version")
+  endif()
   set_property(TARGET ${MODULE_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/module.exports")
 endif()
@@ -246,6 +253,14 @@ if(MODULE_X86_ARCH AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD
    NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
   foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
     target_compile_options(${MODULE_TARGET} PRIVATE -march=${MODULE_X86_ARCH})
+  endforeach()
+endif()
+
+# DolphinXR: the NDK's toolchain file adds debug information (gigabytes of it, for the generated code)
+# and stack protectors.
+if(ANDROID)
+  foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
+    target_compile_options(${MODULE_TARGET} PRIVATE -g0 -fno-stack-protector)
   endforeach()
 endif()
 

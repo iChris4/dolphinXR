@@ -483,10 +483,14 @@ if ($Rel) {
     $bssFlags = @()
     if ($RelBss) { $bssFlags = @("--rel-bss", $RelBss) }
     # The module's calls into main.dol run directly too (--extern-chunks: main.dol's functions).
-    # With slashes: DolRecomp looks for the last one to find where rel_layout.txt goes.
     Invoke-Tool "DolRecomp" $DolRecomp ($commonFlags + @("--rel-base", $RelBase) + $bssFlags +
       $codeFlags + @("--extern-chunks", "$generated\generated.h", $Rel,
         "$game\dolrecomp-rel".Replace("\", "/")))
+    # DolRecomp writes these next to the last slash of its output path, and it adds "\generated\"
+    # itself on Windows: they end up in the game's folder.
+    foreach ($file in @("rel_layout.txt", "rel_image.dol")) {
+      Move-Item -LiteralPath "$game\$file" -Destination $relGenerated -Force
+    }
     Invoke-Tool "entries.py" $python @($prune, "--generated", $relGenerated, "--jobs", "$Jobs")
     Set-Stamp "$game\dolrecomp-rel.stamp" $relInputs
   }
