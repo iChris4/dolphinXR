@@ -1,0 +1,7 @@
+{
+  "name": "Mario Kart Wii (Europe)",
+  "rels": "fixed",
+  "rel": "StaticR.rel",
+  "relBase": "0x805102E0",
+  "relBss": "0x809BD6E0"
+}
