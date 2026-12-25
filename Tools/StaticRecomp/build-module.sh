@@ -32,13 +32,16 @@
 #                unpacked: Sonic Adventure DX's _*.rel (SaCompGC) with sacomp_unpack.c.
 #   --rel-symbols  per-module function symbols (dtk's <module>.txt and <module>.splits.txt), so
 #                that functions only called through pointers get chunks of their own
+#   --prune-entries  entries.py: drop the entry points no code resumes at, so that the compiler
+#                optimizes across guest instructions (build-module.ps1 always does; on a PC the
+#                module takes 15% fewer cycles). Needs an app with CPU ABI 5. Not tried on a Mac yet.
 #
 # The module contains recompiled game code: build it from your own disc, do not redistribute it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 dol="" game_id="" platform="" out="" dolrecomp="dolrecomp" jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
-cpu=gekko rel="" rel_base="" rel_bss="" rel_symbols=""
+cpu=gekko rel="" rel_base="" rel_bss="" rel_symbols="" prune=""
 movable_rels=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -54,13 +57,14 @@ while [ "$#" -gt 0 ]; do
     --rel-bss) rel_bss="${2:?}"; shift ;;
     --movable-rel) movable_rels+=("${2:?}"); shift ;;
     --rel-symbols) rel_symbols="${2:?}"; shift ;;
-    -h | --help) sed -n '2,41p' "$0"; exit 0 ;;
+    --prune-entries) prune=1 ;;
+    -h | --help) sed -n '2,39p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 if [ -z "$dol" ] || [ -z "$game_id" ] || [ -z "$platform" ] || [ -z "$out" ]; then
-  sed -n '2,41p' "$0" >&2
+  sed -n '2,39p' "$0" >&2
   exit 2
 fi
 if [ -n "$rel" ] && [ ${#movable_rels[@]} -gt 0 ]; then
@@ -135,9 +139,14 @@ fi
 # Paired-single fast paths (psfast.py) for the functions psfast/<GAMEID>.txt lists: leaf functions
 # whose paired-single arithmetic is worth running on NEON (a video decoder's transforms, say).
 psfast_list="$here/psfast/$game_id.txt"
-if [ -f "$psfast_list" ]; then
+if [ -f "$psfast_list" ] && ! grep -q DOLRECOMP_CONTEXT "$generated/generated.h"; then
   # shellcheck disable=SC2046
   python3 "$here/psfast.py" --generated "$generated" $(grep -v '^#' "$psfast_list")
+fi
+
+if [ -n "$prune" ]; then
+  python3 "$here/entries.py" --generated "$generated" --jobs "$jobs"
+  if [ -n "$rel" ]; then python3 "$here/entries.py" --generated "$rel_generated" --jobs "$jobs"; fi
 fi
 
 platform_args=()

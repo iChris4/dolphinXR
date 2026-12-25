@@ -141,7 +141,7 @@ def parse_tree(generated_h: Path, smc_txt, image: Path, masks=()):
     # interpreter for the session.
     func_addrs = sorted(
         int(a, 16)
-        for a in re.findall(r"void func_([0-9A-Fa-f]{8})\(CPUState\* ctx\);", header)
+        for a in re.findall(r"void func_([0-9A-Fa-f]{8})\((?:CPUState\*|DOLRECOMP_CONTEXT) ctx\);", header)
     )
     if not func_addrs:
         raise ValueError(f"no func_ declarations found in {generated_h}")

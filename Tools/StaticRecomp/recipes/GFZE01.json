@@ -1,0 +1,4 @@
+{
+  "name": "F-Zero GX (USA)",
+  "note": "The game builds its main module (fze.main) in memory, so the disc has no file of it: this build leaves it to the interpreter, which is slow. See README.md to dump it and add it."
+}

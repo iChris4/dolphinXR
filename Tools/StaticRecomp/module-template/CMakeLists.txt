@@ -10,6 +10,12 @@ project(recompcore_module C)
 #         -DGXRUNTIME_DIR=/path/to/GXRuntime
 
 set(CMAKE_C_STANDARD 11)
+# DolphinXR: Windows modules bring their C runtime (nothing allocated crosses the module's edge), so
+# that they load on a PC without Visual Studio.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+if(MSVC AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "The generated code needs clang (GNU extensions), not cl.exe")
+endif()
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -230,6 +236,34 @@ if(MODULE_FAST_FPRF)
   foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
     target_compile_definitions(${MODULE_TARGET} PRIVATE GXRUNTIME_FAST_FPRF=1)
   endforeach()
+endif()
+
+# DolphinXR: x86-64 modules need FMA: without it every fused multiply-add of the game is a call to
+# the C library's fma(), which computes it in software. x86-64-v3 (Haswell, Zen) also has the
+# byte-swapping loads (MOVBE) guest memory is read with.
+set(MODULE_X86_ARCH "x86-64-v3" CACHE STRING "-march of x86-64 modules (empty: the compiler's default)")
+if(MODULE_X86_ARCH AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$" AND
+   NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+  foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
+    target_compile_options(${MODULE_TARGET} PRIVATE -march=${MODULE_X86_ARCH})
+  endforeach()
+endif()
+
+# DolphinXR: code pruned by entries.py tells the compiler that nothing else refers to the guest state
+# (restrict, noescape). LLVM only looks at the first 100 uses of a pointer to believe it, and the
+# large functions, the ones that matter, have thousands.
+if(GENERATED_HEADER_TEXT MATCHES "DOLRECOMP_CONTEXT" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+  set(CAPTURE_LIMIT "-capture-tracking-max-uses-to-explore=1000000")
+  foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
+    target_compile_options(${MODULE_TARGET} PRIVATE "SHELL:-mllvm ${CAPTURE_LIMIT}")
+  endforeach()
+  if(RECOMPCORE_MODULE_IPO_SUPPORTED)
+    if(WIN32)
+      target_link_options(${MODULE_NAME} PRIVATE "LINKER:/mllvm:${CAPTURE_LIMIT}")
+    else()
+      target_link_options(${MODULE_NAME} PRIVATE "LINKER:-mllvm,${CAPTURE_LIMIT}")
+    endif()
+  endif()
 endif()
 
 foreach(MODULE_TARGET IN LISTS MODULE_TARGETS)
