@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <iostream>
+#include <string_view>
 
 #include <fmt/format.h>
 #include <fmt/ostream.h>
@@ -12,6 +13,7 @@
 #include <OptionParser.h>
 
 #include "Common/FileUtil.h"
+#include "Common/StringUtil.h"
 
 #include "DiscIO/DiscExtractor.h"
 #include "DiscIO/DiscUtils.h"
@@ -93,6 +95,36 @@ static void ExtractPartition(const DiscIO::Volume& disc_volume, const DiscIO::Pa
 {
   ExtractDirectory(disc_volume, partition, "", out + "/files", quiet);
   ExtractSystemData(disc_volume, partition, out);
+}
+
+// The files under `info` whose name ends with `suffix` (case ignored), at their paths in the disc.
+static bool ExtractFilesWithSuffix(const DiscIO::Volume& disc_volume,
+                                   const DiscIO::Partition& partition, const DiscIO::FileInfo& info,
+                                   const std::string& suffix, const std::string& out, bool quiet)
+{
+  bool success = true;
+  for (const DiscIO::FileInfo& child : info)
+  {
+    if (child.IsDirectory())
+    {
+      success &= ExtractFilesWithSuffix(disc_volume, partition, child, suffix, out, quiet);
+      continue;
+    }
+    const std::string name = child.GetName();
+    if (name.size() < suffix.size() ||
+        !Common::CaseInsensitiveEquals(std::string_view{name}.substr(name.size() - suffix.size()),
+                                       suffix))
+    {
+      continue;
+    }
+    const std::string path = child.GetPath();
+    if (!quiet)
+      fmt::println(std::cerr, "Extracting: {}", path);
+    const std::string file = out + "/files/" + path;
+    File::CreateFullPath(file);
+    success &= DiscIO::ExportFile(disc_volume, partition, &child, file);
+  }
+  return success;
 }
 
 static void ListRecursively(const std::string& path, const DiscIO::FileInfo& info,
@@ -212,6 +244,27 @@ static bool HandleExtractPartition(const std::string& output, const std::string&
   return false;
 }
 
+// --system and --suffix: only the system data and/or the files with a suffix.
+static bool HandleExtractSelected(const std::string& output, const std::string& partition_name,
+                                  const DiscIO::Volume& disc_volume,
+                                  const DiscIO::Partition& partition, bool quiet, bool system,
+                                  const std::string& suffix)
+{
+  const std::string folder = partition_name.empty() ? output : output + "/" + partition_name;
+  bool success = true;
+  if (system)
+    success &= ExtractSystemData(disc_volume, partition, folder);
+  if (!suffix.empty())
+  {
+    const DiscIO::FileSystem* filesystem = disc_volume.GetFileSystem(partition);
+    if (!filesystem)
+      return false;
+    success &= ExtractFilesWithSuffix(disc_volume, partition, filesystem->GetRoot(), suffix, folder,
+                                      quiet);
+  }
+  return success;
+}
+
 int Extract(const std::vector<std::string>& args)
 {
   optparse::OptionParser parser;
@@ -246,6 +299,15 @@ int Extract(const std::vector<std::string>& args)
   parser.add_option("-g", "--gameonly")
       .action("store_true")
       .help("Only extracts the DATA partition.");
+  parser.add_option("-y", "--system")
+      .action("store_true")
+      .help("Only extracts the system data (main.dol, boot.bin, ...).");
+  parser.add_option("-x", "--suffix")
+      .type("string")
+      .action("store")
+      .help("Only extracts the files whose name ends with SUFFIX, such as .rel (with --system: the "
+            "system data too).")
+      .metavar("SUFFIX");
 
   const optparse::Values& options = parser.parse_args(args);
 
@@ -329,6 +391,14 @@ int Extract(const std::vector<std::string>& args)
   }
 
   bool extracted_one = false;
+  const bool system = options.is_set("system");
+  const std::string suffix = options.is_set("suffix") ? options["suffix"] : std::string{};
+  const bool selected = system || !suffix.empty();
+  if (selected && options.is_set("single"))
+  {
+    fmt::println(std::cerr, "Error: --single does not go with --system or --suffix");
+    return EXIT_FAILURE;
+  }
 
   if (disc_volume->GetPartitions().empty())
   {
@@ -339,8 +409,11 @@ int Extract(const std::vector<std::string>& args)
           "Warning: --partition has a value even though this image doesn't have any partitions.");
     }
 
-    extracted_one = HandleExtractPartition(output_folder_path, single_file_path, "", *disc_volume,
-                                           DiscIO::PARTITION_NONE, quiet, options.is_set("single"));
+    extracted_one =
+        selected ? HandleExtractSelected(output_folder_path, "", *disc_volume,
+                                         DiscIO::PARTITION_NONE, quiet, system, suffix) :
+                   HandleExtractPartition(output_folder_path, single_file_path, "", *disc_volume,
+                                          DiscIO::PARTITION_NONE, quiet, options.is_set("single"));
   }
   else
   {
@@ -357,8 +430,10 @@ int Extract(const std::vector<std::string>& args)
         }
 
         extracted_one |=
-            HandleExtractPartition(output_folder_path, single_file_path, partition_name,
-                                   *disc_volume, p, quiet, options.is_set("single"));
+            selected ? HandleExtractSelected(output_folder_path, partition_name, *disc_volume, p,
+                                             quiet, system, suffix) :
+                       HandleExtractPartition(output_folder_path, single_file_path, partition_name,
+                                              *disc_volume, p, quiet, options.is_set("single"));
       }
     }
   }
