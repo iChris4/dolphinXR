@@ -5,18 +5,22 @@ compiled ahead of time for the machine that plays it. Dolphin then loads the gam
 native library instead of recompiling it while the game runs (the JIT). On Vision Pro, where apps
 may not generate code, a module is what makes a game run at full speed.
 
-**Where a JIT is allowed, the JIT is faster**, 2 to 3 times:
+**Where a JIT is allowed, the JIT is faster**, about 3 times. On a Quest 3 in VR, Super Mario
+Sunshine runs at 37 FPS on its module and 57 on the JIT. On a PC (Ryzen 7 5800X, speed limit off), in
+millions of processor cycles per field and in speed:
 
-| Game | Machine | Module | JIT |
-| --- | --- | --- | --- |
-| Super Mario Sunshine | Ryzen 7 5800X | 26 million cycles per field, 250% of full speed | 10 million, 600% |
-| Mario Kart Wii (USA) | Ryzen 7 5800X | 29 million cycles per field, 230% of full speed | 10 million, 460% |
-| Super Mario Sunshine | Quest 3, in VR | 37 FPS | 57 FPS |
+| Game | Module | JIT |
+| --- | --- | --- |
+| Mario Kart: Double Dash!! | 11, 560% | 3.6, 970% |
+| Mario Kart Wii | 22, 290% | 6.1, 660% |
+| Super Mario Sunshine | 26, 250% | 10, 600% |
+| Kirby Air Ride | 28, 220% | 11, 470% |
+| Sonic Adventure DX | 67, 100% | 21, 260% |
+| Sonic Heroes (the intro) | 67, 100% | 12, 510% |
 
-(The percentages are with the speed limit off.) A PC runs its games at full speed on modules, but
-gains nothing from them except to try or debug a module there; a Quest has less to spare, and the
-game slows down. The difference comes from the size of the code (54 MB for Sunshine's 4 MB
-executable) and from the checks a module makes where the JIT relies on page faults.
+So a PC gains nothing from a module except to try or debug it there, and a Quest loses speed. The
+difference comes from the size of the code (54 MB for Sunshine's 4 MB executable) and from the checks
+a module makes where the JIT relies on page faults.
 
 A module is built per game and per platform, from **your own disc**. It contains the game's code:
 do not share it. Savestates, saves, cheats and VR patches work as on the JIT.
@@ -67,8 +71,8 @@ It is not used when:
 
 Code the module does not hold runs on Dolphin's interpreter, which is slow: a game whose code is
 only partly covered can be slower still. So is a function that a cheat or a VR patch changes: Mario
-Kart Wii with four Gecko codes takes 41 million cycles per field instead of 29. The debugger's
-breakpoints do not stop in a module's code.
+Kart Wii with four Gecko codes takes 40% more processor time. The debugger's breakpoints do not stop
+in a module's code.
 
 If a game misbehaves only with its module, first try `[Core] StaticRecompIdleSkip = False` in its
 INI: busy-wait loops are then run instead of skipped.
