@@ -68,6 +68,7 @@
 #include "DolphinQt/QtUtils/QtUtils.h"
 #include "DolphinQt/Resources.h"
 #include "DolphinQt/Settings.h"
+#include "DolphinQt/StaticRecomp/ModuleBuildDialog.h"
 #include "DolphinQt/WiiUpdate.h"
 
 #include "UICommon/GameFile.h"
@@ -446,6 +447,11 @@ void GameList::ShowContextMenu(const QPoint&)
       if (game->ShouldAllowConversion())
         menu->addAction(tr("Convert File..."), this, &GameList::ConvertFile);
 
+#if defined(_WIN32) && defined(_M_X86_64)
+      if (!ModuleBuildDialog::FindBuildScript().isEmpty())
+        menu->addAction(tr("Recompiled Module..."), this, &GameList::OpenModuleBuildDialog);
+#endif
+
       QAction* change_disc = menu->addAction(tr("Change &Disc"), this, &GameList::ChangeDisc);
 
       connect(&Settings::Instance(), &Settings::EmulationStateChanged, change_disc,
@@ -651,6 +657,16 @@ void GameList::ConvertFile()
 
   ConvertDialog dialog{std::move(games), this};
   dialog.exec();
+}
+
+void GameList::OpenModuleBuildDialog()
+{
+  const auto game = GetSelectedGame();
+  if (!game)
+    return;
+
+  auto* const dialog = new ModuleBuildDialog(*game, this);
+  dialog->show();
 }
 
 void GameList::InstallWAD()

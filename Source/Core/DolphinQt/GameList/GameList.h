@@ -81,6 +81,7 @@ private:
   void UninstallWAD();
   void ExportWiiSave();
   void ConvertFile();
+  void OpenModuleBuildDialog();
   void ChangeDisc();
   void NewTag();
   void DeleteTag();

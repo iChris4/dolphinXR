@@ -465,6 +465,8 @@ add_executable(dolphin-emu
   Updater.h
   WiiUpdate.cpp
   WiiUpdate.h
+  StaticRecomp/ModuleBuildDialog.cpp
+  StaticRecomp/ModuleBuildDialog.h
   IssueReport/IssueReportWindow.cpp
   IssueReport/IssueReportWindow.h
   IssueReport/ReportImageView.cpp
@@ -592,6 +594,14 @@ if (NOT APPLE AND NOT ANDROID)
   )
 endif()
 if (WIN32)
+  # What the game list's "Recompiled Module..." runs, in a Dolphin without its source tree.
+  add_custom_command(TARGET dolphin-emu POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+      -Dsource="${CMAKE_SOURCE_DIR}"
+      -Dkit="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/StaticRecompKit"
+      -P "${CMAKE_SOURCE_DIR}/CMake/CopyStaticRecompKit.cmake"
+  )
+
   # Symlink qt.conf
   add_custom_command(TARGET dolphin-emu POST_BUILD
     COMMAND ${CMAKE_COMMAND}
