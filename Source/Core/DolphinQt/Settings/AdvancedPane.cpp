@@ -20,6 +20,7 @@
 #include "Common/Config/Enums.h"
 #include "Common/FileUtil.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/StaticRecompSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/HW/SystemTimers.h"
@@ -79,6 +80,17 @@ void AdvancedPane::CreateLayout()
   m_cpu_emulation_engine_combobox =
       new ConfigChoiceMap<PowerPC::CPUCore>(emulation_engine_choices, Config::MAIN_CPU_CORE);
   cpu_emulation_engine_layout->addRow(tr("CPU Emulation Engine:"), m_cpu_emulation_engine_combobox);
+
+  m_static_recomp_checkbox =
+      new ConfigBool(tr("Use Recompiled Modules"), Config::MAIN_STATICRECOMP_MODULE);
+  m_static_recomp_checkbox->SetDescription(tr(
+      "Runs a game on its recompiled module when it has one, instead of the JIT. A module is the "
+      "game's own code compiled for this PC ahead of time, from your disc: right-click the game "
+      "in the list to build or remove it. It takes more processor time than the JIT. Used only "
+      "with the default CPU emulation engine, and not in netplay or movies. Breakpoints do not "
+      "stop in a module's code: uncheck this to debug a game.<br><br>"
+      "<dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>"));
+  cpu_options_group_layout->addWidget(m_static_recomp_checkbox);
 
   m_enable_mmu_checkbox = new ConfigBool(tr("Enable MMU"), Config::MAIN_MMU);
   m_enable_mmu_checkbox->SetDescription(
@@ -354,6 +366,7 @@ void AdvancedPane::Update()
       Config::Get(Config::MAIN_CUSTOM_RTC_ENABLE) && is_uninitialized;
 
   m_cpu_emulation_engine_combobox->setEnabled(is_uninitialized);
+  m_static_recomp_checkbox->setEnabled(is_uninitialized);
   m_enable_mmu_checkbox->setEnabled(is_uninitialized);
   m_pause_on_panic_checkbox->setEnabled(is_uninitialized);
 

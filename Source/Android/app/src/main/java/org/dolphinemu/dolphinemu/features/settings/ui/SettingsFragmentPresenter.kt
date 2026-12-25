@@ -1368,6 +1368,14 @@ class SettingsFragmentPresenter(
         sl.add(
             SwitchSetting(
                 context,
+                BooleanSetting.MAIN_STATICRECOMP_MODULE,
+                R.string.static_recomp_module,
+                R.string.static_recomp_module_description
+            )
+        )
+        sl.add(
+            SwitchSetting(
+                context,
                 BooleanSetting.MAIN_MMU,
                 R.string.mmu_enable,
                 R.string.mmu_enable_description

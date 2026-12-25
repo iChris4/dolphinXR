@@ -296,6 +296,15 @@ ToolResult GetStatus(const ToolArgs&)
     text += fmt::format("\nVR: {}. Backend {}, internal resolution {}x, {} core.", vr_state,
                         Config::Get(Config::MAIN_GFX_BACKEND), g_ActiveConfig.iEFBScale,
                         system.IsDualCoreMode() ? "dual" : "single");
+    const bool static_recomp = Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::StaticRecomp;
+    structured["static_recomp"] = JsonBool(static_recomp);
+    if (static_recomp)
+    {
+      text +=
+          "\nCPU: the static recompiler. Where the game's recompiled module covers its code, "
+          "breakpoints and watches do not stop in it. To work on the game's code, start it with "
+          "[Core] StaticRecompModule = False in its game INI: it then runs on the JIT.";
+    }
     // Dual core in a game whose shipped profile turns it off (FIFO errors upstream: Super Monkey
     // Ball): the CPU pauses of the agent's tools shift the CPU and GPU threads and break such a
     // game within seconds (it stops drawing, its memory is wiped), where single core holds.

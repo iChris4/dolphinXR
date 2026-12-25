@@ -39,6 +39,7 @@ private:
   void OnResetButtonClicked();
 
   ConfigChoiceMap<PowerPC::CPUCore>* m_cpu_emulation_engine_combobox;
+  ConfigBool* m_static_recomp_checkbox;
   ConfigBool* m_enable_mmu_checkbox;
   ConfigBool* m_pause_on_panic_checkbox;
   ConfigBool* m_accurate_cpu_cache_checkbox;

@@ -17,16 +17,20 @@
 
 #include "Core/BootManager.h"
 
+#include <variant>
+
 #include <fmt/format.h>
 
 #include "Common/CommonTypes.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
+#include "Common/Logging/Log.h"
 
 #include "Core/AchievementManager.h"
 #include "Core/Boot/Boot.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/StaticRecompSettings.h"
 #include "Core/ConfigLoaders/BaseConfigLoader.h"
 #include "Core/ConfigLoaders/NetPlayConfigLoader.h"
 #include "Core/ConfigManager.h"
@@ -37,13 +41,53 @@
 #include "Core/HW/Sram.h"
 #include "Core/Movie.h"
 #include "Core/NetPlayProto.h"
+#include "Core/PowerPC/PowerPC.h"
+#include "Core/PowerPC/StaticRecomp/StaticRecompModuleSource.h"
 #include "Core/System.h"
 #include "Core/WiiRoot.h"
 
 #include "DiscIO/Enums.h"
+#include "DiscIO/VolumeDisc.h"
+
+#include "VideoCommon/OnScreenDisplay.h"
 
 namespace BootManager
 {
+// A game that has a recompiled module (Tools/StaticRecomp) runs on it for this session, unless the
+// user chose another CPU core than the default, or [Core] StaticRecompModule is off (for all games,
+// or in the game's INI). Not in netplay and movies, where every machine must run the same core.
+// visionOS has no JIT: its app chooses between the module and the interpreter itself.
+static void UseStaticRecompModule(Core::System& system, const std::string& game_id,
+                                  const BootParameters& boot)
+{
+#ifndef DOLPHIN_NO_JIT
+  if (!Config::Get(Config::MAIN_STATICRECOMP_MODULE) ||
+      Config::Get(Config::MAIN_CPU_CORE) != PowerPC::DefaultCPUCore() ||
+      NetPlay::IsNetPlayRunning() || system.GetMovie().IsMovieActive())
+  {
+    return;
+  }
+  const std::string module = FindStaticRecompModule(game_id);
+  if (module.empty())
+    return;
+  const auto* const disc = std::get_if<BootParameters::Disc>(&boot.parameters);
+  if (const std::string problem =
+          CheckStaticRecompModule(module, game_id, disc ? disc->volume.get() : nullptr);
+      !problem.empty())
+  {
+    WARN_LOG_FMT(BOOT, "The recompiled module {} cannot be used: {}", module, problem);
+    OSD::AddMessage(fmt::format("The recompiled module of {} cannot be used:\n{}.\n"
+                                "Build it again. The game runs on the JIT.",
+                                game_id, problem),
+                    OSD::Duration::VERY_LONG, OSD::Color::RED);
+    return;
+  }
+  Config::SetCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::StaticRecomp);
+  NOTICE_LOG_FMT(BOOT, "Using the recompiled module {}", module);
+  OSD::AddMessage(fmt::format("Using the recompiled module of {}", game_id), OSD::Duration::NORMAL);
+#endif
+}
+
 // Boot the ISO or file
 bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
               const WindowSystemInfo& wsi)
@@ -155,6 +199,8 @@ bool BootCore(Core::System& system, std::unique_ptr<BootParameters> boot,
       Config::SetCurrent(Config::GFX_SUGGESTED_ASPECT_RATIO, AspectMode::ForceStandard);
     }
   }
+
+  UseStaticRecompModule(system, StartUp.GetGameID(), *boot);
 
   system.Initialize();
 

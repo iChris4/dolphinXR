@@ -87,6 +87,12 @@ enum class BooleanSetting(
         "WiimoteEnableSpeaker",
         false
     ),
+    MAIN_STATICRECOMP_MODULE(
+        Settings.FILE_DOLPHIN,
+        Settings.SECTION_INI_CORE,
+        "StaticRecompModule",
+        true
+    ),
     MAIN_MMU(Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "MMU", false),
     MAIN_PAUSE_ON_PANIC(Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "PauseOnPanic", false),
     MAIN_ACCURATE_CPU_CACHE(
@@ -1013,6 +1019,7 @@ enum class BooleanSetting(
             MAIN_CPU_THREAD,
             MAIN_ENABLE_CHEATS,
             MAIN_OVERRIDE_REGION_SETTINGS,
+            MAIN_STATICRECOMP_MODULE,
             MAIN_MMU,
             MAIN_PAUSE_ON_PANIC,
             MAIN_RAM_OVERRIDE_ENABLE,

@@ -22,6 +22,7 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/SYSCONFSettings.h"
+#include "Core/Config/StaticRecompSettings.h"
 #include "Core/Config/UISettings.h"
 #include "Core/DolphinAnalytics.h"
 #include "Core/HW/EXI/EXI.h"
@@ -407,6 +408,10 @@ public:
     for (const PowerPC::CPUCore core : PowerPC::AvailableCPUCores())
       cores.emplace_back(core, GetCPUCoreName(core));
     Combo<PowerPC::CPUCore>("CPU Emulation Engine", nullptr, Config::MAIN_CPU_CORE, cores, touched);
+    Checkbox("Use Recompiled Modules",
+             "Runs a game on its recompiled module when it has one (built on a PC from your disc) "
+             "instead of the JIT, which is faster on a PC. Only with the default engine above.",
+             Config::MAIN_STATICRECOMP_MODULE, touched);
     Checkbox("Enable MMU", "Needed by a few games, slower in all of them.", Config::MAIN_MMU,
              touched);
     Checkbox("Pause on Panic", "Pauses on a memory or instruction error. As slow as Enable MMU.",
