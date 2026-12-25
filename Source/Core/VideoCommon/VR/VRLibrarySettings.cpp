@@ -153,6 +153,8 @@ const char* GetCPUCoreName(PowerPC::CPUCore core)
     return "JIT Recompiler for x86-64 (recommended)";
   case PowerPC::CPUCore::JITARM64:
     return "JIT Recompiler for ARM64 (recommended)";
+  case PowerPC::CPUCore::StaticRecomp:
+    return "Static Recompiler (needs a module per game)";
   }
   return "?";
 }

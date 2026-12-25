@@ -1760,6 +1760,13 @@ void VertexManagerBase::Flush()
       bool full_view_draw = false;
       // A draw of a pass the game copies onto its scene, drawn natively (VR::CopiedPasses).
       bool copied_pass_draw = false;
+      // The VR routes of the overrides below (and their viewport changes) need a running session;
+      // without one GeometryShaderManager keeps the game's projection, and the viewport must stay.
+#ifdef ENABLE_VR
+      const bool vr_session_running = VR::g_openxr && VR::g_openxr->IsSessionRunning();
+#else
+      constexpr bool vr_session_running = false;
+#endif
       auto screen_pane_depth = ElementsGroupManager::ScreenPaneDepthMode::Game;
       u64 screen_pane_group = 0;
       float screen_pane_reference_depth = -1.0f;
@@ -2326,9 +2333,9 @@ void VertexManagerBase::Flush()
             else if (handling == ShaderHunter::HandlingType::ScreenPane)
             {
               const VR::VRFrameRegion frame = VR::GetVRFrameRegion();
-              manual_screen_pane = g_ActiveConfig.stereo_mode == StereoMode::OpenXR &&
-                                   frame.valid &&
-                                   xfmem.projection.type == ProjectionType::Perspective;
+              manual_screen_pane =
+                  g_ActiveConfig.stereo_mode == StereoMode::OpenXR && vr_session_running &&
+                  frame.valid && xfmem.projection.type == ProjectionType::Perspective;
               if (manual_screen_pane)
               {
                 switch (screen_pane_depth)
@@ -2445,6 +2452,7 @@ void VertexManagerBase::Flush()
               // NEXT frame render from it (never mid-frame). The draw itself renders
               // normally unless the override hides it. Gating capture (not application) on
               // the toggle means disabling glides the camera back to the default position.
+#ifdef ENABLE_VR
               if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
                   g_ActiveConfig.vr_enable_camera_anchor && VR::g_openxr &&
                   VR::g_openxr->IsSessionRunning())
@@ -2509,6 +2517,7 @@ void VertexManagerBase::Flush()
                 if (anchor_params.hide)
                   elements_skip = true;
               }
+#endif  // ENABLE_VR
             }
             else if (handling == ShaderHunter::HandlingType::ControllerAnchor)
             {
@@ -2522,6 +2531,7 @@ void VertexManagerBase::Flush()
               // for exactly one draw. Draws with per-vertex position-matrix indices
               // (posmtx) ignore posnormalmatrix entirely — the log flags those so a
               // non-moving element is diagnosable immediately.
+#ifdef ENABLE_VR
               if (g_ActiveConfig.stereo_mode == StereoMode::OpenXR && !vr_native_frame &&
                   g_ActiveConfig.vr_enable_controller_anchor && VR::g_openxr &&
                   VR::g_openxr->IsSessionRunning())
@@ -2598,6 +2608,7 @@ void VertexManagerBase::Flush()
                                m_draw_counter, controller_anchor_params.hand == 0 ? "L" : "R");
                 }
               }
+#endif  // ENABLE_VR
             }
             else
             {
@@ -3132,6 +3143,7 @@ void VertexManagerBase::Flush()
           // (Metroid Prime's morph ball under water): over the whole frame too.
           const bool band_raster_overridden =
               !pane_raster_overridden && full_view_draw && !vr_native_frame &&
+              vr_session_running &&
               xfmem.projection.type == ProjectionType::Orthographic &&
               BPFunctions::SetVRFullViewBandViewport(g_framebuffer_manager.get());
 #ifdef ENABLE_VR
@@ -3655,11 +3667,13 @@ void VertexManagerBase::OnEndFrame()
 #endif
   ElementsGroupManager::GetInstance().OnFrameEnd();
   Core::System::GetInstance().GetGeometryShaderManager().OnEndFrame();
+#ifdef ENABLE_VR
   if (VR::g_openxr)
     VR::g_openxr->CommitCameraAnchorFrame();
   // A VR patch hides the character's head only while an anchor holds the camera.
   VR::CameraAnchorSource::SetEngaged(VR::g_openxr && VR::g_openxr->IsSessionRunning() &&
                                      VR::g_openxr->IsCameraAnchorEngaged());
+#endif
   TextureElementManager::GetInstance().OnFrameEnd();
   HideObjectEngine::Engine::GetInstance().OnFrameEnd();
   GetMetroidElementClassifier().ResetFrame();

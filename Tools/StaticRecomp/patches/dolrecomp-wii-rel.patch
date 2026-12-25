@@ -1,0 +1,1862 @@
+diff --git a/src/app/cli.c b/src/app/cli.c
+index 33d3c23..f6e6a54 100644
+--- a/src/app/cli.c
++++ b/src/app/cli.c
+@@ -18,6 +18,14 @@ void print_usage(const char* argv0) {
+     fprintf(stderr, "  --backend c|llvm               Select generated-code backend (default: c)\n");
+     fprintf(stderr, "  --gamecube                     GameCube mode (no title ID required)\n");
+     fprintf(stderr, "  --rel-base <addr>              Override first virtual load address for REL codegen\n");
++    fprintf(stderr, "  --rel-bss <addr>               BSS address of a single REL (the game allocates it apart)\n");
++    fprintf(stderr, "  --direct-calls                 Cross-chunk calls run directly when dolrecomp_chunk_ready() allows\n");
++    fprintf(stderr, "  --extern-chunks <generated.h>  With --direct-calls: another tree's chunks, callable too\n");
++    fprintf(stderr, "  --inline-cache-ops             dcbst/dcbf/dcbi/icbi call ppc_cache_control in line (C backend)\n");
++    fprintf(stderr, "  --function-chunks              One chunk (C function) per guest function found from call targets\n");
++    fprintf(stderr, "  --function-starts <file>       With --function-chunks: more function starts (hex, one per line)\n");
++    fprintf(stderr, "  --rel-layout <file.rels>       Modules linked at canonical addresses (rel_link.py): run anywhere\n");
++    fprintf(stderr, "  --rel-relocs <file.relocs>     With --rel-layout: the relocated instructions\n");
+     fprintf(stderr, "  --map <path>                   Load optional function names from a linker MAP\n");
+     fprintf(stderr, "  --setup                        Download titles database and optionally install wit\n");
+     fprintf(stderr, "\n");
+@@ -153,6 +161,48 @@ int parse_cli(int argc, char** argv, CliOptions* opts) {
+             continue;
+         }
+ 
++        /* DolphinXR: guarded direct cross-chunk calls, and another tree's chunks to call. */
++        if (strcmp(arg, "--direct-calls") == 0) {
++            opts->direct_calls = 1;
++            continue;
++        }
++
++        if (strcmp(arg, "--inline-cache-ops") == 0) {
++            opts->inline_cache_ops = 1;
++            continue;
++        }
++
++        if (strcmp(arg, "--function-chunks") == 0) {
++            opts->function_chunks = 1;
++            continue;
++        }
++
++        /* DolphinXR: modules linked at canonical addresses (rel_link.py), and extra function
++         * starts (functions only reached through pointers). */
++        if (strcmp(arg, "--rel-layout") == 0 || strcmp(arg, "--rel-relocs") == 0 ||
++            strcmp(arg, "--function-starts") == 0) {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "error: %s needs a path\n", arg);
++                return 0;
++            }
++            if (strcmp(arg, "--rel-layout") == 0)
++                opts->rel_layout_path = argv[++i];
++            else if (strcmp(arg, "--rel-relocs") == 0)
++                opts->rel_relocs_path = argv[++i];
++            else
++                opts->function_starts_path = argv[++i];
++            continue;
++        }
++
++        if (strcmp(arg, "--extern-chunks") == 0) {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "error: --extern-chunks needs a generated.h path\n");
++                return 0;
++            }
++            opts->extern_chunks_path = argv[++i];
++            continue;
++        }
++
+         if (strcmp(arg, "--backend") == 0) {
+             if (i + 1 >= argc) {
+                 fprintf(stderr, "error: --backend needs c or llvm\n");
+@@ -263,6 +313,25 @@ int parse_cli(int argc, char** argv, CliOptions* opts) {
+             continue;
+         }
+ 
++        /* DolphinXR: the BSS address a game gives the REL (allocated apart from the module). */
++        if (strcmp(arg, "--rel-bss") == 0) {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "error: --rel-bss needs an address\n");
++                return 0;
++            }
++            if (!parse_u32_arg(argv[++i], "--rel-bss", &opts->rel_bss))
++                return 0;
++            opts->rel_bss_set = 1;
++            continue;
++        }
++
++        if (strncmp(arg, "--rel-bss=", 10) == 0) {
++            if (!parse_u32_arg(arg + 10, "--rel-bss", &opts->rel_bss))
++                return 0;
++            opts->rel_bss_set = 1;
++            continue;
++        }
++
+         if (strcmp(arg, "--map") == 0) {
+             if (i + 1 >= argc) {
+                 fprintf(stderr, "error: --map needs a path\n");
+diff --git a/src/app/cli.h b/src/app/cli.h
+index 73706f2..2a02dcc 100644
+--- a/src/app/cli.h
++++ b/src/app/cli.h
+@@ -19,9 +19,18 @@ typedef struct {
+     DolRecompBackend backend;
+     u32 jobs;
+     u32 rel_base;
++    u32 rel_bss;
++    const char* extern_chunks_path;
++    const char* rel_layout_path;
++    const char* rel_relocs_path;
++    const char* function_starts_path;
++    int direct_calls;
++    int inline_cache_ops;
++    int function_chunks;
+     int gamecube_mode;
+     int cpu_explicit;
+     int rel_base_set;
++    int rel_bss_set;
+     int setup_mode;
+     int show_help;
+ } CliOptions;
+diff --git a/src/app/main.c b/src/app/main.c
+index c148031..117bb42 100644
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -10,11 +10,78 @@
+ #include "frontend/container/rpx.h"
+ #include "frontend/container/disc_extract.h"
+ #include "backend/emitter.h"
++#include "backend/c_cfg.h"
+ #include "analysis/symbol_map.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
++/* DolphinXR: beside a REL's generated code, what a module needs to find the REL in the game's
++ * RAM and to verify its code there. rel_layout.txt: the header fields Dolphin's StaticRecomp core
++ * matches and each section's linked address. rel_image.dol: the relocated executable sections as
++ * a DOL at their linked addresses (the bytes the game has in RAM once it linked the REL there),
++ * which the module template hashes as it hashes main.dol. */
++static int write_rel_layout(const RELFile* rel, const char* generated_c_path) {
++    char dir[1200];
++    snprintf(dir, sizeof(dir), "%s", generated_c_path);
++    char* slash = strrchr(dir, '/');
++    if (slash)
++        *slash = '\0';
++    else
++        snprintf(dir, sizeof(dir), ".");
++
++    char path[1300];
++    snprintf(path, sizeof(path), "%s/rel_layout.txt", dir);
++    FILE* layout = fopen(path, "w");
++    if (!layout) {
++        fprintf(stderr, "error: cannot write %s\n", path);
++        return 0;
++    }
++    fprintf(layout, "module_id %u\nversion %u\nsection_count %u\nsection_info_offset 0x%X\n"
++                    "file_size 0x%X\n",
++            rel->module_id, rel->version, rel->section_count, read_be32(rel->file_data + 0x10),
++            rel->file_size);
++    for (u32 i = 0; i < rel->section_count; ++i) {
++        const RELSection* section = &rel->sections[i];
++        if (section->size == 0)
++            continue;
++        fprintf(layout, "section %u 0x%08X 0x%X %s\n", section->index, section->address,
++                section->size, section->bss ? "bss" : section->executable ? "exec" : "data");
++    }
++    fclose(layout);
++
++    /* DOL layout: 7 text section slots (file offset, address, size), then 11 data slots. */
++    u8 header[0x100];
++    memset(header, 0, sizeof(header));
++    u32 text_slot = 0;
++    u32 file_offset = sizeof(header);
++    for (u32 i = 0; i < rel->section_count && text_slot < 7; ++i) {
++        const RELSection* section = &rel->sections[i];
++        if (!section->executable || section->size == 0 || !section->data)
++            continue;
++        write_be32(header + 0x00 + text_slot * 4, file_offset);
++        write_be32(header + 0x48 + text_slot * 4, section->address);
++        write_be32(header + 0x90 + text_slot * 4, section->size);
++        file_offset += section->size;
++        ++text_slot;
++    }
++    snprintf(path, sizeof(path), "%s/rel_image.dol", dir);
++    FILE* image = fopen(path, "wb");
++    if (!image) {
++        fprintf(stderr, "error: cannot write %s\n", path);
++        return 0;
++    }
++    fwrite(header, 1, sizeof(header), image);
++    for (u32 i = 0; i < rel->section_count; ++i) {
++        const RELSection* section = &rel->sections[i];
++        if (section->executable && section->size != 0 && section->data)
++            fwrite(section->data, 1, section->size, image);
++    }
++    fclose(image);
++    printf("  rel layout: %s/rel_layout.txt, %s/rel_image.dol\n", dir, dir);
++    return 1;
++}
++
+ int main(int argc, char** argv) {
+     if (argc > 1 && strcmp(argv[1], "extract") == 0)
+         return disc_extract_main(argc - 1, argv + 1);
+@@ -26,6 +93,17 @@ int main(int argc, char** argv) {
+         return 0;
+     if (opts.setup_mode)
+         return run_setup() ? 0 : 1;
++    if ((opts.direct_calls || opts.extern_chunks_path) &&
++        !pipeline_set_direct_calls(opts.extern_chunks_path))
++        return 1;
++    c_cfg_set_inline_cache_ops(opts.inline_cache_ops != 0);
++    if (opts.function_chunks)
++        pipeline_set_function_chunks();
++    if (opts.rel_layout_path &&
++        !emit_load_rel_layout(opts.rel_layout_path, opts.rel_relocs_path))
++        return 1;
++    if (opts.function_starts_path && !pipeline_set_function_starts(opts.function_starts_path))
++        return 1;
+ 
+     const char* input_path  = opts.input_path;
+     const char* title_id_arg = opts.title_id_arg;
+@@ -158,6 +236,8 @@ int main(int argc, char** argv) {
+ 
+     if (rel_mode) {
+         RELFile rel;
++        if (opts.rel_bss_set)
++            rel_set_bss_address(opts.rel_bss);
+         if (!rel_load(&rel, input_path, rel_start_base))
+             return 1;
+ 
+@@ -195,6 +275,10 @@ int main(int argc, char** argv) {
+             rel_free(&rel);
+             return 1;
+         }
++        if (!write_rel_layout(&rel, output_path)) {
++            rel_free(&rel);
++            return 1;
++        }
+ 
+         rel_free(&rel);
+         return 0;
+diff --git a/src/app/pipeline.c b/src/app/pipeline.c
+index a154731..3a96cfb 100644
+--- a/src/app/pipeline.c
++++ b/src/app/pipeline.c
+@@ -24,6 +24,315 @@
+ #include <string.h>
+ #include <errno.h>
+ #include <time.h>
++
++/* DolphinXR: --direct-calls, and the chunk entries of another tree (--extern-chunks). */
++static int g_direct_calls = 0;
++static u32* g_extern_chunk_starts = NULL;
++static u32 g_extern_chunk_count = 0;
++
++static int compare_u32(const void* left, const void* right) {
++    const u32 a = *(const u32*)left;
++    const u32 b = *(const u32*)right;
++    return a < b ? -1 : a > b ? 1 : 0;
++}
++
++int pipeline_set_direct_calls(const char* extern_header) {
++    g_direct_calls = 1;
++    if (!extern_header)
++        return 1;
++    FILE* header = fopen(extern_header, "r");
++    if (!header) {
++        fprintf(stderr, "error: cannot read %s\n", extern_header);
++        return 0;
++    }
++    /* Each chunk is declared "void func_XXXXXXXX(CPUState* ctx);" in its tree's generated.h. */
++    char line[256];
++    u32 capacity = 0;
++    while (fgets(line, sizeof(line), header)) {
++        unsigned address = 0;
++        if (sscanf(line, "void func_%8X(CPUState* ctx);", &address) != 1)
++            continue;
++        if (g_extern_chunk_count == capacity) {
++            capacity = capacity ? capacity * 2u : 256u;
++            u32* grown = (u32*)realloc(g_extern_chunk_starts, capacity * sizeof(u32));
++            if (!grown) {
++                fclose(header);
++                return 0;
++            }
++            g_extern_chunk_starts = grown;
++        }
++        g_extern_chunk_starts[g_extern_chunk_count++] = address;
++    }
++    fclose(header);
++    if (g_extern_chunk_count == 0) {
++        fprintf(stderr, "error: no chunks declared in %s\n", extern_header);
++        return 0;
++    }
++    return 1;
++}
++
++static int g_function_chunks = 0;
++static u32* g_extra_starts = NULL;
++static u32 g_extra_start_count = 0;
++
++int pipeline_set_function_starts(const char* path) {
++    FILE* file = fopen(path, "r");
++    if (!file) {
++        fprintf(stderr, "error: cannot read %s\n", path);
++        return 0;
++    }
++    char line[64];
++    u32 capacity = 0;
++    while (fgets(line, sizeof(line), file)) {
++        unsigned address = 0;
++        if (sscanf(line, "%x", &address) != 1)
++            continue;
++        if (g_extra_start_count == capacity) {
++            capacity = capacity ? capacity * 2u : 1024u;
++            u32* grown = (u32*)realloc(g_extra_starts, capacity * sizeof(u32));
++            if (!grown) {
++                fclose(file);
++                return 0;
++            }
++            g_extra_starts = grown;
++        }
++        g_extra_starts[g_extra_start_count++] = address;
++    }
++    fclose(file);
++    printf("%u extra function starts from %s\n", g_extra_start_count, path);
++    return 1;
++}
++
++void pipeline_set_function_chunks(void) {
++    g_function_chunks = 1;
++    emit_set_function_chunks(1);
++    dispatch_set_function_chunks(1);
++}
++
++static int push_u32(u32** items, u32* count, u32* capacity, u32 value) {
++    if (*count == *capacity) {
++        u32 grown_capacity = *capacity ? *capacity * 2u : 1024u;
++        u32* grown = (u32*)realloc(*items, (size_t)grown_capacity * sizeof(u32));
++        if (!grown)
++            return 0;
++        *items = grown;
++        *capacity = grown_capacity;
++    }
++    (*items)[(*count)++] = value;
++    return 1;
++}
++
++/* DolphinXR --function-chunks: decode every section, take each direct call target (bl, bcl)
++ * inside them as the start of a guest function, and make each function -- from its start to
++ * the next one, at most max_chunk instructions -- a chunk of its own: a C function, a guard
++ * granule, a direct-call target. Consecutive chunks of a section share a C file up to
++ * max_chunk instructions. A function only ever reached through a pointer stays in the chunk
++ * before it, which is correct, only coarser. */
++static int emit_function_chunk_sections(const LoadedCodeSection* sections, u32 section_count,
++                                        FILE* header, FILE* manifest, const char* chunks_dir,
++                                        const char* chunks_label, const char* include_name,
++                                        u32 jobs, u32 max_chunk, FunctionList* funcs,
++                                        SMCAnalysis* smc, u32* file_count) {
++    PPCInst** insts = (PPCInst**)calloc(section_count ? section_count : 1u, sizeof(PPCInst*));
++    u32* entries = NULL;
++    u32 entry_count = 0, entry_capacity = 0;
++    ChunkSpan* spans = NULL;
++    u32 span_count = 0, span_capacity = 0;
++    u32* span_section = NULL;
++    ChunkJob* file_jobs = NULL;
++    u32 file_job_count = 0;
++    u32* chunk_starts = NULL;
++    int ok = 0;
++    if (!insts)
++        goto out;
++
++    for (u32 s = 0; s < section_count; s++) {
++        const LoadedCodeSection* section = &sections[s];
++        if (section->size == 0 || !section->data)
++            continue;
++        const u32 num_insts = section->size / 4u;
++        insts[s] = (PPCInst*)malloc((size_t)num_insts * sizeof(PPCInst));
++        if (!insts[s])
++            goto out;
++        u32 embedded = 0, unknown = 0;
++        for (u32 i = 0; i < num_insts; i++) {
++            const u32 raw = read_be32(section->data + i * 4u);
++            insts[s][i] = ppc_decode(raw, section->address + i * 4u);
++            if (insts[s][i].op == PPC_OP_UNKNOWN &&
++                embedded_data_word(section->embedded_data_mode, raw))
++                insts[s][i].embedded_data = true;
++            if (insts[s][i].embedded_data)
++                embedded++;
++            else if (insts[s][i].op == PPC_OP_UNKNOWN)
++                unknown++;
++        }
++        printf("decoding %s[%u]: %u instructions at 0x%08X (%u embedded data, %u unknown)\n",
++               section->label, section->index, num_insts, section->address, embedded, unknown);
++        if (section->embedded_data_mode == EMBEDDED_DATA_DOL) {
++            analyze_smc_section(sections, section_count, insts[s], num_insts, smc);
++            if (smc->allocation_failed)
++                goto out;
++        }
++    }
++
++    /* Function starts: every direct call target inside these sections. */
++    for (u32 s = 0; s < section_count; s++) {
++        if (!insts[s])
++            continue;
++        const u32 num_insts = sections[s].size / 4u;
++        for (u32 i = 0; i < num_insts; i++) {
++            const PPCInst* inst = &insts[s][i];
++            if (inst->embedded_data || !inst->lk ||
++                (inst->op != PPC_OP_B && inst->op != PPC_OP_BC))
++                continue;
++            const u32 target = inst->branch_target;
++            for (u32 t = 0; t < section_count; t++) {
++                if (insts[t] && (target & 3u) == 0 && target >= sections[t].address &&
++                    target - sections[t].address < sections[t].size) {
++                    if (!push_u32(&entries, &entry_count, &entry_capacity, target))
++                        goto out;
++                    break;
++                }
++            }
++        }
++    }
++    /* DolphinXR --function-starts: functions only reached through pointers, from symbols. */
++    for (u32 k = 0; k < g_extra_start_count; k++) {
++        const u32 target = g_extra_starts[k];
++        for (u32 t = 0; t < section_count; t++) {
++            if (insts[t] && (target & 3u) == 0 && target >= sections[t].address &&
++                target - sections[t].address < sections[t].size) {
++                if (!push_u32(&entries, &entry_count, &entry_capacity, target))
++                    goto out;
++                break;
++            }
++        }
++    }
++    qsort(entries, entry_count, sizeof(u32), compare_u32);
++    {
++        u32 unique = 0;
++        for (u32 i = 0; i < entry_count; i++)
++            if (unique == 0 || entries[unique - 1u] != entries[i])
++                entries[unique++] = entries[i];
++        entry_count = unique;
++    }
++
++    /* Chunks: section start and each function start, at most max_chunk instructions. */
++    {
++        u32 e = 0;
++        for (u32 s = 0; s < section_count; s++) {
++            if (!insts[s])
++                continue;
++            const u32 base = sections[s].address;
++            const u32 num_insts = sections[s].size / 4u;
++            e = 0;  /* sections need not come in address order */
++            while (e < entry_count && entries[e] < base)
++                e++;
++            u32 start = 0;
++            while (start < num_insts) {
++                while (e < entry_count && entries[e] <= base + start * 4u)
++                    e++;
++                u32 end = num_insts;
++                if (e < entry_count && entries[e] < base + num_insts * 4u)
++                    end = (entries[e] - base) / 4u;
++                if (end - start > max_chunk)
++                    end = start + max_chunk;
++                if (span_count == span_capacity) {
++                    span_capacity = span_capacity ? span_capacity * 2u : 1024u;
++                    ChunkSpan* grown = (ChunkSpan*)realloc(spans, span_capacity * sizeof(ChunkSpan));
++                    u32* grown_section = (u32*)realloc(span_section, span_capacity * sizeof(u32));
++                    if (grown)
++                        spans = grown;
++                    if (grown_section)
++                        span_section = grown_section;
++                    if (!grown || !grown_section)
++                        goto out;
++                }
++                spans[span_count].insts = insts[s] + start;
++                spans[span_count].count = end - start;
++                spans[span_count].func_addr = base + start * 4u;
++                span_section[span_count] = s;
++                span_count++;
++                start = end;
++            }
++        }
++    }
++    printf("  %u function chunks from %u call targets\n", span_count, entry_count);
++
++    for (u32 i = 0; i < span_count; i++) {
++        emit_chunk_prototype(header, spans[i].func_addr);
++        if (!function_list_add(funcs, spans[i].func_addr,
++                               spans[i].func_addr + spans[i].count * 4u))
++            goto out;
++    }
++
++    if (g_direct_calls) {
++        const u32 total = funcs->count + g_extern_chunk_count;
++        chunk_starts = (u32*)malloc((size_t)(total ? total : 1u) * sizeof(u32));
++        if (!chunk_starts)
++            goto out;
++        for (u32 i = 0; i < funcs->count; ++i)
++            chunk_starts[i] = funcs->ranges[i].start;
++        for (u32 i = funcs->count; i < total; ++i)
++            chunk_starts[i] = g_extern_chunk_starts[i - funcs->count];
++        qsort(chunk_starts, total, sizeof(u32), compare_u32);
++        emit_set_direct_call_guard(1);
++        emit_set_chunk_table(chunk_starts, total);
++        printf("  guarded direct calls (%u external chunks)\n", g_extern_chunk_count);
++    }
++
++    /* Files: consecutive chunks of one section, up to max_chunk instructions each. */
++    file_jobs = (ChunkJob*)calloc(span_count ? span_count : 1u, sizeof(ChunkJob));
++    if (!file_jobs)
++        goto out;
++    for (u32 first = 0; first < span_count;) {
++        u32 last = first + 1u, instructions = spans[first].count;
++        while (last < span_count && span_section[last] == span_section[first] &&
++               instructions + spans[last].count <= max_chunk) {
++            instructions += spans[last].count;
++            last++;
++        }
++        const LoadedCodeSection* section = &sections[span_section[first]];
++        ChunkJob* job = &file_jobs[file_job_count++];
++        char chunk_name[128];
++        snprintf(chunk_name, sizeof(chunk_name), "chunk_%04u_%s%u_%08X.c", *file_count,
++                 section->label, section->index, spans[first].func_addr);
++        if (!join_path(job->path, sizeof(job->path), chunks_dir, chunk_name) ||
++            snprintf(job->include_name, sizeof(job->include_name), "%s", include_name) >=
++                (int)sizeof(job->include_name)) {
++            fprintf(stderr, "error: chunk path is too long\n");
++            goto out;
++        }
++        job->spans = &spans[first];
++        job->span_count = last - first;
++        job->func_addr = spans[first].func_addr;
++        fprintf(manifest, "// %s/%s\n", chunks_label, chunk_name);
++        (*file_count)++;
++        first = last;
++    }
++    {
++        u32 active_jobs = effective_chunk_jobs(file_job_count, jobs);
++        printf("  writing %u files with %u job%s\n", file_job_count, active_jobs,
++               active_jobs == 1 ? "" : "s");
++    }
++    ok = run_chunk_jobs(file_jobs, file_job_count, jobs);
++
++out:
++    if (!ok)
++        fprintf(stderr, "error: function chunk output failed\n");
++    emit_set_chunk_table(NULL, 0);
++    free(chunk_starts);
++    free(file_jobs);
++    free(span_section);
++    free(spans);
++    free(entries);
++    if (insts) {
++        for (u32 s = 0; s < section_count; s++)
++            free(insts[s]);
++        free(insts);
++    }
++    return ok;
++}
+ #ifndef _WIN32
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -937,7 +1246,18 @@ int emit_code_sections_split(const LoadedCodeSection* sections,
+     FunctionList funcs = {0};
+     SMCAnalysis smc = {0};
+ 
+-    for (u32 s = 0; s < section_count; s++) {
++    if (g_function_chunks &&
++        !emit_function_chunk_sections(sections, section_count, header, manifest, chunks_dir,
++                                      chunks_label, include_name, jobs, chunk_instructions,
++                                      &funcs, &smc, &file_count)) {
++        smc_analysis_free(&smc);
++        function_list_free(&funcs);
++        fclose(header);
++        fclose(manifest);
++        return 0;
++    }
++
++    for (u32 s = 0; s < section_count && !g_function_chunks; s++) {
+         const LoadedCodeSection* section = &sections[s];
+         if (section->size == 0 || !section->data) continue;
+ 
+@@ -1087,14 +1407,26 @@ int emit_code_sections_split(const LoadedCodeSection* sections,
+         // funcs accumulates across sections; targets in a later section still
+         // fall back to the dispatcher because their symbols are not known yet.
+         const char* direct = getenv("DOLRECOMP_UNSAFE_DIRECT_CALLS");
++        const int unsafe_direct = direct && strcmp(direct, "1") == 0;
+         u32* chunk_starts = NULL;
+-        if (direct && strcmp(direct, "1") == 0) {
+-            printf("  unsafe cross-chunk direct calls enabled\n");
+-            chunk_starts = (u32*)malloc((size_t)funcs.count * sizeof(u32));
++        if (unsafe_direct || g_direct_calls) {
++            /* DolphinXR: --direct-calls guards each call (dolrecomp_chunk_ready), and may also
++             * call another tree's chunks (--extern-chunks). */
++            if (unsafe_direct)
++                printf("  unsafe cross-chunk direct calls enabled\n");
++            else
++                printf("  guarded cross-chunk direct calls (%u external chunks)\n",
++                       g_extern_chunk_count);
++            emit_set_direct_call_guard(!unsafe_direct);
++            const u32 total = funcs.count + (unsafe_direct ? 0u : g_extern_chunk_count);
++            chunk_starts = (u32*)malloc((size_t)total * sizeof(u32));
+             if (chunk_starts) {
+                 for (u32 i = 0; i < funcs.count; ++i)
+                     chunk_starts[i] = funcs.ranges[i].start;
+-                emit_set_chunk_table(chunk_starts, funcs.count);
++                for (u32 i = funcs.count; i < total; ++i)
++                    chunk_starts[i] = g_extern_chunk_starts[i - funcs.count];
++                qsort(chunk_starts, total, sizeof(u32), compare_u32);
++                emit_set_chunk_table(chunk_starts, total);
+             }
+         }
+ 
+diff --git a/src/app/pipeline.h b/src/app/pipeline.h
+index 65ecd3d..2237faa 100644
+--- a/src/app/pipeline.h
++++ b/src/app/pipeline.h
+@@ -26,4 +26,17 @@ int emit_rel_directory(const char* input_dir, const char* output_root,
+                        DolRecompCPU cpu, u32 jobs, u32 start_base,
+                        DolRecompBackend backend);
+ 
++/* DolphinXR: direct cross-chunk calls a runtime can still guard (--direct-calls): each call asks
++ * int dolrecomp_chunk_ready(u32 chunk_start), which the runtime provides, whether the target chunk
++ * may run, and returns to it otherwise. extern_header: another tree of the same module whose
++ * chunks may be called too (main.dol's generated.h, for a REL). Returns 0 on a bad header. */
++int pipeline_set_direct_calls(const char* extern_header);
++
++/* DolphinXR: --function-chunks (C backend). A chunk -- one C function -- per guest function
++ * found from call targets, instead of fixed 4096-instruction windows; several per C file. With
++ * direct calls, guest calls and returns become host calls and returns. */
++void pipeline_set_function_chunks(void);
++/* DolphinXR --function-starts: more function starts for --function-chunks (hex, one per line). */
++int pipeline_set_function_starts(const char* path);
++
+ #endif
+diff --git a/src/backend/c_cfg.c b/src/backend/c_cfg.c
+index 3bd8850..9b6bd5d 100644
+--- a/src/backend/c_cfg.c
++++ b/src/backend/c_cfg.c
+@@ -5,12 +5,25 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++/* DolphinXR: --inline-cache-ops emits dcbst/dcbf/dcbi/icbi as an in-line ppc_cache_control
++ * call instead of an interpreter fallback that ends the block. */
++static bool g_inline_cache_ops = false;
++
++void c_cfg_set_inline_cache_ops(bool enabled) {
++    g_inline_cache_ops = enabled;
++}
++
++bool c_cfg_inline_cache_ops(void) {
++    return g_inline_cache_ops;
++}
++
+ static bool instruction_uses_fallback(const PPCInst* inst) {
+     switch (inst->op) {
+     case PPC_OP_DCBST:
+     case PPC_OP_DCBF:
+     case PPC_OP_DCBI:
+     case PPC_OP_ICBI:
++        return !g_inline_cache_ops;
+     case PPC_OP_UNKNOWN:
+         return true;
+     case PPC_OP_MFSPR:
+@@ -102,6 +115,14 @@ static u32 instruction_cycles(const PPCInst* inst) {
+         return 40;
+     case PPC_OP_DCBZ:
+         return 5;
++    /* Only reached with --inline-cache-ops (otherwise these are fallbacks, cost 0 here and
++     * charged by the chassis): Dolphin's PPCTables costs. */
++    case PPC_OP_DCBST:
++    case PPC_OP_DCBF:
++    case PPC_OP_DCBI:
++        return 5;
++    case PPC_OP_ICBI:
++        return 4;
+     case PPC_OP_DCBTST:
+     case PPC_OP_DCBT:
+         return 2;
+diff --git a/src/backend/c_cfg.h b/src/backend/c_cfg.h
+index 4f732f2..e4dca68 100644
+--- a/src/backend/c_cfg.h
++++ b/src/backend/c_cfg.h
+@@ -15,6 +15,9 @@ typedef struct {
+     u32* loop_ends;
+ } CFunctionCFG;
+ 
++void c_cfg_set_inline_cache_ops(bool enabled);
++bool c_cfg_inline_cache_ops(void);
++
+ bool c_function_cfg_build(CFunctionCFG* cfg, const PPCInst* insts, u32 count,
+                           u32 function_address);
+ void c_function_cfg_destroy(CFunctionCFG* cfg);
+diff --git a/src/backend/codegen.c b/src/backend/codegen.c
+index 39ed6a2..4c69384 100644
+--- a/src/backend/codegen.c
++++ b/src/backend/codegen.c
+@@ -34,7 +34,16 @@ int emit_chunk_file(const ChunkJob* job) {
+ 
+     fprintf(chunk, "// DolRecomp output\n");
+     fprintf(chunk, "#include \"../%s\"\n\n", job->include_name);
+-    if (!emit_function(chunk, job->insts, job->count, job->func_addr)) {
++    if (job->span_count) {
++        for (u32 i = 0; i < job->span_count; ++i) {
++            const ChunkSpan* span = &job->spans[i];
++            if (!emit_function(chunk, span->insts, span->count, span->func_addr)) {
++                fclose(chunk);
++                remove(job->path);
++                return 0;
++            }
++        }
++    } else if (!emit_function(chunk, job->insts, job->count, job->func_addr)) {
+         fclose(chunk);
+         remove(job->path);
+         return 0;
+diff --git a/src/backend/codegen.h b/src/backend/codegen.h
+index 8cacd0a..2e3038f 100644
+--- a/src/backend/codegen.h
++++ b/src/backend/codegen.h
+@@ -9,12 +9,21 @@
+ 
+ #define EMIT_CHUNK_INSTRUCTIONS 4096u
+ 
++/* DolphinXR --function-chunks: one C function per span, several spans per file. */
++typedef struct {
++    const PPCInst* insts;
++    u32 count;
++    u32 func_addr;
++} ChunkSpan;
++
+ typedef struct {
+     const PPCInst* insts;
+     u32 count;
+     u32 func_addr;
+     char path[1200];
+     char include_name[512];
++    const ChunkSpan* spans;  /* when span_count != 0, these instead of insts/count/func_addr */
++    u32 span_count;
+ } ChunkJob;
+ 
+ typedef int (*ParallelJobFunction)(const void* job, void* user);
+diff --git a/src/backend/dispatch.c b/src/backend/dispatch.c
+index 41dca99..c1c3b56 100644
+--- a/src/backend/dispatch.c
++++ b/src/backend/dispatch.c
+@@ -29,15 +29,28 @@ typedef enum {
+ // A 4 KiB page is small enough that a page holds only a handful of runs even
+ // under the most irregular plan measured here (E008a's mean chunk was 87
+ // instructions, so ~11 per page), and the whole index is one u32 per page.
+-#define DISPATCH_PAGE_SHIFT 12u
++// DolphinXR --function-chunks: a chunk per guest function, so 256-byte pages (a few chunks each).
++static u32 g_dispatch_page_shift = 12u;
++#define DISPATCH_PAGE_SHIFT g_dispatch_page_shift
++static int g_dispatch_function_chunks = 0;
++
++void dispatch_set_function_chunks(int enabled) {
++    g_dispatch_function_chunks = enabled;
++    g_dispatch_page_shift = enabled ? 8u : 12u;
++}
+ 
+ // Refuse the page index if the code sections are scattered far enough apart
+-// that the table would dwarf the thing it indexes. 256 MiB of guest address
+-// space is 65,536 pages, 256 KiB of table; MEM1 is 24 MiB, so this never fires
+-// on a GameCube title and exists so a bad input degrades rather than explodes.
+-#define DISPATCH_MAX_INDEX_PAGES 65536u
++// that the table would dwarf the thing it indexes, so a bad input degrades
++// rather than explodes. DolphinXR: 2^20 pages (4 MiB of table): with 256-byte
++// pages the old 65,536 covered only 16 MiB, and RELs linked at canonical
++// addresses (code from 0x81800000, --rel-layout) put 26 MiB between the first
++// and last chunk; the linear chain that replaced the index then took ~40% of
++// F-Zero GX's CPU thread.
++#define DISPATCH_MAX_INDEX_PAGES (1u << 20)
+ 
+ static DispatchLookupMode dispatch_lookup_mode(void) {
++    if (g_dispatch_function_chunks)
++        return DISPATCH_LOOKUP_INDEXED;  /* thousands of chunks: no linear chain */
+     const char* configured = getenv("DOLRECOMP_DISPATCH_LOOKUP");
+     if (!configured || !configured[0])
+         return DISPATCH_LOOKUP_LINEAR;
+@@ -366,6 +379,14 @@ static void emit_lookup_linear(FILE* out, const FunctionList* funcs) {
+ 
+ void emit_dispatch_helpers(FILE* out, const FunctionList* funcs, u32 entry_point) {
+     fprintf(out, "\n#define DOLRECOMP_ENTRY_POINT 0x%08Xu\n", entry_point);
++    // DolphinXR: the code the chunks cover, as plain lines (a table generator reads these; the
++    // indexed lookup below has no per-range conditions to parse).
++    for (u32 i = 0; i < funcs->count;) {
++        u32 start = funcs->ranges[i].start, end = funcs->ranges[i].end;
++        for (i++; i < funcs->count && funcs->ranges[i].start == end; i++)
++            end = funcs->ranges[i].end;
++        fprintf(out, "// DOLRECOMP_CODE_RANGE 0x%08X 0x%08X\n", start, end);
++    }
+     fprintf(out, "\ntypedef void (*DolRecompFunction)(CPUState* ctx);\n");
+     fprintf(out, "\n#if defined(__GNUC__) || defined(__clang__)\n");
+     fprintf(out, "#define DOLRECOMP_UNUSED __attribute__((unused))\n");
+diff --git a/src/backend/dispatch.h b/src/backend/dispatch.h
+index 55122bd..f05dad6 100644
+--- a/src/backend/dispatch.h
++++ b/src/backend/dispatch.h
+@@ -19,5 +19,7 @@ void emit_chunk_prototype(FILE* out, u32 func_addr);
+ void function_list_free(FunctionList* list);
+ int function_list_add(FunctionList* list, u32 start, u32 end);
+ void emit_dispatch_helpers(FILE* out, const FunctionList* funcs, u32 entry_point);
++/* DolphinXR --function-chunks: indexed lookup with 256-byte pages. */
++void dispatch_set_function_chunks(int enabled);
+ 
+ #endif
+diff --git a/src/backend/emitter.c b/src/backend/emitter.c
+index 1cae76f..1034eb3 100644
+--- a/src/backend/emitter.c
++++ b/src/backend/emitter.c
+@@ -4,6 +4,188 @@
+ #include "emitter.h"
+ #include "backend/c_cfg.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++
++/* DolphinXR --rel-layout / --rel-relocs: modules (RELs) linked at canonical addresses
++ * (Tools/StaticRecomp/rel_link.py) and compiled there, but run wherever the game links them. Each
++ * module section is a slot whose run-time start the runtime keeps in dolrecomp_rel_base[slot]
++ * (0 while unlinked). Code in a module computes every guest-visible code address from its
++ * section's run-time start (pc, lr, exception addresses), keys its entry switch on the canonical
++ * address, and computes each relocated immediate (the HA/HI/LO halves the game's OSLink writes)
++ * from the target section's run-time start plus the addend. Written before the workers fork,
++ * read-only after. */
++typedef struct {
++    u32 start;
++    u32 size;
++    u32 slot;
++} RelCodeSlot;
++typedef struct {
++    u32 address;
++    char kind; /* 'A' (HA), 'H' (HI), 'L' (LO) */
++    u32 slot;
++    u32 addend;
++} RelReloc;
++static RelCodeSlot* g_rel_code_slots = NULL;
++static u32 g_rel_code_slot_count = 0;
++static RelReloc* g_rel_relocs = NULL;
++static u32 g_rel_reloc_count = 0;
++/* All modules' canonical code (rel_link.py puts it above RAM, or below 0x80000000 when it is too
++ * big for the room there): no run-time pc is in it. */
++static u32 g_rel_code_start = 0;
++static u32 g_rel_code_size = 0;
++/* The instruction being emitted, its relocation and whether an emitter used it. */
++/* Per thread: codegen.c emits chunks on worker threads. */
++static _Thread_local const RelReloc* g_cur_reloc = NULL;
++static _Thread_local int g_cur_reloc_used = 0;
++
++static int compare_code_slots(const void* left, const void* right) {
++    const RelCodeSlot* a = (const RelCodeSlot*)left;
++    const RelCodeSlot* b = (const RelCodeSlot*)right;
++    return a->start < b->start ? -1 : a->start > b->start ? 1 : 0;
++}
++
++static int compare_relocs(const void* left, const void* right) {
++    const RelReloc* a = (const RelReloc*)left;
++    const RelReloc* b = (const RelReloc*)right;
++    return a->address < b->address ? -1 : a->address > b->address ? 1 : 0;
++}
++
++int emit_load_rel_layout(const char* layout_path, const char* relocs_path) {
++    FILE* layout = fopen(layout_path, "r");
++    if (!layout) {
++        fprintf(stderr, "error: cannot read %s\n", layout_path);
++        return 0;
++    }
++    char line[512];
++    u32 capacity = 0;
++    while (fgets(line, sizeof(line), layout)) {
++        unsigned slot, index, start, size, exec, bss;
++        if (sscanf(line, "section %u %u %x %x %u %u", &slot, &index, &start, &size, &exec, &bss) != 6 ||
++            !exec || !size)
++            continue;
++        if (g_rel_code_slot_count == capacity) {
++            capacity = capacity ? capacity * 2u : 64u;
++            RelCodeSlot* grown = (RelCodeSlot*)realloc(g_rel_code_slots, capacity * sizeof(RelCodeSlot));
++            if (!grown) {
++                fclose(layout);
++                return 0;
++            }
++            g_rel_code_slots = grown;
++        }
++        g_rel_code_slots[g_rel_code_slot_count].start = start;
++        g_rel_code_slots[g_rel_code_slot_count].size = size;
++        g_rel_code_slots[g_rel_code_slot_count].slot = slot;
++        g_rel_code_slot_count++;
++    }
++    fclose(layout);
++    qsort(g_rel_code_slots, g_rel_code_slot_count, sizeof(RelCodeSlot), compare_code_slots);
++    if (g_rel_code_slot_count) {
++        const RelCodeSlot* last = &g_rel_code_slots[g_rel_code_slot_count - 1u];
++        g_rel_code_start = g_rel_code_slots[0].start;
++        g_rel_code_size = last->start + last->size - g_rel_code_start;
++    }
++
++    if (relocs_path) {
++        FILE* relocs = fopen(relocs_path, "r");
++        if (!relocs) {
++            fprintf(stderr, "error: cannot read %s\n", relocs_path);
++            return 0;
++        }
++        capacity = 0;
++        while (fgets(line, sizeof(line), relocs)) {
++            unsigned address, slot, addend;
++            char kind[8];
++            if (sscanf(line, "%x %7s %u %x", &address, kind, &slot, &addend) != 4)
++                continue;
++            if (g_rel_reloc_count == capacity) {
++                capacity = capacity ? capacity * 2u : 4096u;
++                RelReloc* grown = (RelReloc*)realloc(g_rel_relocs, capacity * sizeof(RelReloc));
++                if (!grown) {
++                    fclose(relocs);
++                    return 0;
++                }
++                g_rel_relocs = grown;
++            }
++            g_rel_relocs[g_rel_reloc_count].address = address;
++            g_rel_relocs[g_rel_reloc_count].kind = strcmp(kind, "HA") == 0 ? 'A' :
++                                                   strcmp(kind, "HI") == 0 ? 'H' : 'L';
++            g_rel_relocs[g_rel_reloc_count].slot = slot;
++            g_rel_relocs[g_rel_reloc_count].addend = addend;
++            g_rel_reloc_count++;
++        }
++        fclose(relocs);
++        qsort(g_rel_relocs, g_rel_reloc_count, sizeof(RelReloc), compare_relocs);
++    }
++    printf("REL layout: %u code sections, %u relocated instructions\n", g_rel_code_slot_count,
++           g_rel_reloc_count);
++    return 1;
++}
++
++static const RelCodeSlot* rel_code_slot_for(u32 addr) {
++    u32 lo = 0, hi = g_rel_code_slot_count;
++    while (lo < hi) {
++        u32 mid = lo + (hi - lo) / 2u;
++        if (g_rel_code_slots[mid].start <= addr)
++            lo = mid + 1u;
++        else
++            hi = mid;
++    }
++    if (!lo)
++        return NULL;
++    const RelCodeSlot* slot = &g_rel_code_slots[lo - 1u];
++    return addr - slot->start < slot->size ? slot : NULL;
++}
++
++static const RelReloc* rel_reloc_at(u32 addr) {
++    u32 lo = 0, hi = g_rel_reloc_count;
++    while (lo < hi) {
++        u32 mid = lo + (hi - lo) / 2u;
++        if (g_rel_relocs[mid].address < addr)
++            lo = mid + 1u;
++        else
++            hi = mid;
++    }
++    return lo < g_rel_reloc_count && g_rel_relocs[lo].address == addr ? &g_rel_relocs[lo] : NULL;
++}
++
++/* A guest code address as C: the constant itself, or, in a module, its section's run-time start
++ * plus the offset. Rotating buffers: one fprintf may take several. */
++static const char* pcx(u32 addr) {
++    static _Thread_local char buffers[8][64];
++    static _Thread_local unsigned next = 0;
++    char* buffer = buffers[next++ & 7u];
++    const RelCodeSlot* slot = rel_code_slot_for(addr);
++    if (slot)
++        snprintf(buffer, 64, "(dolrecomp_rel_base[%u] + 0x%Xu)", slot->slot, addr - slot->start);
++    else
++        snprintf(buffer, 64, "0x%08Xu", addr);
++    return buffer;
++}
++
++/* The entry switch's operand: a module function's entries are its canonical addresses; ctx->pc
++ * holds the run-time one (or the canonical one, from a dispatcher handed that). */
++static void emit_switch_on_pc(FILE* out, u32 func_addr) {
++    const RelCodeSlot* slot = rel_code_slot_for(func_addr);
++    if (slot)
++        fprintf(out, "    switch (DOLRECOMP_REL_CANON(ctx->pc, %uu, 0x%08Xu)) {\n", slot->slot,
++                slot->start);
++    else
++        fprintf(out, "    switch (ctx->pc) {\n");
++}
++
++/* The relocated value of the current instruction, when it has one of `kind` ('A', 'H' or 'L'):
++ * the section's run-time start plus the addend. */
++static const char* rel_value(char kind) {
++    static _Thread_local char buffer[64];
++    if (!g_cur_reloc || g_cur_reloc->kind != kind)
++        return NULL;
++    g_cur_reloc_used = 1;
++    snprintf(buffer, sizeof(buffer), "(dolrecomp_rel_base[%u] + 0x%Xu)", g_cur_reloc->slot,
++             g_cur_reloc->addend);
++    return buffer;
++}
++
+ static u32 cr_field_shift(u8 crf) {
+     return 4u * (7u - (u32)crf);
+ }
+@@ -90,6 +272,14 @@ static void emit_fcompare(FILE* out, const PPCInst* inst) {
+ }
+ 
+ static void emit_dform_ea(FILE* out, u8 ra, s16 simm, bool update) {
++    const char* lo = rel_value('L');
++    if (lo) {
++        if (ra == 0 && !update)
++            fprintf(out, "(u32)(s32)(s16)(u16)%s", lo);
++        else
++            fprintf(out, "ctx->gpr[%u] + (u32)(s32)(s16)(u16)%s", ra, lo);
++        return;
++    }
+     if (ra == 0 && !update) {
+         fprintf(out, "(u32)(s32)(%d)", (int)simm);
+     } else {
+@@ -247,9 +437,9 @@ static void emit_psq_load(FILE* out, const PPCInst* inst, bool indexed,
+         emit_dform_ea(out, inst->rA, inst->simm, update);
+     }
+     fprintf(out, ";\n");
+-    fprintf(out, "        ppc_psq_load_inline(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
++    fprintf(out, "        ppc_psq_load_inline(ctx, %uu, ea, %s, %uu, %s, %s);\n",
+             inst->rD, inst->w ? "true" : "false", inst->i,
+-            indexed ? "true" : "false", inst->address);
++            indexed ? "true" : "false", pcx(inst->address));
+     fprintf(out, "        if (ctx->exception) return;\n");
+     if (update) {
+         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
+@@ -267,9 +457,9 @@ static void emit_psq_store(FILE* out, const PPCInst* inst, bool indexed,
+         emit_dform_ea(out, inst->rA, inst->simm, update);
+     }
+     fprintf(out, ";\n");
+-    fprintf(out, "        ppc_psq_store_inline(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
++    fprintf(out, "        ppc_psq_store_inline(ctx, %uu, ea, %s, %uu, %s, %s);\n",
+             inst->rS, inst->w ? "true" : "false", inst->i,
+-            indexed ? "true" : "false", inst->address);
++            indexed ? "true" : "false", pcx(inst->address));
+     fprintf(out, "        if (ctx->exception) return;\n");
+     if (update) {
+         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
+@@ -317,6 +507,18 @@ static bool branch_target_is_local(u32 func_start, u32 func_end, u32 target) {
+ // branch takes the safe return-to-chassis path.
+ static const u32* g_chunk_starts = NULL;
+ static u32 g_chunk_count = 0;
++static int g_direct_call_guard = 0;
++/* DolphinXR --function-chunks: chunks are guest functions; calls name their target chunk by
++ * index (dolrecomp_chunk_ready_at), tail branches and indirect calls run directly too. */
++static int g_function_chunks_emit = 0;
++
++void emit_set_direct_call_guard(int enabled) {
++    g_direct_call_guard = enabled;
++}
++
++void emit_set_function_chunks(int enabled) {
++    g_function_chunks_emit = enabled;
++}
+ 
+ void emit_set_chunk_table(const u32* starts, u32 count) {
+     g_chunk_starts = count ? starts : NULL;
+@@ -340,6 +542,93 @@ static u32 chunk_start_for(u32 addr) {
+     return lo ? g_chunk_starts[lo - 1u] : 0;
+ }
+ 
++// Index of the chunk starting at `chunk_start` in the sorted chunk table: with --function-chunks
++// it is the chunk's index in the module's merged table too (the runtime checks that it is).
++static u32 chunk_index_of(u32 chunk_start) {
++    u32 lo = 0, hi = g_chunk_count;
++    while (lo < hi) {
++        u32 mid = lo + (hi - lo) / 2u;
++        if (g_chunk_starts[mid] < chunk_start)
++            lo = mid + 1u;
++        else
++            hi = mid;
++    }
++    return lo;
++}
++
++static void emit_chunk_ready_condition(FILE* out, u32 target_chunk) {
++    if (g_function_chunks_emit) {
++        fprintf(out, "dolrecomp_chunk_ready_at(%uu, 0x%08Xu) && dolrecomp_call_enter()",
++                chunk_index_of(target_chunk), target_chunk);
++    } else if (g_direct_call_guard) {
++        fprintf(out, "dolrecomp_chunk_ready(0x%08Xu) && dolrecomp_call_enter()", target_chunk);
++    } else {
++        fprintf(out, "dolrecomp_call_enter()");
++    }
++}
++
++// --function-chunks: a branch without link into another chunk (a tail call, or a jump into
++// code another function shares) runs that chunk directly, then returns: when it finishes, ctx->pc
++// is where this function's caller resumes. The budget check keeps chains of such jumps from
++// running past the dispatcher's timing.
++static bool emit_cross_chunk_jump(FILE* out, const PPCInst* inst) {
++    if (!g_function_chunks_emit || !g_direct_call_guard)
++        return false;
++    u32 target_chunk = chunk_start_for(inst->branch_target);
++    if (!target_chunk)
++        return false;
++    fprintf(out, "            ctx->pc = %s;\n", pcx(inst->branch_target));
++    fprintf(out, "            if (ctx->downcount > -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET && ");
++    emit_chunk_ready_condition(out, target_chunk);
++    fprintf(out, ") {\n");
++    fprintf(out, "                void func_%08X(CPUState* ctx);\n", target_chunk);
++    fprintf(out, "                func_%08X(ctx);\n", target_chunk);
++    fprintf(out, "                dolrecomp_call_leave();\n");
++    fprintf(out, "            }\n");
++    fprintf(out, "            return;\n");
++    return true;
++}
++
++
++// DolphinXR --function-chunks: a function that runs off its end into the next one (Metrowerks's
++// _savegpr_NN/_restgpr_NN: a run of stw/lwz with an entry at every register, so every
++// instruction is a function of its own) runs the next chunk directly, as a tail branch does,
++// instead of returning to the chassis once per instruction.
++static bool inst_never_falls_through(const PPCInst* inst) {
++    if (inst->embedded_data)
++        return false;
++    switch (inst->op) {
++    case PPC_OP_B:
++        return !inst->lk;
++    case PPC_OP_BC:
++    case PPC_OP_BCLR:
++    case PPC_OP_BCCTR:
++        /* BO 1z1zz: branch always. */
++        return !inst->lk && (inst->bo & 0x14u) == 0x14u;
++    case PPC_OP_RFI:
++        return true;
++    default:
++        return false;
++    }
++}
++
++static void emit_fallthrough_call(FILE* out, const PPCInst* last, u32 func_end) {
++    if (!g_function_chunks_emit || !g_direct_call_guard)
++        return;
++    /* Most functions end in blr: nothing runs past them, and the call would only add code (and
++     * hide the function's end from psfast.py). */
++    if (inst_never_falls_through(last))
++        return;
++    if (chunk_start_for(func_end) != func_end)
++        return;
++    fprintf(out, "    if (ctx->downcount > -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET && ");
++    emit_chunk_ready_condition(out, func_end);
++    fprintf(out, ") {\n");
++    fprintf(out, "        void func_%08X(CPUState* ctx);\n", func_end);
++    fprintf(out, "        func_%08X(ctx);\n", func_end);
++    fprintf(out, "        dolrecomp_call_leave();\n");
++    fprintf(out, "    }\n");
++}
+ 
+ // A cross-chunk `bl` whose target chunk is known: call it directly instead of
+ // returning to the chassis. The chassis round trip costs two rel-section scans,
+@@ -363,13 +652,19 @@ static bool emit_cross_chunk_call(FILE* out, const PPCInst* inst,
+     if (!branch_target_is_local(func_start, func_end, continuation))
+         return false;
+ 
+-    fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
+-    fprintf(out, "            if (dolrecomp_call_enter()) {\n");
++    fprintf(out, "            ctx->pc = %s;\n", pcx(inst->branch_target));
++    // DolphinXR: with the guard, only into a chunk the runtime has checked; otherwise it runs
++    // the call.
++    if (g_direct_call_guard && !g_function_chunks_emit)
++        fprintf(out, "            int dolrecomp_chunk_ready(u32 chunk_start);\n");
++    fprintf(out, "            if (");
++    emit_chunk_ready_condition(out, target_chunk);
++    fprintf(out, ") {\n");
+     fprintf(out, "                void func_%08X(CPUState* ctx);\n", target_chunk);
+     fprintf(out, "                func_%08X(ctx);\n", target_chunk);
+     fprintf(out, "                dolrecomp_call_leave();\n");
+-    fprintf(out, "                if (ctx->pc == 0x%08Xu) goto label_%08X;\n",
+-            continuation, continuation);
++    fprintf(out, "                if (ctx->pc == %s) goto label_%08X;\n",
++            pcx(continuation), continuation);
+     fprintf(out, "            }\n");
+     fprintf(out, "            return;\n");
+     return true;
+@@ -381,17 +676,17 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+     bool local_backward = local_target && inst->branch_target <= inst->address;
+ 
+     if (inst->lk) {
+-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
++        fprintf(out, "            ctx->lr = %s;\n", pcx(inst->address + 4));
+         if (local_target) {
+             if (local_backward) {
+                 fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {\n");
+-                fprintf(out, "                ctx->pc = 0x%08Xu;\n", inst->branch_target);
++                fprintf(out, "                ctx->pc = %s;\n", pcx(inst->branch_target));
+                 fprintf(out, "                return;\n");
+                 fprintf(out, "            }\n");
+             }
+             fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+         } else if (!emit_cross_chunk_call(out, inst, func_start, func_end)) {
+-            fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "            ctx->pc = %s;\n", pcx(inst->branch_target));
+             fprintf(out, "            return;\n");
+         }
+         return;
+@@ -399,18 +694,18 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+     if (local_backward) {
+         if (direct_backedge) {
+             fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {\n");
+-            fprintf(out, "                ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "                ctx->pc = %s;\n", pcx(inst->branch_target));
+             fprintf(out, "                return;\n");
+             fprintf(out, "            }\n");
+             fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+         } else {
+-            fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++            fprintf(out, "            ctx->pc = %s;\n", pcx(inst->branch_target));
+             fprintf(out, "            return;\n");
+         }
+     } else if (local_target) {
+         fprintf(out, "            goto label_%08X;\n", inst->branch_target);
+-    } else {
+-        fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
++    } else if (!emit_cross_chunk_jump(out, inst)) {
++        fprintf(out, "            ctx->pc = %s;\n", pcx(inst->branch_target));
+         fprintf(out, "            return;\n");
+     }
+ }
+@@ -418,19 +713,41 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst,
+ static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
+                                 const char* target_expr,
+                                 bool route_local_returns,
+-                                u32 function_address) {
++                                u32 function_address, u32 function_end) {
++    const bool function_mode = g_function_chunks_emit && g_direct_call_guard;
++    const u32 continuation = inst->address + 4u;
+     fprintf(out, "    {\n");
+     fprintf(out, "        u32 target = %s;\n", target_expr);
+     emit_branch_condition(out, inst->bo, inst->bi);
+     fprintf(out, "        if (ctr_ok && cr_ok) {\n");
+     if (inst->lk) {
+-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
++        fprintf(out, "            ctx->lr = %s;\n", pcx(continuation));
+     }
+     fprintf(out, "            ctx->pc = target;\n");
+-    if (route_local_returns)
++    if (function_mode && inst->lk) {
++        // DolphinXR --function-chunks: an indirect call (virtual call, function pointer) runs
++        // its target directly when the runtime finds a ready chunk there.
++        if (branch_target_is_local(function_address, function_end, continuation)) {
++            fprintf(out, "            if (dolrecomp_call_indirect(ctx, target) && "
++                         "ctx->pc == %s) goto label_%08X;\n",
++                    pcx(continuation), continuation);
++        } else {
++            fprintf(out, "            dolrecomp_call_indirect(ctx, target);\n");
++        }
++        fprintf(out, "            return;\n");
++    } else if (function_mode && inst->op == PPC_OP_BCCTR) {
++        // A jump through ctr: into this function (a switch's jump table) through its own entry
++        // switch, elsewhere as an indirect tail call.
++        fprintf(out, "            if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) return;\n");
++        fprintf(out, "            if (target - %s < 0x%08Xu) goto entry_dispatch;\n",
++                pcx(function_address), function_end - function_address);
++        fprintf(out, "            dolrecomp_call_indirect(ctx, target);\n");
++        fprintf(out, "            return;\n");
++    } else if (route_local_returns) {
+         fprintf(out, "            goto return_dispatch_%08X;\n", function_address);
+-    else
++    } else {
+         fprintf(out, "            return;\n");
++    }
+     fprintf(out, "        }\n");
+     fprintf(out, "    }\n");
+ }
+@@ -485,6 +802,7 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "\n"
+         "#define DOLRECOMP_CPU_%s 1\n"
+         "#define DOLRECOMP_CPU_NAME \"%s\"\n"
++        "%s"
+         "\n"
+         "#include <string.h>\n"
+         "#include <math.h>\n"
+@@ -508,6 +826,18 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "#ifndef DOLRECOMP_C_MAX_CALL_DEPTH\n"
+         "#define DOLRECOMP_C_MAX_CALL_DEPTH 24\n"
+         "#endif\n"
++        "#ifdef DOLRECOMP_FUNCTION_CHUNKS\n"
++        "/* DolphinXR --function-chunks: every guest call is a host call, so the ceiling is on\n"
++        "   stack bytes: the runtime sets the floor when it enters the module. The runtime also\n"
++        "   says whether a chunk may run (by its index in the module) and runs indirect calls. */\n"
++        "extern char* dolrecomp_stack_floor;\n"
++        "int dolrecomp_chunk_ready_at(u32 index, u32 chunk_start);\n"
++        "int dolrecomp_call_indirect(CPUState* ctx, u32 target);\n"
++        "static inline int dolrecomp_call_enter(void) {\n"
++        "    return (char*)__builtin_frame_address(0) > dolrecomp_stack_floor;\n"
++        "}\n"
++        "static inline void dolrecomp_call_leave(void) {}\n"
++        "#else\n"
+         "extern unsigned dolrecomp_call_depth;\n"
+         "static inline int dolrecomp_call_enter(void) {\n"
+         "    if (dolrecomp_call_depth >= (unsigned)DOLRECOMP_C_MAX_CALL_DEPTH)\n"
+@@ -519,14 +849,26 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "    if (dolrecomp_call_depth)\n"
+         "        dolrecomp_call_depth--;\n"
+         "}\n"
++        "#endif\n"
+         "\n"
+         "static inline u32 dolrecomp_rotl32(u32 value, u32 sh) {\n"
+         "    sh &= 31u;\n"
+         "    return sh ? ((value << sh) | (value >> (32u - sh))) : value;\n"
+         "}\n"
+         "\n"
++        // DolphinXR: cntlzw is the host's count-leading-zeros (one instruction
++        // on arm64, where it also gives 32 for zero). The former bit-scan loop
++        // compiled to a chain of data-dependent branches, which Huffman decoders
++        // (THP video) mispredict constantly.
++        "static inline u32 dolrecomp_cntlz32(u32 value) {\n"
++        "    return value ? (u32)__builtin_clz(value) : 32u;\n"
++        "}\n"
++        "\n"
+         // Preserve the PPC bit-level single conversion, including denormals.
+-        "static inline f64 dolrecomp_f32_from_bits(u32 bits) {\n"
++        // DolphinXR: out of line for the rare exponents (zero, denormal, inf,
++        // NaN); a normal single converts exactly as the host does it, in one
++        // instruction, so every lfs/psq site stays small.
++        "__attribute__((noinline, cold)) static f64 dolrecomp_f32_from_bits_slow(u32 bits) {\n"
+         "    u64 x = bits;\n"
+         "    u64 exp = (x >> 23) & 0xFFu;\n"
+         "    u64 frac = x & 0x007FFFFFu;\n"
+@@ -555,6 +897,15 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         "    return value;\n"
+         "}\n"
+         "\n"
++        "static inline f64 dolrecomp_f32_from_bits(u32 bits) {\n"
++        "    if (__builtin_expect(((bits >> 23) & 0xFFu) - 1u < 254u, 1)) {\n"
++        "        float single;\n"
++        "        memcpy(&single, &bits, sizeof(single));\n"
++        "        return (f64)single;\n"
++        "    }\n"
++        "    return dolrecomp_f32_from_bits_slow(bits);\n"
++        "}\n"
++        "\n"
+         "static inline u32 dolrecomp_f32_to_bits(f64 value) {\n"
+         "    u64 bits;\n"
+         "    memcpy(&bits, &value, sizeof(bits));\n"
+@@ -597,7 +948,20 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+         ,
+         emit_cpu_label(cpu),
+         emit_cpu_macro(cpu),
+-        emit_cpu_label(cpu));
++        emit_cpu_label(cpu),
++        g_function_chunks_emit ? "#define DOLRECOMP_FUNCTION_CHUNKS 1\n" : "");
++    if (g_rel_code_slot_count) {
++        fprintf(out,
++            "/* DolphinXR --rel-layout: modules compiled at canonical addresses (their code here)\n"
++            "   run wherever the game links them: the runtime keeps each module section's run-time\n"
++            "   start in dolrecomp_rel_base[slot] (rel_link.py's .rels). A module function's entry\n"
++            "   switch takes either its run-time or its canonical address. */\n"
++            "extern u32 dolrecomp_rel_base[];\n"
++            "#define DOLRECOMP_REL_CANON(pc, slot, canon) \\\n"
++            "    ((u32)((pc) - 0x%08Xu) < 0x%08Xu ? (u32)(pc) \\\n"
++            "                                     : (u32)(pc) - dolrecomp_rel_base[slot] + (canon))\n"
++            "\n", g_rel_code_start, g_rel_code_size);
++    }
+ }
+ 
+ void emit_header(FILE* out) {
+@@ -608,10 +972,33 @@ void emit_footer(FILE* out) {
+     fprintf(out, "\n#endif /* RECOMP_GENERATED_H */\n\n// end\n");
+ }
+ 
++static void emit_instruction_body(FILE* out, const PPCInst* inst,
++                                  u32 func_start, u32 func_end,
++                                  bool direct_backedge,
++                                  bool route_local_returns);
++
+ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+                                         u32 func_start, u32 func_end,
+                                         bool direct_backedge,
+                                         bool route_local_returns) {
++    g_cur_reloc = g_rel_reloc_count ? rel_reloc_at(inst->address) : NULL;
++    g_cur_reloc_used = 0;
++    emit_instruction_body(out, inst, func_start, func_end, direct_backedge, route_local_returns);
++    if (g_cur_reloc && !g_cur_reloc_used) {
++        /* Compiled with the canonical value: wrong wherever the module runs elsewhere. */
++        char disasm[64];
++        ppc_disasm(disasm, sizeof(disasm), inst);
++        fprintf(stderr, "warning: relocation at %08X not applied (%s)\n", inst->address, disasm);
++        fprintf(out, "#error \"DolRecomp: relocated immediate at %08X not supported\"\n",
++                inst->address);
++    }
++    g_cur_reloc = NULL;
++}
++
++static void emit_instruction_body(FILE* out, const PPCInst* inst,
++                                  u32 func_start, u32 func_end,
++                                  bool direct_backedge,
++                                  bool route_local_returns) {
+     char disasm[64];
+     ppc_disasm(disasm, sizeof(disasm), inst);
+     fprintf(out, "    // %08X: %s\n", inst->address, disasm);
+@@ -622,7 +1009,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     }
+ 
+     if (ppc_op_uses_fpu(inst->op))
+-        fprintf(out, "    if (!ppc_fp_available_inline(ctx, 0x%08Xu)) return;\n", inst->address);
++        fprintf(out, "    if (!ppc_fp_available_inline(ctx, %s)) return;\n", pcx(inst->address));
+ 
+     switch (inst->op) {
+     case PPC_OP_MULLI:
+@@ -640,7 +1027,14 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_ADDI:
+-        if (inst->rA == 0) {
++        if (rel_value('L')) {
++            const char* lo = rel_value('L');
++            if (inst->rA == 0)
++                fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(s16)(u16)%s;\n", inst->rD, lo);
++            else
++                fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + (u32)(s32)(s16)(u16)%s;\n",
++                        inst->rD, inst->rA, lo);
++        } else if (inst->rA == 0) {
+             fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%d);\n",
+                     inst->rD, (int)inst->simm);
+         } else {
+@@ -653,7 +1047,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_ADDIC_DOT:
+         fprintf(out, "    {\n");
+         fprintf(out, "        u64 a = ctx->gpr[%u];\n", inst->rA);
+-        fprintf(out, "        u64 b = (u32)(s32)(%d);\n", (int)inst->simm);
++        if (rel_value('L'))
++            fprintf(out, "        u64 b = (u32)(s32)(s16)(u16)%s;\n", rel_value('L'));
++        else
++            fprintf(out, "        u64 b = (u32)(s32)(%d);\n", (int)inst->simm);
+         fprintf(out, "        u64 res = a + b;\n");
+         fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
+         fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
+@@ -664,7 +1061,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_ADDIS:
+-        if (inst->rA == 0) {
++        if (rel_value('A') || rel_value('H')) {
++            const char* ha = rel_value('A');
++            char high[96];
++            if (ha)
++                snprintf(high, sizeof(high), "((%s + 0x8000u) & 0xFFFF0000u)", ha);
++            else
++                snprintf(high, sizeof(high), "(%s & 0xFFFF0000u)", rel_value('H'));
++            if (inst->rA == 0)
++                fprintf(out, "    ctx->gpr[%u] = %s;\n", inst->rD, high);
++            else
++                fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + %s;\n", inst->rD, inst->rA, high);
++        } else if (inst->rA == 0) {
+             fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%d) << 16);\n",
+                     inst->rD, (int)inst->simm);
+         } else {
+@@ -712,7 +1120,10 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_ORI:
+-        if (inst->rS == 0 && inst->rA == 0 && inst->uimm == 0) {
++        if (rel_value('L')) {
++            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (%s & 0xFFFFu);\n",
++                    inst->rA, inst->rS, rel_value('L'));
++        } else if (inst->rS == 0 && inst->rA == 0 && inst->uimm == 0) {
+             fprintf(out, "    // nop\n");
+         } else {
+             fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | 0x%04Xu;\n",
+@@ -721,6 +1132,16 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_ORIS:
++        if (rel_value('H') || rel_value('A')) {
++            const char* hi = rel_value('H');
++            if (hi)
++                fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (%s & 0xFFFF0000u);\n",
++                        inst->rA, inst->rS, hi);
++            else
++                fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | ((%s + 0x8000u) & 0xFFFF0000u);\n",
++                        inst->rA, inst->rS, rel_value('A'));
++            break;
++        }
+         fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (0x%04Xu << 16);\n",
+                 inst->rA, inst->rS, inst->uimm);
+         break;
+@@ -992,10 +1413,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+ 
+     case PPC_OP_CNTLZW:
+         fprintf(out, "    {\n");
+-        fprintf(out, "        u32 v = ctx->gpr[%u];\n", inst->rS);
+-        fprintf(out, "        u32 n = 0;\n");
+-        fprintf(out, "        while (n < 32 && ((v & (0x80000000u >> n)) == 0)) n++;\n");
+-        fprintf(out, "        ctx->gpr[%u] = n;\n", inst->rA);
++        fprintf(out, "        ctx->gpr[%u] = dolrecomp_cntlz32(ctx->gpr[%u]);\n", inst->rA,
++                inst->rS);
+         emit_record_if_needed(out, inst, inst->rA);
+         fprintf(out, "    }\n");
+         break;
+@@ -1530,8 +1949,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+             fprintf(out, "        for (u32 r = 0; r < reg_count; r++) {\n");
+             fprintf(out, "            u32 reg = (%uu + r) & 31u;\n", inst->rD);
+             fprintf(out, "            if (reg == %uu || reg == %uu) {\n", inst->rA, inst->rB);
+-            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, 0x%08Xu);\n",
+-                    inst->address);
++            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, %s);\n",
++                    pcx(inst->address));
+             fprintf(out, "                return;\n");
+             fprintf(out, "            }\n");
+             fprintf(out, "        }\n");
+@@ -1602,7 +2021,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        ppc_dcbz_l(ctx, ea, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        ppc_dcbz_l(ctx, ea, %s);\n", pcx(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "    }\n");
+         break;
+@@ -1611,8 +2030,29 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_DCBF:
+     case PPC_OP_DCBI:
+     case PPC_OP_ICBI:
+-        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                inst->raw, inst->address);
++        if (c_cfg_inline_cache_ops()) {
++            /* DolphinXR: run the cache op in line. The chassis's cache_control hook moves
++             * ctx->pc off cia (to cia + 4) when native execution must stop, e.g. after it
++             * invalidated a recompiled chunk; an exception (dcbi in user mode) sets
++             * ctx->exception. Either way control returns to the dispatcher. */
++            const char* operation = inst->op == PPC_OP_DCBST ? "PPC_CACHE_DCBST" :
++                                    inst->op == PPC_OP_DCBF  ? "PPC_CACHE_DCBF" :
++                                    inst->op == PPC_OP_DCBI  ? "PPC_CACHE_DCBI" :
++                                                               "PPC_CACHE_ICBI";
++            fprintf(out, "    {\n");
++            fprintf(out, "        u32 ea = ");
++            emit_xform_ea(out, inst->rA, inst->rB, false);
++            fprintf(out, ";\n");
++            fprintf(out, "        ctx->pc = %s;\n", pcx(inst->address));
++            fprintf(out, "        ppc_cache_control(ctx, %s, ea, %s);\n", operation,
++                    pcx(inst->address));
++            fprintf(out, "        if (ctx->exception || ctx->pc != %s) return;\n",
++                    pcx(inst->address));
++            fprintf(out, "    }\n");
++            break;
++        }
++        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                inst->raw, pcx(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+ 
+@@ -1662,17 +2102,17 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+ 
+     case PPC_OP_BCLR:
+         emit_dynamic_branch(out, inst, "ctx->lr & ~3u",
+-                            route_local_returns, func_start);
++                            route_local_returns, func_start, func_end);
+         break;
+ 
+     case PPC_OP_BCCTR:
+-        emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start);
++        emit_dynamic_branch(out, inst, "ctx->ctr & ~3u", false, func_start, func_end);
+         break;
+ 
+     case PPC_OP_TWI:
+         fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], (u32)(s32)%d)) {\n",
+                 inst->to, inst->rA, (int)inst->simm);
+-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", pcx(inst->address));
+         fprintf(out, "        return;\n");
+         fprintf(out, "    }\n");
+         break;
+@@ -1680,18 +2120,18 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+     case PPC_OP_TW:
+         fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], ctx->gpr[%u])) {\n",
+                 inst->to, inst->rA, inst->rB);
+-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", pcx(inst->address));
+         fprintf(out, "        return;\n");
+         fprintf(out, "    }\n");
+         break;
+ 
+     case PPC_OP_SC:
+-        fprintf(out, "    ppc_system_call_exception(ctx, 0x%08Xu);\n", inst->address);
++        fprintf(out, "    ppc_system_call_exception(ctx, %s);\n", pcx(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+ 
+     case PPC_OP_RFI:
+-        fprintf(out, "    ppc_rfi(ctx, 0x%08Xu);\n", inst->address);
++        fprintf(out, "    ppc_rfi(ctx, %s);\n", pcx(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+ 
+@@ -1772,8 +2212,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         break;
+ 
+     case PPC_OP_MFTB:
+-        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, 0x%08Xu);\n",
+-                inst->rD, inst->spr, inst->address);
++        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, %s);\n",
++                inst->rD, inst->spr, pcx(inst->address));
+         fprintf(out, "    if (ctx->exception) return;\n");
+         break;
+ 
+@@ -1786,8 +2226,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 27: fprintf(out, "    ctx->gpr[%u] = ctx->srr1;\n", inst->rD); break;
+         case 268:
+         case 269:
+-            fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, 0x%08Xu);\n",
+-                    inst->rD, inst->spr, inst->address);
++            fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, %s);\n",
++                    inst->rD, inst->spr, pcx(inst->address));
+             fprintf(out, "    if (ctx->exception) return;\n");
+             break;
+         case 912: fprintf(out, "    ctx->gpr[%u] = ctx->gqr[0];\n", inst->rD); break;
+@@ -1801,8 +2241,23 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 282: fprintf(out, "    ctx->gpr[%u] = ctx->ear;\n", inst->rD); break;
+         case 920: fprintf(out, "    ctx->gpr[%u] = ctx->hid2;\n", inst->rD); break;
+         default:
+-            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                    inst->raw, inst->address);
++            /* DolphinXR: the BATs through the runtime's SPR read hook, in line: F-Zero GX's logo
++             * delay loop (fn_80005E0C) reads IBAT0U hundreds of thousands of times a frame, and
++             * a fallback leaves the chunk for each. */
++            if ((inst->spr >= 528 && inst->spr <= 543) || (inst->spr >= 560 && inst->spr <= 575)) {
++                fprintf(out, "    if (ctx->spr_read) {\n");
++                fprintf(out, "        ctx->gpr[%u] = ctx->spr_read(ctx, %uu, %s);\n", inst->rD,
++                        inst->spr, pcx(inst->address));
++                fprintf(out, "        if (ctx->exception) return;\n");
++                fprintf(out, "    } else {\n");
++                fprintf(out, "        ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                        inst->raw, pcx(inst->address));
++                fprintf(out, "        return;\n");
++                fprintf(out, "    }\n");
++                break;
++            }
++            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                    inst->raw, pcx(inst->address));
+             fprintf(out, "    return;\n");
+             break;
+         }
+@@ -1826,15 +2281,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         case 919: fprintf(out, "    ctx->gqr[7] = ctx->gpr[%u];\n", inst->rS); break;
+         case 920: fprintf(out, "    ctx->hid2 = ctx->gpr[%u];\n", inst->rS); break;
+         default:
+-            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                    inst->raw, inst->address);
++            fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                    inst->raw, pcx(inst->address));
+             fprintf(out, "    return;\n");
+             break;
+         }
+         break;
+ 
+     case PPC_OP_TLBIE:
+-        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], 0x%08Xu);\n", inst->rB, inst->address);
++        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], %s);\n", inst->rB, pcx(inst->address));
+         fprintf(out, "    if (ctx->exception) return;\n");
+         break;
+ 
+@@ -1850,7 +2305,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, 0x%08Xu);\n", inst->address);
++        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, %s);\n", pcx(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
+         fprintf(out, "    }\n");
+@@ -1861,15 +2316,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
+         fprintf(out, "        u32 ea = ");
+         emit_xform_ea(out, inst->rA, inst->rB, false);
+         fprintf(out, ";\n");
+-        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], 0x%08Xu);\n",
+-                inst->rS, inst->address);
++        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], %s);\n",
++                inst->rS, pcx(inst->address));
+         fprintf(out, "        if (ctx->exception) return;\n");
+         fprintf(out, "    }\n");
+         break;
+ 
+     default:
+-        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
+-                inst->raw, inst->address);
++        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
++                inst->raw, pcx(inst->address));
+         fprintf(out, "    return;\n");
+         break;
+     }
+@@ -1892,11 +2347,11 @@ static void emit_counted_loop(FILE* out, const PPCInst* insts,
+     fprintf(out, "    ctx->downcount -= %u;\n", cfg->block_cycles[first]);
+     for (u32 i = first; i <= last; ++i) {
+         if (cfg->materialize_pc[i])
+-            fprintf(out, "    ctx->pc = 0x%08Xu;\n", insts[i].address);
++            fprintf(out, "    ctx->pc = %s;\n", pcx(insts[i].address));
+         emit_instruction_with_range(out, &insts[i], function_address,
+                                     function_end, i == last, false);
+     }
+-    fprintf(out, "    ctx->pc = 0x%08Xu;\n", continuation);
++    fprintf(out, "    ctx->pc = %s;\n", pcx(continuation));
+     fprintf(out, "}\n\n");
+ }
+ 
+@@ -1921,7 +2376,9 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+     }
+ 
+     fprintf(out, "void func_%08X(CPUState* ctx) {\n", func_addr);
+-    fprintf(out, "    switch (ctx->pc) {\n");
++    if (g_function_chunks_emit)
++        fprintf(out, "entry_dispatch: __attribute__((unused));\n");
++    emit_switch_on_pc(out, func_addr);
+     for (u32 i = 0; i < count; i++) {
+         fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
+                 insts[i].address, insts[i].address);
+@@ -1935,14 +2392,14 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+             u32 continuation = insts[cfg.loop_ends[i]].address + 4u;
+             fprintf(out, "    loop_%08X(ctx);\n", insts[i].address);
+             if (continuation < func_end) {
+-                fprintf(out, "    if (ctx->pc == 0x%08Xu) goto label_%08X;\n",
+-                        continuation, continuation);
++                fprintf(out, "    if (ctx->pc == %s) goto label_%08X;\n",
++                        pcx(continuation), continuation);
+             }
+             fprintf(out, "    return;\n");
+             continue;
+         }
+         if (cfg.materialize_pc[i])
+-            fprintf(out, "    ctx->pc = 0x%08Xu;\n", insts[i].address);
++            fprintf(out, "    ctx->pc = %s;\n", pcx(insts[i].address));
+         if (cfg.leaders[i] && cfg.block_cycles[i] != 0)
+             fprintf(out, "    ctx->downcount -= %u;\n", cfg.block_cycles[i]);
+         emit_instruction_with_range(
+@@ -1951,12 +2408,13 @@ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
+             has_local_returns);
+     }
+ 
+-    fprintf(out, "    ctx->pc = 0x%08Xu;\n", func_end);
++    fprintf(out, "    ctx->pc = %s;\n", pcx(func_end));
++    emit_fallthrough_call(out, &insts[count - 1u], func_end);
+     if (has_local_returns) {
+         fprintf(out, "    return;\n");
+         fprintf(out, "return_dispatch_%08X:\n", func_addr);
+         fprintf(out, "    if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) return;\n");
+-        fprintf(out, "    switch (ctx->pc) {\n");
++        emit_switch_on_pc(out, func_addr);
+         for (u32 i = 0; i < count; ++i) {
+             if (cfg.return_targets[i]) {
+                 fprintf(out, "    case 0x%08Xu: goto label_%08X;\n",
+diff --git a/src/backend/emitter.h b/src/backend/emitter.h
+index 740f940..ab8a8b5 100644
+--- a/src/backend/emitter.h
++++ b/src/backend/emitter.h
+@@ -22,6 +22,16 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu);
+ // runtime that validates mutable guest code there. Call before worker emission;
+ // passing count == 0 restores the safe return-to-chassis form.
+ void emit_set_chunk_table(const u32* starts, u32 count);
++// DolphinXR: direct calls ask the runtime first (int dolrecomp_chunk_ready(u32 chunk_start)), so a
++// runtime that validates guest code still checks every chunk before native code runs it.
++void emit_set_direct_call_guard(int enabled);
++// DolphinXR --function-chunks: index-based readiness (dolrecomp_chunk_ready_at), direct tail
++// branches, indirect calls through dolrecomp_call_indirect, and a stack-floor call guard.
++void emit_set_function_chunks(int enabled);
++
++// DolphinXR --rel-layout / --rel-relocs: modules linked at canonical addresses by rel_link.py
++// (its .rels and .relocs files), compiled to run wherever the game links them.
++int emit_load_rel_layout(const char* layout_path, const char* relocs_path);
+ 
+ // emit a single recompiled function as C code
+ bool emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr);
+diff --git a/src/frontend/container/rel.c b/src/frontend/container/rel.c
+index b894a36..d83c52e 100644
+--- a/src/frontend/container/rel.c
++++ b/src/frontend/container/rel.c
+@@ -181,9 +181,9 @@ static int relocation_target(const RELFile* rel, const RELModuleMap* modules,
+     return section_address_at(rel, section_index, symbol_offset, target);
+ }
+ 
+-static int require_patch_range(const RELSection* section, u32 offset) {
++static int require_patch_range(const RELSection* section, u32 offset, u32 size) {
+     if (!section_has_file_data(section) || offset > section->size ||
+-        section->size - offset < 4) {
++        section->size - offset < size) {
+         fprintf(stderr, "error: REL relocation patch is outside section %u\n",
+                 section->index);
+         return 0;
+@@ -205,11 +205,15 @@ static int apply_relocation(RELSection* section, u32 offset, u32 patch_address,
+     if (type == R_PPC_NONE)
+         return 1;
+ 
+-    if (!require_patch_range(section, offset))
++    /* DolphinXR: a 16-bit relocation's offset is the halfword's own (the instruction's + 2), as
++     * the SDK's OSLink patches it; this wrote 2 bytes further, over the next instruction. */
++    const int halfword = type == R_PPC_ADDR16 || type == R_PPC_ADDR16_LO ||
++                         type == R_PPC_ADDR16_HI || type == R_PPC_ADDR16_HA;
++    if (!require_patch_range(section, offset, halfword ? 2u : 4u))
+         return 0;
+ 
+     u8* patch = section->owned_data + offset;
+-    u32 word = read_be32(patch);
++    u32 word = halfword ? 0u : read_be32(patch);
+ 
+     switch (type) {
+     case R_PPC_ADDR32:
+@@ -224,13 +228,13 @@ static int apply_relocation(RELSection* section, u32 offset, u32 patch_address,
+         return 1;
+     case R_PPC_ADDR16:
+     case R_PPC_ADDR16_LO:
+-        write_be16(patch + 2, (u16)target);
++        write_be16(patch, (u16)target);
+         return 1;
+     case R_PPC_ADDR16_HI:
+-        write_be16(patch + 2, (u16)(target >> 16));
++        write_be16(patch, (u16)(target >> 16));
+         return 1;
+     case R_PPC_ADDR16_HA:
+-        write_be16(patch + 2, (u16)((target + 0x8000u) >> 16));
++        write_be16(patch, (u16)((target + 0x8000u) >> 16));
+         return 1;
+     case R_PPC_ADDR14:
+     case R_PPC_ADDR14_BRTAKEN:
+@@ -360,6 +364,12 @@ bool rel_apply_relocations(RELFile* rel, const RELModuleMap* modules) {
+     return true;
+ }
+ 
++static u32 g_rel_bss_address = 0;
++
++void rel_set_bss_address(u32 address) {
++    g_rel_bss_address = address;
++}
++
+ bool rel_load_image(RELFile* rel, const char* path, u32 base_address) {
+     memset(rel, 0, sizeof(*rel));
+ 
+@@ -421,6 +431,8 @@ bool rel_load_image(RELFile* rel, const char* path, u32 base_address) {
+         rel_free(rel);
+         return false;
+     }
++    if (g_rel_bss_address != 0)
++        bss_cursor = g_rel_bss_address;
+ 
+     u32 executable_count = 0;
+     for (u32 i = 0; i < rel->section_count; i++) {
+@@ -477,11 +489,12 @@ bool rel_load_image(RELFile* rel, const char* path, u32 base_address) {
+             rel_free(rel);
+             return false;
+         }
++        /* DolphinXR: the OS aligns the module's load address, not each section, so a section
++         * at an unaligned file offset (Mario Kart Wii's StaticR.rel: .text at 0xD4) is valid. */
+         if (section_alignment > 1 && executable &&
+             (section->address % section_alignment) != 0) {
+-            fprintf(stderr, "error: REL executable section %u is not aligned\n", i);
+-            rel_free(rel);
+-            return false;
++            fprintf(stderr, "warning: REL executable section %u is not %u-byte aligned\n", i,
++                    section_alignment);
+         }
+ 
+         section->owned_data = (u8*)malloc(size);
+diff --git a/src/frontend/container/rel.h b/src/frontend/container/rel.h
+index 123aafd..c95c94b 100644
+--- a/src/frontend/container/rel.h
++++ b/src/frontend/container/rel.h
+@@ -48,6 +48,9 @@ typedef struct {
+ } RELModuleMap;
+ 
+ bool rel_load(RELFile* rel, const char* path, u32 base_address);
++/* DolphinXR: place the next REL's BSS here instead of after its file image (games allocate it
++ * apart from the module). 0 restores the default. */
++void rel_set_bss_address(u32 address);
+ bool rel_load_image(RELFile* rel, const char* path, u32 base_address);
+ bool rel_apply_relocations(RELFile* rel, const RELModuleMap* modules);
+ void rel_free(RELFile* rel);

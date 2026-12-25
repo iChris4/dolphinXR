@@ -27,6 +27,13 @@
 #define XR_USE_PLATFORM_WIN32
 #endif
 #include <openxr/openxr_platform.h>
+#elif defined(__APPLE__)
+// visionOS provider: XR_KHR_convert_timespec_time from CLOCK_MONOTONIC, as on Android.
+#ifndef XR_USE_TIMESPEC
+#define XR_USE_TIMESPEC
+#endif
+#include <ctime>
+#include <openxr/openxr_platform.h>
 #endif
 
 #include <algorithm>
@@ -62,6 +69,7 @@
 #include "VideoCommon/Fifo.h"
 #include "VideoCommon/GPUFifoDiagnostics.h"
 #include "VideoCommon/OnScreenDisplay.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VR/CameraAnchorSource.h"
 #include "VideoCommon/VR/CameraPitch.h"
 #include "VideoCommon/VR/VRStartFailure.h"
@@ -570,7 +578,7 @@ bool OpenXRManager::CreateInstance(const std::vector<const char*>& extra_extensi
 #if defined(_WIN32)
   if (runtime_has(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME))
     enabled_extensions.push_back(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
-#elif defined(ANDROID)
+#elif defined(ANDROID) || defined(__APPLE__)
   if (runtime_has(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME))
     enabled_extensions.push_back(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
 #endif
@@ -1631,6 +1639,9 @@ void OpenXRManager::FrameThreadLoop()
   // Frame-first cycles that asked for a replay, and those whose replay was not ready in time.
   u32 stat_replays_requested = 0, stat_replays_late = 0;
   double stat_wait_ms = 0.0, stat_end_ms = 0.0, stat_content_wait_ms = 0.0;
+  // The emulation speed seen at each cycle (1.0 = full speed), to tell a slower game from a
+  // slower display.
+  double stat_speed_sum = 0.0, stat_speed_min = 0.0;
 
   // Smoothed xrEndFrame cost. Cheap on Quest (~0.5ms) but 1–5ms on PC runtimes like
   // Virtual Desktop; the content-wait budget must shrink accordingly or a full pacing
@@ -1849,6 +1860,11 @@ void OpenXRManager::FrameThreadLoop()
     stat_wait_ms += (t1 - t0) / 1000.0;
     stat_content_wait_ms += (t3 - t2) / 1000.0;
     stat_end_ms += (t4 - t3) / 1000.0;
+    {
+      const double speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
+      stat_speed_sum += speed;
+      stat_speed_min = stat_cycles == 1 ? speed : std::min(stat_speed_min, speed);
+    }
 
     const u64 now_us = Common::Timer::NowUs();
     if (now_us - stats_start_us >= 5'000'000 && stat_cycles > 0)
@@ -1856,17 +1872,20 @@ void OpenXRManager::FrameThreadLoop()
       INFO_LOG_FMT(OPENXR,
                    "XRPacing: {:.1f} cycles/s (fresh={} repeat={} empty={}) | per cycle: "
                    "xrWaitFrame={:.2f}ms content_wait={:.2f}ms xrEndFrame={:.2f}ms | "
-                   "handoff_waits={} (x50us) | replays requested={} late={}",
+                   "handoff_waits={} (x50us) | replays requested={} late={} | "
+                   "display period {:.2f}ms | game speed {:.0f}% (min {:.0f}%)",
                    stat_cycles / ((now_us - stats_start_us) / 1'000'000.0), stat_fresh, stat_repeat,
                    stat_empty, stat_wait_ms / stat_cycles, stat_content_wait_ms / stat_cycles,
                    stat_end_ms / stat_cycles, stat_handoff_waited, stat_replays_requested,
-                   stat_replays_late);
+                   stat_replays_late, period_ns / 1'000'000.0,
+                   100.0 * stat_speed_sum / stat_cycles, 100.0 * stat_speed_min);
       LogGameStall(stat_fresh == 0);
       stats_start_us = now_us;
       stat_cycles = stat_fresh = stat_repeat = stat_empty = 0;
       stat_handoff_waited = 0;
       stat_replays_requested = stat_replays_late = 0;
       stat_wait_ms = stat_end_ms = stat_content_wait_ms = 0.0;
+      stat_speed_sum = stat_speed_min = 0.0;
     }
   }
 
@@ -2896,7 +2915,7 @@ XrTime OpenXRManager::GetNowTime()
       return now_time;
     }
   }
-#elif defined(ANDROID)
+#elif defined(ANDROID) || defined(__APPLE__)
   if (!IsExtensionEnabled(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME))
     return unavailable;
   if (!m_pfn_convert_now_to_time)

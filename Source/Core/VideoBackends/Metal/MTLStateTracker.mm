@@ -9,6 +9,7 @@
 
 #include "Common/Align.h"
 #include "Common/Assert.h"
+#include "Common/Logging/Log.h"
 
 #include "Core/System.h"
 
@@ -336,6 +337,8 @@ void Metal::StateTracker::BeginRenderPass(MTLRenderPassDescriptor* descriptor)
   memset(&m_current, 0, sizeof(m_current));
   m_current.width = attachment->GetWidth();
   m_current.height = attachment->GetHeight();
+  m_current.layers = m_current_framebuffer->GetLayers();
+  m_current.view_count = 1;
   m_current.scissor_rect = MathUtil::Rectangle<int>(0, 0, m_current.width, m_current.height);
   m_current.viewport = {
       0.f, 0.f, static_cast<float>(m_current.width), static_cast<float>(m_current.height),
@@ -381,6 +384,18 @@ void Metal::StateTracker::EndRenderPass()
   }
 }
 
+void Metal::StateTracker::EncodeWaitForEvent(id<MTLEvent> event, u64 value)
+{
+  EndRenderPass();
+  [GetRenderCmdBuf() encodeWaitForEvent:event value:value];
+}
+
+void Metal::StateTracker::EncodeSignalEvent(id<MTLEvent> event, u64 value)
+{
+  EndRenderPass();
+  [GetRenderCmdBuf() encodeSignalEvent:event value:value];
+}
+
 void Metal::StateTracker::FlushEncoders()
 {
   const bool needs_submit = m_current_render_cmdbuf;
@@ -424,6 +439,7 @@ void Metal::StateTracker::FlushEncoders()
           u64 newval =
               std::max(draw, tracker->m_last_finished_draw.load(std::memory_order_relaxed));
           tracker->m_last_finished_draw.store(newval, std::memory_order_release);
+          tracker->AccountGPUTime(buf);
           if (q)
           {
             if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))
@@ -439,6 +455,34 @@ void Metal::StateTracker::FlushEncoders()
   m_current_draw++;
   if (g_features.manual_buffer_upload && !m_manual_buffer_upload)
     SetManualBufferUpload(true);
+}
+
+void Metal::StateTracker::AccountGPUTime(id<MTLCommandBuffer> buffer)
+{
+  const double start = buffer.GPUStartTime;
+  const double end = buffer.GPUEndTime;
+  if (start <= 0 || end <= start)
+    return;
+  GPULoad& load = m_gpu_load;
+  if (load.window_start == 0)
+    load.window_start = start;
+  // One queue: buffers finish in order, but one may start before the previous one ends.
+  if (end > load.last_end)
+  {
+    load.busy += end - std::max(start, load.last_end);
+    load.last_end = end;
+  }
+  ++load.buffers;
+  const double span = end - load.window_start;
+  if (span >= 5.0)
+  {
+    INFO_LOG_FMT(VIDEO,
+                 "Metal GPU: busy {:.0f}% over {:.1f} s ({:.1f} ms per second, {} command buffers)",
+                 100.0 * load.busy / span, span, 1000.0 * load.busy / span, load.buffers);
+    load = {};
+    load.window_start = end;
+    load.last_end = end;
+  }
 }
 
 void Metal::StateTracker::WaitForFlushedEncoders()
@@ -734,6 +778,24 @@ void Metal::StateTracker::PrepareRender()
       m_current.pipeline = pipe->Get();
       [enc setRenderPipelineState:pipe->Get()];
     }
+    // Multiview stand-in: a layered pipeline draws one instance per layer of the framebuffer (never
+    // more, so a single-layer target only gets layer 0). Multiview shaders read {first view, view
+    // count} to route each instance to its layer.
+    m_current.view_count = pipe->IsLayered() ? std::clamp(m_current.layers, 1u, 2u) : 1u;
+    const bool vs_view_mask = pipe->UsesVertexBuffer(Util::VIEW_MASK_BUFFER_INDEX);
+    const bool fs_view_mask = pipe->UsesFragmentBuffer(Util::VIEW_MASK_BUFFER_INDEX);
+    if (vs_view_mask || fs_view_mask)
+    {
+      const u32 view_mask[2] = {0, m_current.view_count};
+      if (vs_view_mask)
+        [enc setVertexBytes:view_mask length:sizeof(view_mask) atIndex:Util::VIEW_MASK_BUFFER_INDEX];
+      if (fs_view_mask)
+      {
+        [enc setFragmentBytes:view_mask
+                       length:sizeof(view_mask)
+                      atIndex:Util::VIEW_MASK_BUFFER_INDEX];
+      }
+    }
     if (pipe->Cull() != m_current.cull_mode)
     {
       m_current.cull_mode = pipe->Cull();
@@ -942,7 +1004,8 @@ void Metal::StateTracker::Draw(u32 base_vertex, u32 num_vertices)
   PrepareRender();
   [m_current_render_encoder drawPrimitives:m_state.render_pipeline->Prim()
                                vertexStart:base_vertex
-                               vertexCount:num_vertices];
+                               vertexCount:num_vertices
+                             instanceCount:m_current.view_count];
 }
 
 void Metal::StateTracker::DrawIndexed(u32 base_index, u32 num_indices, u32 base_vertex)
@@ -955,7 +1018,7 @@ void Metal::StateTracker::DrawIndexed(u32 base_index, u32 num_indices, u32 base_
                                         indexType:MTLIndexTypeUInt16
                                       indexBuffer:m_state.indices
                                 indexBufferOffset:base_index * sizeof(u16)
-                                    instanceCount:1
+                                    instanceCount:m_current.view_count
                                        baseVertex:base_vertex
                                      baseInstance:0];
 }

@@ -144,6 +144,8 @@ std::string_view CPUCoreName(PowerPC::CPUCore core)
     return "JIT ARM64";
   case PowerPC::CPUCore::CachedInterpreter:
     return "Cached Interpreter";
+  case PowerPC::CPUCore::StaticRecomp:
+    return "Static Recompiler";
   }
   return "?";
 }

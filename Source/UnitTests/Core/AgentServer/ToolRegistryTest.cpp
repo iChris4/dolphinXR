@@ -136,7 +136,7 @@ TEST(State, SaveOptionsDefaultsMatchExpectedCompressionBehavior)
 // Patterns from agents used to other regex flavors: "(?i)" is accepted, and case is ignored.
 TEST(AgentToolHelpers, MakesCaseInsensitiveRegex)
 {
-  const std::optional<std::regex> regex = MakeToolRegex("(?i)adapter");
+  const std::optional<ToolRegex> regex = MakeToolRegex("(?i)adapter");
   ASSERT_TRUE(regex);
   EXPECT_TRUE(std::regex_search("GCAdapter detected", *regex));
   EXPECT_FALSE(MakeToolRegex(""));

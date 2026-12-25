@@ -244,13 +244,27 @@ const Info<bool> GFX_VR_NONBLOCKING_PERF_QUERIES{{System::GFX, "VR", "NonBlockin
                                                  false};
 const Info<bool> GFX_VR_EFB_COPY_DIAGNOSTICS{{System::GFX, "VR", "EFBCopyDiagnostics"}, false};
 const Info<OpenXRMirrorView> GFX_VR_MIRROR_VIEW{{System::GFX, "VR", "MirrorView"},
+#ifdef IPHONEOS
+                                                // visionOS: the window shows the game only
+                                                // while the immersive space is closed, as a
+                                                // plain picture.
+                                                OpenXRMirrorView::LeftEye};
+#else
                                                 OpenXRMirrorView::BothEyes};
+#endif
 const Info<OpenXRReferenceSpaceMode> GFX_VR_REFERENCE_SPACE_MODE{
     {System::GFX, "VR", "ReferenceSpaceMode"}, OpenXRReferenceSpaceMode::Local};
 const Info<OpenXRTrackingMode> GFX_VR_TRACKING_MODE{{System::GFX, "VR", "TrackingMode"},
                                                     OpenXRTrackingMode::Full6DoF};
 const Info<VRMenuToggleButton> GFX_VR_MENU_TOGGLE_BUTTON{{System::GFX, "VR", "MenuToggleButton"},
+#ifdef IPHONEOS
+                                                         // Vision Pro hands have no thumbstick;
+                                                         // the left little-finger pinch is the
+                                                         // menu button.
+                                                         VRMenuToggleButton::LeftMenu};
+#else
                                                          VRMenuToggleButton::LeftThumbstick};
+#endif
 const Info<bool> GFX_VR_SHOW_MESSAGES{{System::GFX, "VR", "ShowMessages"}, true};
 // A standalone headset has no window to show them in: the statistics chosen in its settings show.
 #ifdef ANDROID
@@ -285,7 +299,13 @@ const Info<bool> GFX_VR_PIN_EMULATION_CORES{{System::GFX, "VR", "PinEmulationCor
                                             DEFAULT_VR_PIN_EMULATION_CORES};
 // Off on every platform: submissions follow the game's frame rate. On re-submits the last frame to
 // fill every display slot (see the pacing loop in OpenXRManager).
+#ifdef IPHONEOS
+// visionOS: the provider composites only inside xrEndFrame and CompositorServices wants a frame
+// every display refresh, so the pacing thread must fill every slot.
+const Info<bool> GFX_VR_EAGER_HEARTBEAT{{System::GFX, "VR", "EagerHeartbeat"}, true};
+#else
 const Info<bool> GFX_VR_EAGER_HEARTBEAT{{System::GFX, "VR", "EagerHeartbeat"}, false};
+#endif
 const Info<bool> GFX_VR_FRAME_INTERPOLATION{{System::GFX, "VR", "FrameInterpolation"}, false};
 const Info<float> GFX_VR_FRAME_INTERPOLATION_DEBUG_WEIGHT{
     {System::GFX, "VR", "FrameInterpolationDebugWeight"}, -1.0f};
