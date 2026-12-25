@@ -12,7 +12,8 @@ millions of processor cycles per field and in speed:
 | Game | Module | JIT |
 | --- | --- | --- |
 | Mario Kart: Double Dash!! | 11, 560% | 3.6, 970% |
-| Mario Kart Wii | 22, 290% | 6.1, 660% |
+| Mario Kart Wii (time trial) | 22, 290% | 6.1, 660% |
+| Mario Kart Wii (race, 12 karts) | 53, 130% | 16, 400% |
 | Super Mario Sunshine | 26, 250% | 10, 600% |
 | Kirby Air Ride | 28, 220% | 11, 470% |
 | Sonic Adventure DX | 67, 100% | 21, 260% |
