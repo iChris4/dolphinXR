@@ -102,8 +102,10 @@ static void ppc_arm_host_fp_mode(CPUState* cpu) {
     u32 csr = _mm_getcsr();
     csr &= ~((3u << 13) | 0x8040u);
     csr |= rmode_table[cpu->fpscr & FPSCR_RN_MASK];
+    /* DolphinXR: FTZ without DAZ, as Dolphin sets it on x86 (Common/x64FPURoundMode.cpp), so that
+     * module code and the interpreter it alternates with give the same results. */
     if (cpu->fpscr & FPSCR_NI_BIT)
-        csr |= 0x8040u; /* FTZ + DAZ */
+        csr |= 0x8000u;
     _mm_setcsr(csr);
 #else
     (void)cpu;

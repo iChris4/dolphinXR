@@ -43,11 +43,11 @@ extern "C" {
 /* From the runtime (cpu.c, cpu_interpreter_float.c). */
 extern bool g_ppc_fprf_enabled;
 f64 force_25bit_c(f64 d);
-void gx_fp_set_fprf_single(CPUState* cpu, f32 value);
-void ppc_fadds(CPUState* cpu, u8 d, u8 a, u8 b);
-void ppc_fsubs(CPUState* cpu, u8 d, u8 a, u8 b);
-void ppc_fmuls(CPUState* cpu, u8 d, u8 a, u8 c);
-bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool subtract, bool negative,
+void gx_fp_set_fprf_single(GXRUNTIME_NOESCAPE CPUState* cpu, f32 value);
+void ppc_fadds(GXRUNTIME_NOESCAPE CPUState* cpu, u8 d, u8 a, u8 b);
+void ppc_fsubs(GXRUNTIME_NOESCAPE CPUState* cpu, u8 d, u8 a, u8 b);
+void ppc_fmuls(GXRUNTIME_NOESCAPE CPUState* cpu, u8 d, u8 a, u8 c);
+bool ppc_fma(GXRUNTIME_NOESCAPE CPUState* cpu, f64 a, f64 c, f64 b, bool single, bool subtract, bool negative,
              f64* output);
 
 /* FPSCR[FPRF] from a single-precision result while it is maintained: with GXRUNTIME_FAST_FPRF a

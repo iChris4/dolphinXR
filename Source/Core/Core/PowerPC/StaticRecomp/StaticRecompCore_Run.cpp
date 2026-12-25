@@ -90,6 +90,7 @@ void StaticRecompCore::Run()
     const u32 limit = memory.GetL1CacheSize() - 8u;
     gx_mem_segment_set(&m_guest.mem_read_seg[0xE], l1_cache, limit);
     gx_mem_segment_set(&m_guest.mem_write_seg[0xE], l1_cache, limit);
+    gx_mem_segments_publish(&m_guest);
   }
   // FPSCR[FPRF] after every FP result only when the game's settings ask for it (Core.FPRF), as
   // Dolphin's JITs do, or for lockstep, which compares against the interpreter (always FPRF).

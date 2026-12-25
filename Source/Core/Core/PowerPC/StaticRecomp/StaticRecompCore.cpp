@@ -7,20 +7,32 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <sstream>
+#include <vector>
 
+#ifdef ANDROID
+#include <sys/stat.h>
+#endif
+
+#include <fmt/format.h>
+
+#include "Common/CPUDetect.h"
 #include "Common/Config/Config.h"
 #include "Common/DynamicLibrary.h"
 #include "Common/FileUtil.h"
 #include "Common/GekkoDisassembler.h"
 #include "Common/Logging/Log.h"
+#include "Common/Swap.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/StaticRecompSettings.h"
 #include "Core/ConfigManager.h"
-#include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/SystemTimers.h"
+#include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
 #include "Core/System.h"
+#include "DiscIO/DiscUtils.h"
+#include "DiscIO/Volume.h"
 
 StaticRecompCore* g_static_recomp_core = nullptr;
 
@@ -103,7 +115,128 @@ bool RelModulesValid(const StaticRecompModuleDesc& desc)
   }
   return true;
 }
+
+// Why this processor cannot run a module's code; empty when it can. Modules are built for
+// x86-64-v3 (module-template's MODULE_X86_ARCH).
+std::string ProcessorProblem()
+{
+#ifdef _M_X86_64
+  if (!cpu_info.bFMA || !cpu_info.bBMI2 || !cpu_info.bMOVBE)
+    return "this processor lacks AVX2 and FMA";
+#endif
+  return {};
+}
+
+// Why the core cannot use a module for a game; empty when it can.
+std::string DescriptorProblem(const StaticRecompModuleDesc* desc, const std::string& game_id)
+{
+  if (!desc)
+    return "missing or null " STATICRECOMP_GET_MODULE_SYMBOL;
+  if (desc->abi_version != STATICRECOMP_ABI_VERSION)
+    return fmt::format("abi_version {} != {}", desc->abi_version, STATICRECOMP_ABI_VERSION);
+  // Version 5 only added to the end of the state that version 4 modules know.
+  const bool is_v4 = desc->cpu_abi_version == 4;
+  if (!is_v4 && desc->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION)
+  {
+    return fmt::format("cpu_abi_version {} != {}", desc->cpu_abi_version,
+                       GXRUNTIME_CPU_ABI_VERSION);
+  }
+  const u32 state_size = is_v4 ? GXRUNTIME_CPU_STATE_SIZE_V4 : u32(sizeof(CPUState));
+  if (desc->cpu_state_size != state_size)
+  {
+    return fmt::format("cpu_state_size {} != sizeof(CPUState) {}", desc->cpu_state_size,
+                       state_size);
+  }
+  if (!desc->dispatch || !desc->code_ranges || desc->num_code_ranges == 0)
+    return "no dispatch entry or empty code ranges";
+  if (!std::memchr(desc->game_id, '\0', sizeof(desc->game_id)) || desc->game_id[0] == '\0')
+    return "invalid game_id";
+  if (!RangesAreSorted(desc->code_ranges, desc->num_code_ranges))
+    return "malformed or overlapping code ranges";
+  if (desc->num_smc_ranges != 0 && !RangesAreSorted(desc->smc_ranges, desc->num_smc_ranges))
+    return "malformed or overlapping SMC ranges";
+  if (!desc->chunk_ranges || desc->num_chunk_ranges == 0 || !desc->chunk_hashes)
+    return "no chunk ranges/hashes (required for the SMC guard)";
+  if (!ChunksTileCode(*desc))
+    return "chunk ranges do not exactly tile code ranges";
+  if (!RelModulesValid(*desc))
+    return "malformed REL module metadata";
+  if (!AddressIsCovered(desc->code_ranges, desc->num_code_ranges, desc->entry_point))
+    return "entry point is not covered by the module";
+  if (!game_id.empty() && game_id != desc->game_id)
+    return fmt::format("module game_id '{}' != running game '{}'", desc->game_id, game_id);
+  return {};
+}
+
+// Whether the disc's executable is the one the module was built from. Another revision of a game
+// has the same ID: hardly any of its code would pass the checks made as it runs, and the whole game
+// would be left to the interpreter. Half of the code is enough, as the game may be patched.
+bool MatchesExecutable(const StaticRecompModuleDesc& desc, const DiscIO::Volume& volume)
+{
+  const DiscIO::Partition partition = volume.GetGamePartition();
+  const std::optional<u64> offset = DiscIO::GetBootDOLOffset(volume, partition);
+  const std::optional<u32> size =
+      offset ? DiscIO::GetBootDOLSize(volume, partition, *offset) : std::nullopt;
+  if (!size || *size < 0x100)
+    return true;
+  std::vector<u8> dol(*size);
+  if (!volume.Read(*offset, dol.size(), dol.data(), partition))
+    return true;
+
+  // The DOL header: 18 sections' file offsets, addresses and sizes.
+  const auto find = [&dol](u32 start, u32 end) -> const u8* {
+    for (u32 i = 0; i < 18; ++i)
+    {
+      const u32 section_offset = Common::swap32(&dol[i * 4]);
+      const u32 address = Common::swap32(&dol[0x48 + i * 4]);
+      const u32 section_size = Common::swap32(&dol[0x90 + i * 4]);
+      if (section_size != 0 && start >= address && end - address <= section_size &&
+          u64{section_offset} + section_size <= dol.size())
+      {
+        return &dol[section_offset + (start - address)];
+      }
+    }
+    return nullptr;
+  };
+
+  u32 compared = 0;
+  u32 matched = 0;
+  const u32 step = std::max(1u, desc.num_chunk_ranges / 256);
+  for (u32 i = 0; i < desc.num_chunk_ranges; i += step)
+  {
+    const StaticRecompRange& chunk = desc.chunk_ranges[i];
+    // Chunks of the game's other modules are not in its executable.
+    const u8* const code = find(chunk.start, chunk.end);
+    if (!code)
+      continue;
+    u64 hash = 0xCBF29CE484222325ull;
+    for (u32 byte = 0; byte < chunk.end - chunk.start; ++byte)
+      hash = (hash ^ code[byte]) * 0x100000001B3ull;
+    ++compared;
+    if (hash == desc.chunk_hashes[i])
+      ++matched;
+  }
+  return matched * 2 >= compared;
+}
 }  // namespace
+
+std::string CheckStaticRecompModule(const std::string& path, const std::string& game_id,
+                                    const DiscIO::Volume* volume)
+{
+  if (std::string problem = ProcessorProblem(); !problem.empty())
+    return problem;
+  Common::DynamicLibrary library;
+  if (!library.Open(path.c_str()))
+    return "the file could not be loaded";
+  const auto get_module = reinterpret_cast<StaticRecompGetModuleFn>(
+      library.GetSymbolAddress(STATICRECOMP_GET_MODULE_SYMBOL));
+  const StaticRecompModuleDesc* const desc = get_module ? get_module() : nullptr;
+  if (std::string problem = DescriptorProblem(desc, game_id); !problem.empty())
+    return problem;
+  if (volume && !MatchesExecutable(*desc, *volume))
+    return "it was built from another version of the game";
+  return {};
+}
 
 bool StaticRecompCore::IsModuleActive() const
 {
@@ -361,6 +494,45 @@ void StaticRecompCore::Shutdown()
   }
 }
 
+#ifdef ANDROID
+// The user folder is on shared storage, which Android loads no code from: a module is copied into
+// the app's internal files folder (where Sys is too) when it is new there or has changed, and
+// loaded from that copy. Empty when that fails.
+static std::string CopyModuleToInternalStorage(const std::string& source,
+                                               const std::string& file_name)
+{
+  const std::string copy = File::GetSysDirectory() + "../StaticRecompModules/" + file_name;
+  const std::string stamp_path = copy + ".stamp";
+  struct stat info{};
+  if (stat(source.c_str(), &info) != 0)
+  {
+    // The user removed the module.
+    File::Delete(stamp_path, File::IfAbsentBehavior::NoConsoleWarning);
+    File::Delete(copy, File::IfAbsentBehavior::NoConsoleWarning);
+    return {};
+  }
+  const std::string stamp =
+      fmt::format("{} {}", static_cast<u64>(info.st_size), static_cast<u64>(info.st_mtime));
+  std::string current;
+  if (File::Exists(copy) && File::ReadFileToString(stamp_path, current) && current == stamp)
+    return copy;
+
+  // Never write over a file that may be loaded: a new one takes its name.
+  const std::string temporary = copy + ".tmp";
+  File::CreateFullPath(copy);
+  File::Delete(stamp_path, File::IfAbsentBehavior::NoConsoleWarning);
+  if (!File::CopyRegularFile(source, temporary) || !File::Rename(temporary, copy))
+  {
+    ERROR_LOG_FMT(POWERPC, "StaticRecomp: could not copy '{}' to '{}'", source, copy);
+    File::Delete(temporary, File::IfAbsentBehavior::NoConsoleWarning);
+    return {};
+  }
+  File::WriteStringToFile(stamp_path, stamp);
+  NOTICE_LOG_FMT(POWERPC, "StaticRecomp: copied '{}' to '{}'", source, copy);
+  return copy;
+}
+#endif
+
 // DolphinXR: where to look for a module when the host did not pass one explicitly. The
 // STATICRECOMP_MODULE environment variable names a module file; otherwise
 // <UserDir>/StaticRecompModules/g<GAMEID>_recomp.<dylib|so|dll>. On Apple embedded platforms
@@ -386,7 +558,11 @@ std::string FindStaticRecompModule(const std::string& game_id)
     return bundled;
 #endif
   const std::string path = File::GetUserPath(D_USER_IDX) + "StaticRecompModules/" + file_name;
+#ifdef ANDROID
+  return CopyModuleToInternalStorage(path, file_name);
+#else
   return File::Exists(path) ? path : std::string{};
+#endif
 }
 
 void StaticRecompCore::LoadModule()
@@ -402,6 +578,12 @@ void StaticRecompCore::LoadModule()
     }
     NOTICE_LOG_FMT(POWERPC, "StaticRecomp: using module '{}'.", default_path);
     m_module_source = StaticRecompModuleSource::Dynamic(default_path);
+  }
+
+  if (const std::string problem = ProcessorProblem(); !problem.empty())
+  {
+    ERROR_LOG_FMT(POWERPC, "StaticRecomp: no module can run here: {}. Interpreter-only.", problem);
+    return;
   }
 
   std::string path = m_module_source.path;
@@ -429,34 +611,8 @@ void StaticRecompCore::LoadModule()
       m_library.Close();
   };
 
-  if (!desc)
-    return reject("missing or null " STATICRECOMP_GET_MODULE_SYMBOL);
-  if (desc->abi_version != STATICRECOMP_ABI_VERSION)
-    return reject(fmt::format("abi_version {} != {}", desc->abi_version, STATICRECOMP_ABI_VERSION));
-  if (desc->cpu_abi_version != GXRUNTIME_CPU_ABI_VERSION)
-    return reject(fmt::format("cpu_abi_version {} != {}", desc->cpu_abi_version,
-                              GXRUNTIME_CPU_ABI_VERSION));
-  if (desc->cpu_state_size != sizeof(CPUState))
-    return reject(fmt::format("cpu_state_size {} != sizeof(CPUState) {}", desc->cpu_state_size,
-                              sizeof(CPUState)));
-  if (!desc->dispatch || !desc->code_ranges || desc->num_code_ranges == 0)
-    return reject("no dispatch entry or empty code ranges");
-  if (!std::memchr(desc->game_id, '\0', sizeof(desc->game_id)) || desc->game_id[0] == '\0')
-    return reject("invalid game_id");
-  if (!RangesAreSorted(desc->code_ranges, desc->num_code_ranges))
-    return reject("malformed or overlapping code ranges");
-  if (desc->num_smc_ranges != 0 && !RangesAreSorted(desc->smc_ranges, desc->num_smc_ranges))
-    return reject("malformed or overlapping SMC ranges");
-  if (!desc->chunk_ranges || desc->num_chunk_ranges == 0 || !desc->chunk_hashes)
-    return reject("no chunk ranges/hashes (required for the SMC guard)");
-  if (!ChunksTileCode(*desc))
-    return reject("chunk ranges do not exactly tile code ranges");
-  if (!RelModulesValid(*desc))
-    return reject("malformed REL module metadata");
-  if (!AddressIsCovered(desc->code_ranges, desc->num_code_ranges, desc->entry_point))
-    return reject("entry point is not covered by the module");
-  if (!game_id.empty() && game_id != desc->game_id)
-    return reject(fmt::format("module game_id '{}' != running game '{}'", desc->game_id, game_id));
+  if (const std::string problem = DescriptorProblem(desc, game_id); !problem.empty())
+    return reject(problem);
 
   m_module = desc;
   m_module_active = (desc != nullptr);
