@@ -86,9 +86,10 @@ void AdvancedPane::CreateLayout()
   m_static_recomp_checkbox->SetDescription(tr(
       "Runs a game on its recompiled module when it has one, instead of the JIT. A module is the "
       "game's own code compiled for this PC ahead of time, from your disc: right-click the game "
-      "in the list to build or remove it. It takes more processor time than the JIT. Used only "
-      "with the default CPU emulation engine, and not in netplay or movies. Breakpoints do not "
-      "stop in a module's code: uncheck this to debug a game.<br><br>"
+      "in the list to build or remove it. It takes about as much processor time as the JIT, or "
+      "more, depending on the game. Used only with the default CPU emulation engine, and not in "
+      "netplay or movies. Breakpoints do not stop in a module's code: uncheck this to debug a "
+      "game.<br><br>"
       "<dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>"));
   cpu_options_group_layout->addWidget(m_static_recomp_checkbox);
 

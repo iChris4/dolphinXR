@@ -235,6 +235,10 @@ std::string CheckStaticRecompModule(const std::string& path, const std::string& 
     return problem;
   if (volume && !MatchesExecutable(*desc, *volume))
     return "it was built from another version of the game";
+  if (library.GetSymbolAddress(STATICRECOMP_GET_FAST_CODE_SYMBOL) && Config::Get(Config::MAIN_FPRF))
+  {
+    return "this game's settings (FPRF) need a module of plain code";
+  }
   return {};
 }
 
@@ -343,6 +347,7 @@ void StaticRecompCore::Init()
   m_lockstep_verifier = std::make_unique<StaticRecompLockstep::StaticRecompLockstepVerifier>(*this);
   m_lockstep_verifier->Init();
 
+  InitFastCode();
   UpdateModuleDirectCalls();
 
   // DolphinXR: no fallback JIT on any platform. visionOS forbids runtime code generation, and
@@ -368,6 +373,8 @@ void StaticRecompCore::UpdateModuleDirectCalls()
   const bool direct_calls = !m_lockstep_verifier->IsEnabled() &&
                             m_forced_fallback_ranges.empty() && !m_guest.host_call &&
                             (!m_rel_translation || m_rel_movable);
+  m_direct_calls = direct_calls;
+  UpdateFastEntries();
   set_chunk_states(direct_calls ? m_chunk_state.data() : nullptr,
                    direct_calls ? static_cast<u32>(m_chunk_state.size()) : 0u);
   NOTICE_LOG_FMT(POWERPC, "StaticRecomp: direct calls between chunks {}",
@@ -387,6 +394,12 @@ void StaticRecompCore::Shutdown()
                (unsigned long long)m_hook_fallback_instructions, m_failed_chunks,
                (unsigned long long)m_verifications, (unsigned long long)m_reverify_events,
                (unsigned long long)m_bursts, (unsigned long long)m_charged_cycles);
+  if (m_fast_copies)
+  {
+    std::fprintf(stderr, "[staticrecomp] fast copies: %llu faults, %u functions checked instead\n",
+                 (unsigned long long)m_fast_fault_count,
+                 (unsigned)std::ranges::count(m_fast_faults, MAX_FAST_FAULTS));
+  }
   std::vector<std::pair<u32, u64>> dispatch_samples(m_dispatch_samples.begin(),
                                                     m_dispatch_samples.end());
   std::sort(dispatch_samples.begin(), dispatch_samples.end(),
@@ -476,6 +489,11 @@ void StaticRecompCore::Shutdown()
   m_lockstep_verifier.reset();
   m_block_cache.Shutdown();
   m_module = nullptr;
+  if (jo.fastmem_arena)
+    m_system.GetMemory().ShutdownFastmemArena();
+  jo.fastmem_arena = false;
+  m_fast_copies = false;
+  m_fast_code = nullptr;
   if (m_library.IsOpen())
   {
     // dlclose need not unload the module: don't leave it pointing at m_chunk_state.
@@ -755,6 +773,7 @@ void StaticRecompCore::ClearCache()
   if (!m_module)
     return;
   std::fill(m_chunk_state.begin(), m_chunk_state.end(), u8{CHUNK_UNVERIFIED});
+  UpdateFastEntries();
   m_failed_chunks = 0;
   ++m_reverify_events;
 }

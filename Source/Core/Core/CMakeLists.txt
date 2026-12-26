@@ -562,6 +562,7 @@ add_library(core
   PowerPC/StaticRecomp/StaticRecompABI.h
   PowerPC/StaticRecomp/StaticRecompCore.cpp
   PowerPC/StaticRecomp/StaticRecompCore.h
+  PowerPC/StaticRecomp/StaticRecompCore_Fast.cpp
   PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
   PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
   PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp

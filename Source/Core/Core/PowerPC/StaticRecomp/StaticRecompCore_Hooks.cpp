@@ -29,6 +29,7 @@ bool StaticRecompCore::HookHostCall(CPUState* cpu, u32 address)
 u64 StaticRecompCore::HookExternalRead(CPUState* cpu, u32 ea, u8 size)
 {
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   ea = core->TranslateRelAddress(ea);
   if (ea == 0)
     std::fprintf(stderr, "[zero-access] read size=%u guest_pc=%08x ppc_pc=%08x lr=%08x\n", size,
@@ -83,24 +84,28 @@ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 si
     switch (size)
     {
     case 1:
-      gpfifo.Write8(static_cast<u8>(value));
-      return;
+      gpfifo.FastWrite8(static_cast<u8>(value));
+      break;
     case 2:
-      gpfifo.Write16(static_cast<u16>(value));
-      return;
+      gpfifo.FastWrite16(static_cast<u16>(value));
+      break;
     case 4:
-      gpfifo.Write32(static_cast<u32>(value));
-      return;
+      gpfifo.FastWrite32(static_cast<u32>(value));
+      break;
     default:
       for (u32 i = size * 8u; i > 0;)
       {
         i -= 8;
-        gpfifo.Write8(static_cast<u8>(value >> i));
+        gpfifo.FastWrite8(static_cast<u8>(value >> i));
       }
-      return;
+      break;
     }
+    // No JIT block to compile again for the pipe: skip GPFifo's own check.
+    gpfifo.FastCheckGatherPipe();
+    return;
   }
 
+  const HookTiming timing(*core);
   core->PropagateGuestMSR();
   auto& mmu = core->m_system.GetMMU();
   if (core->m_lockstep_verifier->m_ls_journaling &&
@@ -134,6 +139,7 @@ u32 StaticRecompCore::HookExternalRead32(CPUState* cpu, u32 ea, u8 rid)
   // generated helper; Dolphin's interpreter services the access as a plain
   // MMU read (the rid is carried in EAR only).
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   ea = core->TranslateRelAddress(ea);
   core->PropagateGuestMSR();
   auto& mmu = core->m_system.GetMMU();
@@ -150,6 +156,7 @@ void StaticRecompCore::HookExternalWrite32(CPUState* cpu, u32 ea, u32 value, u8 
 {
   // ecowx external-control write; see HookExternalRead32.
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   ea = core->TranslateRelAddress(ea);
   core->PropagateGuestMSR();
   auto& mmu = core->m_system.GetMMU();
@@ -181,6 +188,7 @@ void* StaticRecompCore::HookExternalPointer(CPUState* cpu, u32 ea, u32 size)
 u32 StaticRecompCore::HookSPRRead(CPUState* cpu, u16 spr, u32 cia)
 {
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   auto& ppc = core->m_system.GetPPCState();
   if (spr >= 1024)
   {
@@ -230,6 +238,7 @@ u32 StaticRecompCore::HookSPRRead(CPUState* cpu, u16 spr, u32 cia)
 void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
 {
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   auto& system = core->m_system;
   auto& ppc = system.GetPPCState();
   if (spr >= 1024)
@@ -351,6 +360,7 @@ static bool LineInModuleCode(const StaticRecompModuleDesc& module, u32 address)
 void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia)
 {
   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+  const HookTiming timing(*core);
   ea = core->TranslateRelAddress(ea);
   core->PropagateGuestMSR();
   auto& ppc = core->m_system.GetPPCState();
@@ -455,7 +465,10 @@ void StaticRecompCore::HookInstructionFallback(CPUState* cpu, u32 raw, u32 cia)
         system.GetJitInterface().InvalidateICacheLine(ea);
       // These bypass SingleStepInner, so charge Dolphin's PPCTables cost
       // here (icbi 4, dcbf/dcbst/dcbi 5); their emitted block cost is zero.
-      ppc.downcount -= (xo == 982u) ? 4 : 5;
+      if (core->m_fast_code)
+        cpu->downcount -= (xo == 982u) ? 4 : 5;
+      else
+        ppc.downcount -= (xo == 982u) ? 4 : 5;
       cpu->pc = cia + 4u;
       return;
     }

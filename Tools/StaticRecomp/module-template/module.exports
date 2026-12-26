@@ -16,6 +16,8 @@
     /* DolphinXR: modules compiled at canonical addresses (rel_link.py), and their run-time
        section starts. */
     staticrecomp_get_rel_layout;
+    /* DolphinXR: the two copies of the functions of a module written by locals.py. */
+    staticrecomp_get_fast_code;
   local:
     *;
 };

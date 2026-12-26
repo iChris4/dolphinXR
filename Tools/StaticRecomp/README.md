@@ -5,23 +5,30 @@ compiled ahead of time for the machine that plays it. Dolphin then loads the gam
 native library instead of recompiling it while the game runs (the JIT). On Vision Pro, where apps
 may not generate code, a module is what makes a game run at full speed.
 
-**Where a JIT is allowed, the JIT is faster**, about 3 times. On a Quest 3 in VR, Super Mario
-Sunshine runs at 37 FPS on its module and 57 on the JIT. On a PC (Ryzen 7 5800X, speed limit off), in
-millions of processor cycles per field and in speed:
+There are two styles of module code, and how fast a module is depends on the style:
 
-| Game | Module | JIT |
-| --- | --- | --- |
-| Mario Kart: Double Dash!! | 11, 560% | 3.6, 970% |
-| Mario Kart Wii (time trial) | 22, 290% | 6.1, 660% |
-| Mario Kart Wii (race, 12 karts) | 53, 130% | 16, 400% |
-| Super Mario Sunshine | 26, 250% | 10, 600% |
-| Kirby Air Ride | 28, 220% | 11, 470% |
-| Sonic Adventure DX | 67, 100% | 21, 260% |
-| Sonic Heroes (the intro) | 67, 100% | 12, 510% |
+- **fast** (PC, games without movable `.rel` files): about as fast as the JIT. The guest's registers
+  live in the processor's, and guest memory is accessed directly, as the JIT does.
+- **plain** (everything else for now: Quest, Vision Pro, games with movable `.rel` files, games whose
+  Dolphin settings maintain FPRF such as F-Zero GX and Super Monkey Ball): about a third of the JIT's
+  speed. Where a JIT is allowed, use the JIT.
 
-So a PC gains nothing from a module except to try or debug it there, and a Quest loses speed. The
-difference comes from the size of the code (54 MB for Sunshine's 4 MB executable) and from the checks
-a module makes where the JIT relies on page faults.
+On a PC (Ryzen 7 5800X, dual core, speed limit off), in millions of processor cycles per field and in
+speed:
+
+| Game | Fast module | Plain module | JIT |
+| --- | --- | --- | --- |
+| Mario Kart Wii (race, 12 karts) | 14, 430% | 53, 130% | 15, 430% |
+| Super Mario Sunshine | 7.7, 660% | 26, 250% | 8.9, 650% |
+| Mario Kart: Double Dash!! | 5.4, 690% | 11, 560% | 4.2, 920% |
+| Kirby Air Ride | 8.3, 620% | 28, 220% | 10, 600% |
+| Sonic Adventure DX | | 67, 100% | 21, 260% |
+| Sonic Heroes (the intro) | | 67, 100% | 12, 510% |
+
+The empty cells are games with movable `.rel` files. Videos (THP) take a fast module twice the JIT's
+time: their decoder stores quantized paired singles, which still go through a helper.
+
+On a Quest 3 in VR, Super Mario Sunshine runs at 37 FPS on its plain module and 57 on the JIT.
 
 A module is built per game and per platform, from **your own disc**. It contains the game's code:
 do not share it. Savestates, saves, cheats and VR patches work as on the JIT.
@@ -45,9 +52,11 @@ Get-Help .\Tools\StaticRecomp\build-module.ps1 -Detailed
 ```
 
 The first build also downloads and builds [DolRecomp](https://github.com/aharonahdoot/DolRecomp),
-the program that turns PowerPC code into C. A game takes several minutes, most of them in the last
-step, which optimizes the whole module. The tools and builds are in
-`%LOCALAPPDATA%\DolphinXR\StaticRecomp`.
+the program that turns PowerPC code into C. A game then takes two to several minutes. The tools and
+builds are in `%LOCALAPPDATA%\DolphinXR\StaticRecomp`.
+
+`-CodeStyle` chooses the style: `fast`, `plain`, or `exact`, which is for `STATICRECOMP_LOCKSTEP`
+(below). Without it the script picks `fast` when it can.
 
 A PC module needs a processor with AVX2 and FMA (Intel since 2013, AMD since 2015).
 
@@ -78,6 +87,15 @@ in a module's code.
 If a game misbehaves only with its module, first try `[Core] StaticRecompIdleSkip = False` in its
 INI: busy-wait loops are then run instead of skipped.
 
+### What fast code does differently
+
+- Like the JIT, it does not keep the sign and the payload of a NaN as the console does.
+- A function that keeps reaching the hardware's registers, or memory Dolphin has to look up, goes to
+  its *checked* copy: the same code with a test at each access.
+- It needs Dolphin's fastmem. Without it (`[Core] Fastmem = False`), with the settings that ask for
+  more precision (MMU, FPRF, data cache emulation), and on processors other than x86-64, a module
+  runs its checked copies only.
+
 ## Games with modules of their own (.rel)
 
 Many games load part of their code from `.rel` files. By default the script compiles every `.rel`
@@ -101,15 +119,18 @@ Environment variables, read when a game starts. Their output goes to stderr.
 | Variable | Effect |
 | --- | --- |
 | `STATICRECOMP_FALLBACK_STATS=1` | When the game stops: what ran on the interpreter, by address and opcode |
-| `STATICRECOMP_LOCKSTEP=1` | Runs each entry into the module on the interpreter too, once, and prints the differences (slow). `_START`, `_LIMIT`, `_MAXREPORT` (0: all), `_STEPCAP`, `_WHITELIST`, `_TRACE`, `_REPEAT` narrow it |
+| `STATICRECOMP_FAST=0` | Only the checked copies of a fast module run. `=<first>-<last>`: only these functions (their numbers in the module) run their fast copy, to find the one that misbehaves |
+| `STATICRECOMP_LOCKSTEP=1` | Needs a module built with `-CodeStyle exact` or `plain`. Runs each entry into the module on the interpreter too, once, and prints the differences (slow). `_START`, `_LIMIT`, `_MAXREPORT` (0: all), `_STEPCAP`, `_WHITELIST`, `_TRACE`, `_REPEAT` narrow it |
 | `STATICRECOMP_NO_IDLE_SKIP=1` | Busy-wait loops are run, not skipped |
 | `STATICRECOMP_MODULE=<file>` | The module to load, whatever the game |
 
-Three kinds of lockstep reports are not errors of the module:
+These lockstep reports are not errors of the module:
 
 - `fpscr` with extra bits in 0x1F000 on the interpreter's side: Dolphin's interpreter does not clear
   the previous compare's result (the JITs do);
-- `fpscr` 0x20000 and 0x40000 (inexact flags): only the interpreter keeps them;
+- `fpscr` 0x82060000 (inexact flags): only the interpreter keeps them;
+- `fpscr` 0x1F000 with an `exact` module: like the JITs, it leaves out the class of an arithmetic
+  result (FPRF);
 - registers a few iterations apart when `end` is the head of a loop: the module leaves long loops on
   a cycle budget, and the interpreter counts some instructions differently.
 
@@ -121,6 +142,10 @@ Three kinds of lockstep reports are not errors of the module:
 - `entries.py`: prunes the entry points of the generated functions, so that the compiler can keep
   guest registers in host registers across instructions (15% fewer cycles on the PC above). The
   Windows script always runs it; `build-module.sh` does with `--prune-entries`.
+- `starts.py`: finds the functions that are only called through pointers, for DolRecomp.
+- `locals.py`: rewrites the generated C into the fast and exact styles.
+  `compare-copies/compare_copies.py` runs both copies of each function on random registers and memory
+  and compares what they do: run it after a change to `locals.py` or to GXRuntime's `cpu_direct.h`.
 - `module-template/`: the CMake project that compiles a module.
 - `Externals/GXRuntime`: the guest CPU's state and helpers, part of each module.
 - `Source/Core/Core/PowerPC/StaticRecomp`: the CPU core that loads and runs them. A change to

@@ -16,6 +16,7 @@
 #define STATICRECOMP_ABI_H
 
 #include "core/cpu.h"
+#include "core/cpu_host.h"
 
 
 #ifdef __cplusplus
@@ -133,6 +134,31 @@ typedef struct StaticRecompRelLayout
 #define STATICRECOMP_REL_LAYOUT_VERSION 1u
 typedef const StaticRecompRelLayout* (*StaticRecompGetRelLayoutFn)(void);
 #define STATICRECOMP_GET_REL_LAYOUT_SYMBOL "staticrecomp_get_rel_layout"
+
+// DolphinXR, optional export: a module with two copies of its functions (Tools/StaticRecomp/
+// locals.py). The calls of both go through `table`, which the chassis fills, by chunk: `absent`
+// (returns at once, and the chassis dispatches) unless the chunk is verified; `checked`, the copy
+// that checks its memory accesses; or `fast` (NULL where there is none), which reads and writes
+// *memory + address directly. `*memory` is a view of the guest's address space as the MMU maps it,
+// with 2 GB of guard on each side: the chassis handles the accesses that fault, and puts `checked`
+// in the place of a function that keeps faulting. For such a module, CPUState::downcount is the
+// cycles left in the time slice: loops run until none is. The chassis fills `*host` (GXRuntime's
+// core/cpu_host.h) before anything runs.
+typedef struct StaticRecompFastCode
+{
+  u32 version;  // STATICRECOMP_FAST_CODE_VERSION
+  u32 num_chunks;
+  const void** table;
+  const void* const* fast;
+  const void* const* checked;
+  const void* const* absent;
+  u8** memory;
+  GXVHost* host;
+} StaticRecompFastCode;
+
+#define STATICRECOMP_FAST_CODE_VERSION 1u
+typedef const StaticRecompFastCode* (*StaticRecompGetFastCodeFn)(void);
+#define STATICRECOMP_GET_FAST_CODE_SYMBOL "staticrecomp_get_fast_code"
 
 #endif  // MODERNGEKKO_MODULE_ABI_H
 

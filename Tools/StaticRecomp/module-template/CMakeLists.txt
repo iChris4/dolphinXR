@@ -137,6 +137,12 @@ if(NOT CHUNK_INPUTS)
   message(FATAL_ERROR "DolRecomp output has no generated chunks in ${GENERATED_DIR}/chunks")
 endif()
 
+# DolphinXR: locals.py wrote two copies of each function, and the tables to call them through.
+set(MODULE_FAST_CODE 0)
+if(EXISTS "${GENERATED_DIR}/chunks/gxv_tables.c")
+  set(MODULE_FAST_CODE 1)
+endif()
+
 add_library(${MODULE_NAME} SHARED
   module_export.c
   "${MODULE_TABLES}"
@@ -155,7 +161,8 @@ set_target_properties(${MODULE_NAME} PROPERTIES
   C_VISIBILITY_PRESET hidden)
 set_source_files_properties("${MODULE_TABLES}" PROPERTIES HEADER_FILE_ONLY TRUE GENERATED TRUE)
 
-target_compile_definitions(${MODULE_NAME} PRIVATE MODULE_GAME_ID="${GAME_ID}")
+target_compile_definitions(${MODULE_NAME} PRIVATE MODULE_GAME_ID="${GAME_ID}"
+  MODULE_FAST_CODE=${MODULE_FAST_CODE})
 
 target_include_directories(${MODULE_NAME} PRIVATE
   "${GENERATED_DIR}"
@@ -203,7 +210,19 @@ if(UNIX AND NOT APPLE)
     "${CMAKE_CURRENT_SOURCE_DIR}/module.exports")
 endif()
 
-option(RECOMPCORE_MODULE_ENABLE_IPO "Enable Clang module interprocedural optimization when supported" ON)
+# DolphinXR: the two copies of locals.py call each other through a table, and what they inline is in
+# headers: optimizing the module as a whole gains 2 or 3%, for a build of 240 s instead of 135 (Mario
+# Kart Wii). The default is not cached: the build folder can go from one style of code to the other.
+set(RECOMPCORE_MODULE_ENABLE_IPO "" CACHE STRING
+    "Clang module interprocedural optimization: ON, OFF, or empty for the default of the code's style")
+if("${RECOMPCORE_MODULE_ENABLE_IPO}" STREQUAL "")
+  set(MODULE_IPO ON)
+  if(MODULE_FAST_CODE)
+    set(MODULE_IPO OFF)
+  endif()
+else()
+  set(MODULE_IPO ${RECOMPCORE_MODULE_ENABLE_IPO})
+endif()
 set(RECOMPCORE_MODULE_OPT_LEVEL "2" CACHE STRING
     "Optimization level for generated module translation units (0, 1, 2, or 3)")
 set_property(CACHE RECOMPCORE_MODULE_OPT_LEVEL PROPERTY STRINGS 0 1 2 3)
@@ -211,7 +230,7 @@ if(NOT RECOMPCORE_MODULE_OPT_LEVEL MATCHES "^[0-3]$")
   message(FATAL_ERROR
     "RECOMPCORE_MODULE_OPT_LEVEL must be one of 0, 1, 2, or 3")
 endif()
-if(RECOMPCORE_MODULE_ENABLE_IPO AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+if(MODULE_IPO AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   include(CheckIPOSupported)
   # moderngekko-port configures with CMAKE_NINJA_FORCE_RESPONSE_FILE=1, which the
   # module needs: it links thousands of chunk objects and the command line does

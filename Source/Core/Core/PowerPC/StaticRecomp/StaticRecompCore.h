@@ -62,7 +62,7 @@ public:
 
   void ClearCache() override;
   void Jit(u32 em_address) override {}
-  bool HandleFault(uintptr_t access_address, SContext* ctx) override { return false; }
+  bool HandleFault(uintptr_t access_address, SContext* ctx) override;
 
   JitBaseBlockCache* GetBlockCache() override { return &m_block_cache; }
   void EraseSingleBlock(const JitBlock& block) override {}
@@ -158,6 +158,47 @@ private:
   // with the guest MSR before any MMU access or exception delivery.
   void PropagateGuestMSR();
   void UpdateModuleDirectCalls();
+  bool m_direct_calls = false;
+
+  // DolphinXR: a module with two copies of its functions (StaticRecompFastCode): its table follows
+  // the chunk states.
+  void InitFastCode();
+  void SetFastCodeHost();
+  static void HookFifoFlush(CPUState* cpu);
+  static u32 HookAdvance(CPUState* cpu, u32 pc);
+  static bool HookSystemCall(CPUState* cpu, u32 cia);
+  void UpdateFastEntry(u32 index);
+  void UpdateFastEntries();
+  void SetChunkState(u32 index, u8 state)
+  {
+    m_chunk_state[index] = state;
+    if (m_fast_code)
+      UpdateFastEntry(index);
+  }
+  // With such a module m_guest.downcount is PowerPCState's, up to what the running code has yet to
+  // write back: a hook works on the latter's, and the module on what the hook left.
+  void SetGuestDowncount();
+  class HookTiming
+  {
+  public:
+    explicit HookTiming(StaticRecompCore& core);
+    ~HookTiming();
+    HookTiming(const HookTiming&) = delete;
+    HookTiming& operator=(const HookTiming&) = delete;
+
+  private:
+    StaticRecompCore& m_core;
+  };
+  // A fault costs thousands of cycles: a function that touches hardware registers through a pointer
+  // goes over to its checked copy after this many.
+  static constexpr u8 MAX_FAST_FAULTS = 3;
+  const StaticRecompFastCode* m_fast_code = nullptr;
+  bool m_fast_copies = false;  // the fast copies may run (else every function runs checked)
+  u32 m_fast_first = 0;
+  u32 m_fast_last = ~0u;
+  std::vector<u8> m_fast_faults;
+  std::vector<std::pair<uintptr_t, u32>> m_fast_by_host;  // host address of a fast copy, chunk
+  u64 m_fast_fault_count = 0;
 
   std::unique_ptr<StaticRecompLockstep::StaticRecompLockstepVerifier> m_lockstep_verifier;
   // STATICRECOMP_SAMPLER profiling (see StaticRecompSampler.h), set up on the first Run().

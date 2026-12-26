@@ -410,7 +410,8 @@ public:
     Combo<PowerPC::CPUCore>("CPU Emulation Engine", nullptr, Config::MAIN_CPU_CORE, cores, touched);
     Checkbox("Use Recompiled Modules",
              "Runs a game on its recompiled module when it has one (built on a PC from your disc) "
-             "instead of the JIT, which is faster. Only with the default engine above.",
+             "instead of the JIT, which is faster for some games. Only with the default engine "
+             "above.",
              Config::MAIN_STATICRECOMP_MODULE, touched);
     Checkbox("Enable MMU", "Needed by a few games, slower in all of them.", Config::MAIN_MMU,
              touched);

@@ -65,6 +65,7 @@ void StaticRecompCore::Run()
   m_guest.ram_size = memory.GetRamSizeReal();
   m_guest.exram = memory.GetEXRAM();
   m_guest.exram_size = memory.GetExRamSizeReal();
+  SetFastCodeHost();
   InitLookupTable(m_guest.ram_size, m_guest.exram_size);
   if (!m_sampler_checked)
   {
@@ -200,14 +201,24 @@ void StaticRecompCore::Run()
           // dispatcher back-edge timing check — CoreTiming regains control
           // with at least CachedInterpreter's per-block frequency, so
           // external-interrupt latency matches stock.
-          const s64 charge = -m_guest.downcount;
-          m_guest.downcount = 0;
-          const u64 effective_charge = static_cast<u64>(charge > 0 ? charge : 1);
-          ppc.downcount -= static_cast<int>(effective_charge);
-          m_charged_cycles += effective_charge;
-          const u64 total_cycles = m_timebase_cycle_remainder + effective_charge;
-          m_guest.timebase += total_cycles / SystemTimers::TIMER_RATIO;
-          m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+          if (m_fast_code)
+          {
+            // Its downcount is Dolphin's (HookTiming keeps them together).
+            if (m_guest.downcount >= ppc.downcount)
+              m_guest.downcount = ppc.downcount - 1;
+            ppc.downcount = static_cast<int>(m_guest.downcount);
+          }
+          else
+          {
+            const s64 charge = -m_guest.downcount;
+            m_guest.downcount = 0;
+            const u64 effective_charge = static_cast<u64>(charge > 0 ? charge : 1);
+            ppc.downcount -= static_cast<int>(effective_charge);
+            m_charged_cycles += effective_charge;
+            const u64 total_cycles = m_timebase_cycle_remainder + effective_charge;
+            m_guest.timebase += total_cycles / SystemTimers::TIMER_RATIO;
+            m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+          }
 
           // Idle loop skipping: a configured target loop (e.g. Wii Menu OSIdleThread), or a
           // busy-wait loop the module came back to its head of (a loop runs a cycle budget per
@@ -217,6 +228,8 @@ void StaticRecompCore::Run()
               (m_guest.pc == runtime_dispatch_address && IsBusyWaitLoop(m_guest.pc)))
           {
             m_system.GetCoreTiming().Idle();
+            if (m_fast_code)
+              m_guest.downcount = ppc.downcount;
           }
 
           // ctx->timebase is refreshed at burst start (SyncIn), and here we

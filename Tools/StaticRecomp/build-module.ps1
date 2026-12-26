@@ -34,6 +34,12 @@ The app on the Quest. Default: every DolphinXR app installed there (release and 
 Dolphin's user folder, for -Install on this PC.
 .PARAMETER WorkDir
 Where the tools and the builds go (about 1 GB per game). Default: %LOCALAPPDATA%\DolphinXR\StaticRecomp.
+.PARAMETER CodeStyle
+fast: each function also gets a copy that keeps the guest's registers in the processor's, and that
+Dolphin's fastmem serves (locals.py). Default for Windows, not possible yet with movable .rel files or
+for games whose Dolphin settings maintain FPRF.
+plain: DolRecomp's code, the default otherwise.
+exact: fast's code without its shortcuts, for STATICRECOMP_LOCKSTEP.
 .PARAMETER Clean
 Deletes the game's C code and object files once the module is built.
 .PARAMETER Rel
@@ -68,6 +74,7 @@ param(
   [string]$Ndk,
   [string]$Adb,
   [int]$Jobs = 0,
+  [ValidateSet("", "fast", "plain", "exact")][string]$CodeStyle = "",
   [switch]$Clean
 )
 
@@ -479,6 +486,7 @@ if (-not $fresh) {
 }
 
 $relDefines = @("-DREL_GENERATED_DIR=")
+$relInputs = ""
 if ($Rel) {
   $relGenerated = "$game\dolrecomp-rel\generated"
   $relInputs = Get-TextHash "$inputs $(Get-ContentHash $Rel) $RelBase $RelBss"
@@ -505,7 +513,7 @@ if ($Rel) {
   $relDefines = @("-DREL_GENERATED_DIR=$relGenerated")
 }
 
-# --- The module ----------------------------------------------------------------------------------
+# --- Registers in local variables -----------------------------------------------------------------
 
 # Games whose Dolphin settings maintain FPSCR[FPRF] get GXRuntime's inline FPRF and scalar single
 # fast paths; the others are faster without them.
@@ -520,6 +528,43 @@ if ($settings) {
   }
 }
 
+# locals.py knows neither movable .rel files nor FPRF.
+$plainOnly = ""
+if ($MovableRel.Count -ne 0) { $plainOnly = "movable .rel files" }
+if ($fprf -eq "ON") { $plainOnly = "games whose settings maintain FPRF" }
+if (-not $CodeStyle) {
+  # On the Quest, the core cannot serve the faults of the fast copies yet.
+  $CodeStyle = "plain"
+  if ($Platform -eq "windows" -and -not $plainOnly) { $CodeStyle = "fast" }
+} elseif ($CodeStyle -ne "plain" -and $plainOnly) {
+  Stop-Build "-CodeStyle $CodeStyle does not work with $plainOnly yet."
+}
+if ($CodeStyle -ne "plain") {
+  # It rewrites both trees at once, as it follows the registers through the calls between them.
+  $rewrite = Join-Path $here "locals.py"
+  $rewritten = "$game\$CodeStyle"
+  $rewriteInputs = Get-TextHash "$inputs $relInputs $(Get-ContentHash $rewrite) $CodeStyle"
+  if (-not (Test-Stamp "$rewritten.stamp" $rewriteInputs) -or
+      -not (Test-Path -LiteralPath "$rewritten\main\generated.h")) {
+    Write-Step "Rewriting the C code with the registers in local variables"
+    if (Test-Path -LiteralPath "$rewritten.stamp") { Remove-Item -LiteralPath "$rewritten.stamp" }
+    Reset-Folder $rewritten
+    Copy-Item -LiteralPath $generated -Destination "$rewritten\main" -Recurse
+    $rewriteFlags = @("--generated", "$rewritten\main", "--jobs", "$Jobs")
+    if ($Rel) {
+      Copy-Item -LiteralPath $relGenerated -Destination "$rewritten\rel" -Recurse
+      $rewriteFlags += @("--generated", "$rewritten\rel", "--rel", $Rel)
+    }
+    if ($CodeStyle -eq "exact") { $rewriteFlags += "--exact" }
+    Invoke-Tool "locals.py" $python (@($rewrite) + $rewriteFlags)
+    Set-Stamp "$rewritten.stamp" $rewriteInputs
+  }
+  $generated = "$rewritten\main"
+  if ($Rel) { $relDefines = @("-DREL_GENERATED_DIR=$rewritten\rel") }
+}
+
+# --- The module ----------------------------------------------------------------------------------
+
 $build = "$game\module-$Platform"
 if ($Platform -eq "quest") {
   $module = "$build\g${GameId}_recomp.so"
@@ -529,7 +574,7 @@ if ($Platform -eq "quest") {
   $module = "$build\g${GameId}_recomp.dll"
   $platformDefines = @("-DCMAKE_C_COMPILER=$clang")
 }
-Write-Step "Compiling g${GameId}_recomp for $Platform (FPRF fast paths: $fprf)"
+Write-Step "Compiling g${GameId}_recomp for $Platform ($CodeStyle code, FPRF fast paths: $fprf)"
 Invoke-Tool "Configuring the module" $cmake (@("-S", (Join-Path $here "module-template"), "-B", $build,
   "-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=$ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGAME_ID=$GameId",
   "-DGENERATED_DIR=$generated", "-DMODULE_FAST_FPRF=$fprf", "-DPython3_EXECUTABLE=$python",

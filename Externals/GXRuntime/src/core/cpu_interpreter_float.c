@@ -1,4 +1,8 @@
 #include "cpu_interpreter_private.h"
+/* The helpers here keep their names. */
+#define GXRUNTIME_NO_FAST_FP
+#include "core/cpu_values.h"
+#include "core/cpu_direct.h"
 #include <string.h>
 
 f64 ppc_approx_rsqrt(f64 value) {
@@ -946,4 +950,72 @@ bool ppc_fctiw(CPUState* cpu, f64 value, bool toward_zero, u64* output) {
  * core/cpu_fast_fp.h (called only while FPRF is maintained). */
 void gx_fp_set_fprf_single(CPUState* cpu, f32 value) {
     gx_set_fprf_bits(cpu, classify_f32(value));
+}
+
+/* DolphinXR: the exact operations on values, for core/cpu_values.h. */
+f64 gx_fp_slow(CPUState* cpu, GXFpOp op, bool single, f64 a, f64 c, f64 b) {
+    FPRes r = {a, 0};
+    switch (op) {
+    case GX_FP_ADD: r = ni_add(cpu, a, b); break;
+    case GX_FP_SUB: r = ni_sub(cpu, a, b); break;
+    case GX_FP_MUL: r = ni_mul(cpu, a, c); break;
+    case GX_FP_DIV: r = ni_div(cpu, a, b); break;
+    case GX_FP_MADD: r = ni_madd_msub(cpu, a, c, b, false, single); break;
+    case GX_FP_MSUB: r = ni_madd_msub(cpu, a, c, b, true, single); break;
+    case GX_FP_ROUND:
+        if (is_snan(a))
+            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
+        break;
+    }
+    return single ? (f64)force_single(cpu, r.value) : r.value;
+}
+
+f64 gx_fctiw_slow(CPUState* cpu, f64 value, bool toward_zero) {
+    u64 result = 0;
+    ppc_fctiw(cpu, value, toward_zero, &result);
+    return f64_value(result);
+}
+
+f64 gx_f32_from_bits_slow(u32 bits) { return f64_value(convert_to_double(bits)); }
+u32 gx_f32_to_bits_slow(f64 value) { return convert_to_single(f64_bits(value)); }
+u32 gx_f32_to_bits_ftz_slow(f64 value) { return convert_to_single_ftz(f64_bits(value)); }
+
+f64 gxm_halfway(f64 a, f64 c, f64 b, f64 result) {
+    const f64 a_prime = b - result;
+    const f64 b_prime = result + a_prime;
+    const f64 error = fma(a, c, a_prime) + (b - b_prime);
+    if (error == 0.0)
+        return result;
+    const u64 bits = f64_bits(result);
+    return f64_value((error > 0.0) == (result > 0.0) ? bits + 1 : bits - 1);
+}
+
+/* The register forms on register 0, which is put back. */
+f64 gx_fres_value(CPUState* cpu, f64 value) {
+    const f64 ps0 = cpu->fpr[0], ps1 = cpu->ps1[0];
+    cpu->fpr[0] = value;
+    ppc_fres_op(cpu, 0, 0);
+    const f64 result = cpu->fpr[0];
+    cpu->fpr[0] = ps0;
+    cpu->ps1[0] = ps1;
+    return result;
+}
+
+f64 gx_frsqrte_value(CPUState* cpu, f64 value) {
+    const f64 ps0 = cpu->fpr[0];
+    cpu->fpr[0] = value;
+    ppc_frsqrte_op(cpu, 0, 0);
+    const f64 result = cpu->fpr[0];
+    cpu->fpr[0] = ps0;
+    return result;
+}
+
+void gx_lmw_slow(CPUState* cpu, u32 cia, u32 ea, u32* values, u32 count) {
+    for (u32 i = 0; i < count; ++i)
+        values[i] = mem_read32_at(cpu, cia, ea + 4u * i);
+}
+
+void gx_stmw_slow(CPUState* cpu, u32 cia, u32 ea, const u32* values, u32 count) {
+    for (u32 i = 0; i < count; ++i)
+        mem_write32_at(cpu, cia, ea + 4u * i, values[i]);
 }

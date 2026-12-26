@@ -6,6 +6,7 @@
 
 #include <stdlib.h>
 
+#define GXV_MEMORY_OWNER
 #include "generated.h"
 
 #include "StaticRecompABI.h"
@@ -57,9 +58,25 @@ static u32 rel_canonical(u32 address)
 }
 #endif
 
+#if MODULE_FAST_CODE
+static u32 function_at(u32 address);
+extern const gxv_fn* const gxv_fast;
+extern const gxv_fn* const gxv_checked;
+extern const gxv_fn* const gxv_absent;
+#endif
+
 static int chassis_dispatch(CPUState* ctx, u32 address)
 {
     dolrecomp_stack_floor = (char*)__builtin_frame_address(0) - MODULE_STACK_BUDGET;
+#if MODULE_FAST_CODE
+    // (Every entry says "absent" while direct calls are off: one function at a time then.)
+    const u32 function = function_at(address);
+    if (function != 0 && gxv_table[function - 1u] != gxv_absent[function - 1u])
+    {
+        ctx->pc = gxv_table[function - 1u](ctx, ctx->lr);
+        return 1;
+    }
+#endif
 #if MODULE_HAS_REL
     if (address >= MODULE_REL_CODE_START && address < MODULE_REL_CODE_END)
         return module_rel_dispatch(ctx, address);
@@ -89,6 +106,10 @@ static void chassis_on_state_loaded(CPUState* ctx)
 // and the check every such call makes before running another chunk natively.
 static const u8* s_chunk_states;
 static u32 s_chunk_state_count;
+// The same for code rewritten by locals.py, which reads a state by its index without asking: all
+// zero (no chunk may run) while the chassis has not given its own.
+static const u8 s_no_chunk_states[MODULE_CHUNK_RANGE_COUNT + 1u];
+const u8* dolrecomp_chunk_states = s_no_chunk_states;
 
 // Every direct call asks first, so the lookup must not be a search: chunk starts by 4 KB page of
 // guest code (a page where two chunks start keeps the binary search), built with the states.
@@ -176,9 +197,44 @@ int dolrecomp_call_indirect(CPUState* ctx, u32 target)
         (char*)__builtin_frame_address(0) <= dolrecomp_stack_floor)
         return 0;
     ctx->pc = target;
+#if MODULE_FAST_CODE
+    if (target == s_chunk_ranges[i].start)
+    {
+        ctx->pc = gxv_table[i](ctx, ctx->lr);
+        return 1;
+    }
+#endif
     s_chunk_funcs[i](ctx);
     return 1;
 }
+
+#if MODULE_FAST_CODE
+// Functions by address, for indirect calls: index + 1 of the chunk that starts there, or 0.
+u8* gxv_memory;
+GXVHost gxv_host;
+static u16* s_functions;
+
+static u32 function_at(u32 address)
+{
+    const u32 word = (address - s_chunk_ranges[0].start) >> 2;
+    if (s_functions == NULL ||
+        address - s_chunk_ranges[0].start > s_chunk_ranges[MODULE_CHUNK_RANGE_COUNT - 1u].start -
+                                                s_chunk_ranges[0].start)
+        return 0;
+    return s_functions[word];
+}
+
+GXV_CC u32 gxv_call_indirect(CPUState* ctx, u32 lr, u32 target)
+{
+    const u32 function = function_at(target);
+    if (__builtin_expect(function != 0 && (char*)__builtin_frame_address(0) > dolrecomp_stack_floor, 1))
+        return gxv_table[function - 1u](ctx, lr);
+    ctx->lr = lr;
+    return dolrecomp_call_indirect(ctx, target & ~3u) ? ctx->pc : target;
+}
+
+static StaticRecompFastCode s_fast_code;
+#endif
 
 static void build_addr_pages(void)
 {
@@ -278,6 +334,27 @@ RECOMP_MODULE_EXPORT const StaticRecompModuleDesc* staticrecomp_get_module(void)
     return &s_desc;
 }
 
+#if MODULE_FAST_CODE
+RECOMP_MODULE_EXPORT const StaticRecompFastCode* staticrecomp_get_fast_code(void)
+{
+    _Static_assert(MODULE_CHUNK_RANGE_COUNT < 0xFFFFu, "function indices are 16 bits");
+    if (!s_functions)
+    {
+        s_functions = (u16*)calloc(((s_chunk_ranges[MODULE_CHUNK_RANGE_COUNT - 1u].start -
+                                     s_chunk_ranges[0].start) >> 2) + 1u, sizeof(u16));
+        for (u32 i = 0; s_functions && i < MODULE_CHUNK_RANGE_COUNT; ++i)
+            s_functions[(s_chunk_ranges[i].start - s_chunk_ranges[0].start) >> 2] = (u16)(i + 1u);
+    }
+    const StaticRecompFastCode code = {
+        STATICRECOMP_FAST_CODE_VERSION, MODULE_CHUNK_RANGE_COUNT, (const void**)gxv_table,
+        (const void* const*)gxv_fast, (const void* const*)gxv_checked,
+        (const void* const*)gxv_absent, &gxv_memory, &gxv_host,
+    };
+    s_fast_code = code;
+    return &s_fast_code;
+}
+#endif
+
 RECOMP_MODULE_EXPORT void staticrecomp_set_chunk_states(const u8* states, u32 count)
 {
     // Lookups stop first (no page tables), then the states change, then the tables are rebuilt.
@@ -286,6 +363,8 @@ RECOMP_MODULE_EXPORT void staticrecomp_set_chunk_states(const u8* states, u32 co
     s_chunk_state_count = 0;
     s_chunk_states = states;
     s_chunk_state_count = count;
+    dolrecomp_chunk_states =
+        states && count >= MODULE_CHUNK_RANGE_COUNT ? states : s_no_chunk_states;
     build_chunk_pages();
 }
 
