@@ -421,7 +421,10 @@ $commonFlags = @("--gamecube", "--cpu", $Cpu, "-j$Jobs")
 $codeFlags = @("--direct-calls", "--inline-cache-ops", "--function-chunks")
 # entries.py lets the compiler optimize across guest instructions.
 $prune = Join-Path $here "entries.py"
-$generator = "$(Get-ContentHash $DolRecomp) $Cpu $($codeFlags -join ' ') $(Get-ContentHash $prune)"
+# starts.py finds the functions that are only reached through pointers.
+$findStarts = Join-Path $here "starts.py"
+$generator = "$(Get-ContentHash $DolRecomp) $Cpu $($codeFlags -join ' ') $(Get-ContentHash $prune) " +
+  "$(Get-ContentHash $findStarts)"
 
 $codeImage = $Dol
 $layoutFlags = @()
@@ -438,8 +441,7 @@ $fresh = (Test-Stamp "$game\dolrecomp.stamp" $inputs) -and (Test-Path -LiteralPa
 
 if ($MovableRel.Count -ne 0) {
   $codeImage = $linked
-  $layoutFlags = @("--rel-layout", "$linked.rels", "--rel-relocs", "$linked.relocs",
-    "--function-starts", "$linked.funcs")
+  $layoutFlags = @("--rel-layout", "$linked.rels", "--rel-relocs", "$linked.relocs")
   if (-not $fresh -or -not (Test-Path -LiteralPath "$linked.rels")) {
     Write-Step "Linking $($MovableRel.Count) modules at canonical addresses"
     Reset-Folder "$game\link"
@@ -452,7 +454,11 @@ if (-not $fresh) {
   Write-Step "Recompiling $GameId to C ($Cpu)"
   if (Test-Path -LiteralPath "$game\dolrecomp.stamp") { Remove-Item -LiteralPath "$game\dolrecomp.stamp" }
   Reset-Folder "$game\dolrecomp"
+  $startsFile = "$game\dolrecomp\main.funcs"
+  if ($MovableRel.Count -ne 0) { Copy-Item -LiteralPath "$linked.funcs" -Destination $startsFile }
+  Invoke-Tool "starts.py" $python @($findStarts, $codeImage, $startsFile, "--add")
   Invoke-Tool "DolRecomp" $DolRecomp ($commonFlags + $codeFlags + $layoutFlags +
+    @("--function-starts", $startsFile) +
     @($codeImage, "$game\dolrecomp"))
   # module-template hashes the original code to verify each function at run time.
   Copy-Item -LiteralPath $codeImage -Destination "$generated\main.dol"
@@ -482,9 +488,11 @@ if ($Rel) {
     Reset-Folder "$game\dolrecomp-rel"
     $bssFlags = @()
     if ($RelBss) { $bssFlags = @("--rel-bss", $RelBss) }
+    $startsFile = "$game\dolrecomp-rel\rel.funcs"
+    Invoke-Tool "starts.py" $python @($findStarts, $Rel, $startsFile, "--base", $RelBase)
     # The module's calls into main.dol run directly too (--extern-chunks: main.dol's functions).
     Invoke-Tool "DolRecomp" $DolRecomp ($commonFlags + @("--rel-base", $RelBase) + $bssFlags +
-      $codeFlags + @("--extern-chunks", "$generated\generated.h", $Rel,
+      $codeFlags + @("--function-starts", $startsFile, "--extern-chunks", "$generated\generated.h", $Rel,
         "$game\dolrecomp-rel".Replace("\", "/")))
     # DolRecomp writes these next to the last slash of its output path, and it adds "\generated\"
     # itself on Windows: they end up in the game's folder.

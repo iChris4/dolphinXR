@@ -100,18 +100,21 @@ if [ ${#movable_rels[@]} -gt 0 ]; then
     python3 "$here/rel_link.py" "$dol" "$linked" ${symbol_args[@]+"${symbol_args[@]}"} "${movable_rels[@]}"
   fi
   image="$linked"
-  layout_args=(--rel-layout "$linked.rels" --rel-relocs "$linked.relocs" --function-starts "$linked.funcs")
+  layout_args=(--rel-layout "$linked.rels" --rel-relocs "$linked.relocs")
 fi
 
 if [ ! -f "$generated/generated.h" ]; then
   echo "== DolRecomp: $image"
   rm -rf "$out/dolrecomp"
   mkdir -p "$out/dolrecomp"
+  # The functions that are only reached through pointers are functions of their own (starts.py).
+  if [ ${#movable_rels[@]} -gt 0 ]; then cp "$linked.funcs" "$out/dolrecomp/main.funcs"; fi
+  python3 "$here/starts.py" "$image" "$out/dolrecomp/main.funcs" --add
   # --gamecube only skips DolRecomp's title database; --cpu picks GameCube or Wii code.
   # --direct-calls: calls between chunks run directly while the core has verified the target
   # chunk (patches/dolrecomp-wii-rel.patch), instead of a round trip through the core each time.
   "$dolrecomp" --gamecube --cpu "$cpu" "-j$jobs" --direct-calls --inline-cache-ops --function-chunks \
-    ${layout_args[@]+"${layout_args[@]}"} "$image" "$out/dolrecomp"
+    --function-starts "$out/dolrecomp/main.funcs" ${layout_args[@]+"${layout_args[@]}"} "$image" "$out/dolrecomp"
 fi
 # module-template hashes the original text sections to verify each chunk at runtime.
 cp "$image" "$generated/main.dol"
@@ -129,9 +132,11 @@ if [ -n "$rel" ]; then
     mkdir -p "$out/dolrecomp-rel"
     bss_args=()
     if [ -n "$rel_bss" ]; then bss_args=(--rel-bss "$rel_bss"); fi
+    python3 "$here/starts.py" "$rel" "$out/dolrecomp-rel/rel.funcs" --base "$rel_base"
     # The REL's calls into main.dol run directly too (--extern-chunks: main.dol's chunks).
     "$dolrecomp" --gamecube --cpu "$cpu" "-j$jobs" --rel-base "$rel_base" ${bss_args[@]+"${bss_args[@]}"} \
-      --direct-calls --inline-cache-ops --function-chunks --extern-chunks "$generated/generated.h" "$rel" "$out/dolrecomp-rel"
+      --direct-calls --inline-cache-ops --function-chunks --function-starts "$out/dolrecomp-rel/rel.funcs" \
+      --extern-chunks "$generated/generated.h" "$rel" "$out/dolrecomp-rel"
   fi
   rel_args=(-DREL_GENERATED_DIR="$rel_generated")
 fi
