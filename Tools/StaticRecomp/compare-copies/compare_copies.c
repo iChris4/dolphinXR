@@ -1,7 +1,7 @@
 // Compares the two copies of a recompiled module's functions (locals.py): the fast one must do what
 // the checked one does. Run by compare_copies.py.
 //
-//   compare_copies <module.dll> <sites file> <runs> <first> <last> [deep]
+//   compare_copies <module.dll or .so> <sites file> <runs> <first> <last> [deep]
 //
 // Each run starts both copies of a function on the same random registers and memory, and compares
 // what they leave: memory, the gather pipe, the hardware accesses, the calls with their arguments,
@@ -12,7 +12,17 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +31,9 @@
 #include "StaticRecompABI.h"
 #include "core/cpu.h"
 #include "core/cpu_host.h"
+#if defined(__aarch64__)
+#include "StaticRecompAccessArm64.h"
+#endif
 
 #define MAX_PAGES 600
 #define MAX_EVENTS 4000
@@ -31,7 +44,12 @@
 #define STACK 0x81700000u
 #define SLICE 60000
 
-typedef __attribute__((sysv_abi)) u32 (*Function)(CPUState*, u32);
+#if defined(__x86_64__)
+#define CONVENTION __attribute__((sysv_abi))
+#else
+#define CONVENTION
+#endif
+typedef CONVENTION u32 (*Function)(CPUState*, u32);
 
 // The registers that are compared at a point: only what the fast copy writes back there.
 typedef struct
@@ -78,6 +96,7 @@ enum
   EXCEPTION = 128,
   RANDOM_HARDWARE_ADDRESS = 256,
   CRASH = 512,
+  UNKNOWN_INSTRUCTION = 1024,
 };
 
 typedef struct
@@ -292,7 +311,7 @@ static bool HookSystemCall(CPUState* cpu, u32 cia)
 }
 
 // Stands for the function a call goes to.
-static __attribute__((sysv_abi)) u32 Stub(CPUState* cpu, u32 lr)
+static CONVENTION u32 Stub(CPUState* cpu, u32 lr)
 {
   Event* event = AddEvent(EVENT_CALL, lr);
   memcpy(event->gpr, &cpu->gpr[3], sizeof(event->gpr));
@@ -316,59 +335,241 @@ static __attribute__((sysv_abi)) u32 Stub(CPUState* cpu, u32 lr)
   return lr;
 }
 
+// --- The system ---
+
+#define STACK_SIZE (64u << 20)
+
+static void Serve(u64 host_address);
+
+#if defined(_WIN32)
+static _Noreturn void Stop(u32 why)
+{
+  s_invalid |= why;
+  ExitThread(0);
+}
+
 static LONG CALLBACK HandleFault(EXCEPTION_POINTERS* info)
 {
   const EXCEPTION_RECORD* const record = info->ExceptionRecord;
   if (record->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
-  {
-    s_invalid |= STACK_OVERFLOW;
-    ExitThread(0);
-  }
+    Stop(STACK_OVERFLOW);
   if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || !s_run)
     return EXCEPTION_CONTINUE_SEARCH;
-  const u64 offset = (u64)record->ExceptionInformation[1] - (u64)s_memory + GUARD;
-  if (offset >= 0x100000000ull + 2 * GUARD)
+  Serve((u64)record->ExceptionInformation[1]);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void HandleFaults(void)
+{
+  AddVectoredExceptionHandler(1, HandleFault);
+}
+
+static u8* Reserve(u64 size)
+{
+  return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+}
+
+static bool Commit(u8* page)
+{
+  return VirtualAlloc(page, PAGE, MEM_COMMIT, PAGE_READWRITE) != NULL;
+}
+
+static void Decommit(u8* page)
+{
+  VirtualFree(page, PAGE, MEM_DECOMMIT);
+}
+
+static DWORD WINAPI Thread(void* run)
+{
+  ((void (*)(void))run)();
+  return 0;
+}
+
+// A thread of its own: runaway recursion ends it, not the program.
+static void RunAlone(void (*run)(void))
+{
+  const HANDLE thread =
+      CreateThread(NULL, STACK_SIZE, Thread, (void*)run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+}
+
+static void* OpenLibrary(const char* path)
+{
+  return (void*)LoadLibraryA(path);
+}
+
+static void* FindSymbol(void* library, const char* name)
+{
+  return (void*)GetProcAddress((HMODULE)library, name);
+}
+
+static _Noreturn void Exit(int code)
+{
+  ExitProcess((UINT)code);
+}
+#else
+static sigjmp_buf s_stop;
+static const u8* s_stack_end;
+
+static _Noreturn void Stop(u32 why)
+{
+  s_invalid |= why;
+  siglongjmp(s_stop, 1);
+}
+
+#if defined(__aarch64__)
+static void ServeOnce(u64 host_address)
+{
+  for (u32 i = 0; i < s_run->num_pages; ++i)
   {
-    s_invalid |= CRASH;
-    ExitThread(0);
+    if (host_address - (u64)s_run->pages[i].host < PAGE)
+      return;
   }
+  Serve(host_address);
+}
+
+// Makes the access as the core does (StaticRecompCore_Fast.cpp), instead of the instruction.
+static bool Emulate(mcontext_t* context)
+{
+  Arm64Access access;
+  u64 regs[31];
+  u64 sp = context->sp;
+  memcpy(regs, context->regs, sizeof(regs));
+  if (!DecodeArm64Access(*(const u32*)context->pc, regs, sp, &access))
+    return false;
+  ServeOnce(access.address);
+  ServeOnce(access.address + access.size - 1);
+  struct fpsimd_context* vectors = (struct fpsimd_context*)context->__reserved;
+  while (vectors->head.magic != FPSIMD_MAGIC)
+    vectors = (struct fpsimd_context*)((u8*)vectors + vectors->head.size);
+  u64 value = 0;
+  if (access.write)
+  {
+    value = Arm64StoredValue(&access, regs, (const u64*)vectors->vregs);
+    memcpy((void*)access.address, &value, access.size);
+  }
+  else
+  {
+    memcpy(&value, (const void*)access.address, access.size);
+  }
+  FinishArm64Access(&access, value, regs, &sp, (u64*)vectors->vregs);
+  memcpy(context->regs, regs, sizeof(regs));
+  context->sp = sp;
+  context->pc += 4;
+  return true;
+}
+#endif
+
+static void HandleFault(int signal_number, siginfo_t* info, void* context)
+{
+  const u8* const address = info->si_addr;
+  if (!s_run)
+    _exit(3);
+  if (address >= s_stack_end - 0x10000 && address < s_stack_end + 0x10000)
+    Stop(STACK_OVERFLOW);
+#if defined(__aarch64__)
+  if (s_run == &s_runs[1] && (u64)address - (u64)s_memory < 0x100000000ull)
+  {
+    if (!Emulate(&((ucontext_t*)context)->uc_mcontext))
+      Stop(UNKNOWN_INSTRUCTION);
+    return;
+  }
+#endif
+  Serve((u64)address);
+}
+
+static void HandleFaults(void)
+{
+  // On a stack of its own, for when the other is full.
+  static u8 stack[0x10000];
+  const stack_t signal_stack = {.ss_sp = stack, .ss_size = sizeof(stack)};
+  sigaltstack(&signal_stack, NULL);
+  struct sigaction action = {0};
+  action.sa_sigaction = HandleFault;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGSEGV, &action, NULL);
+  sigaction(SIGBUS, &action, NULL);
+}
+
+static u8* Reserve(u64 size)
+{
+  void* const space =
+      mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  return space == MAP_FAILED ? NULL : space;
+}
+
+static bool Commit(u8* page)
+{
+  return mprotect(page, PAGE, PROT_READ | PROT_WRITE) == 0;
+}
+
+static void Decommit(u8* page)
+{
+  mmap(page, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+}
+
+static void RunAlone(void (*run)(void))
+{
+  if (sigsetjmp(s_stop, 1) == 0)
+    run();
+}
+
+static void* OpenLibrary(const char* path)
+{
+  return dlopen(path, RTLD_NOW);
+}
+
+static void* FindSymbol(void* library, const char* name)
+{
+  return dlsym(library, name);
+}
+
+static _Noreturn void Exit(int code)
+{
+  _exit(code);
+}
+#endif
+
+// An access to a page that is not there yet, or to none.
+static void Serve(u64 host_address)
+{
+  const u64 offset = host_address - (u64)s_memory + GUARD;
+  if (offset >= 0x100000000ull + 2 * GUARD)
+    Stop(CRASH);
   const s64 address = (s64)(offset - GUARD);
   if (address < 0 || address >= 0x100000000ll)
     s_invalid |= OUTSIDE_MEMORY;  // the guest's address space wraps around, this one does not
   else if ((address >> 28) == 0xC)
     s_invalid |= RANDOM_HARDWARE_ADDRESS;
   if (s_run->num_pages >= MAX_PAGES)
-  {
-    s_invalid |= TOO_MANY_PAGES;
-    ExitThread(0);
-  }
+    Stop(TOO_MANY_PAGES);
   u8* const host = s_memory + (address & ~(s64)(PAGE - 1));
-  if (!VirtualAlloc(host, PAGE, MEM_COMMIT, PAGE_READWRITE))
+  if (!Commit(host))
   {
     fprintf(stderr, "out of memory\n");
-    ExitProcess(1);
+    Exit(1);
   }
   PageCopy* const page = &s_run->pages[s_run->num_pages++];
   page->number = (u32)(address >> 12) & 0xFFFFFu;
   page->host = host;
   for (u32 i = 0; i < PAGE / 4; ++i)
     ((u32*)host)[i] = MemoryWord(page->number, i);
-  return EXCEPTION_CONTINUE_EXECUTION;
 }
 
 // --- One run ---
 
 static Function s_entry;
 
-// A thread of its own: runaway recursion ends it, not the program.
-static DWORD WINAPI RunThread(void* unused)
+static void RunEntry(void)
 {
   CPUState* const cpu = &s_run->cpu;
   s_module->on_state_loaded(cpu);
+#if defined(__x86_64__)
   // Dolphin's mode (Common/x64FPURoundMode.cpp): results too small become zero with FPSCR[NI].
   __builtin_ia32_ldmxcsr(0x1F80u | ((cpu->fpscr & 4u) != 0 ? 0x8000u : 0u));
+#endif
   s_run->pc = s_entry(cpu, RETURN_ADDRESS);
-  return 0;
 }
 
 static void RunCopy(bool fast, u32 function, const CPUState* start)
@@ -390,10 +591,7 @@ static void RunCopy(bool fast, u32 function, const CPUState* start)
       table[i] = Stub;
   }
   s_entry = (Function)(fast ? s_code->fast[function] : s_code->checked[function]);
-  const HANDLE thread =
-      CreateThread(NULL, 64 << 20, RunThread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-  WaitForSingleObject(thread, INFINITE);
-  CloseHandle(thread);
+  RunAlone(RunEntry);
   FlushPipe();
   if (s_run->cpu.downcount <= 0)
     s_invalid |= TIME_SLICE_OVER;
@@ -404,7 +602,7 @@ static void RunCopy(bool fast, u32 function, const CPUState* start)
   {
     PageCopy* const page = &s_run->pages[i];
     memcpy(page->data, page->host, PAGE);
-    VirtualFree(page->host, PAGE, MEM_DECOMMIT);
+    Decommit(page->host);
   }
   s_run = NULL;
 }
@@ -412,6 +610,7 @@ static void RunCopy(bool fast, u32 function, const CPUState* start)
 // --- The comparison (like the JITs, the fast copies do not keep the sign and payload of NaNs) ---
 
 static char s_difference[256];
+#define LL(value) ((unsigned long long)(value))
 #define DIFFERENT(...) (snprintf(s_difference, sizeof(s_difference), __VA_ARGS__), true)
 
 static bool IsNaN32(u32 bits)
@@ -504,11 +703,11 @@ static bool CompareCalls(u32 function)
       if ((mask.gpr >> (r + 3) & 1) && !Same32(x->gpr[r], y->gpr[r]))
         return DIFFERENT("call at %08X: r%u %08X, fast %08X", call, r + 3, x->gpr[r], y->gpr[r]);
       if ((mask.fpr >> (r + 1) & 1) && !Same64(x->fpr[r], y->fpr[r]))
-        return DIFFERENT("call at %08X: f%u %016llX, fast %016llX", call, r + 1, x->fpr[r],
-                         y->fpr[r]);
+        return DIFFERENT("call at %08X: f%u %016llX, fast %016llX", call, r + 1, LL(x->fpr[r]),
+                         LL(y->fpr[r]));
       if ((mask.ps1 >> (r + 1) & 1) && !Same64(x->ps1[r], y->ps1[r]))
-        return DIFFERENT("call at %08X: ps1 of f%u %016llX, fast %016llX", call, r + 1, x->ps1[r],
-                         y->ps1[r]);
+        return DIFFERENT("call at %08X: ps1 of f%u %016llX, fast %016llX", call, r + 1,
+                         LL(x->ps1[r]), LL(y->ps1[r]));
     }
   }
   return false;
@@ -599,14 +798,14 @@ static bool Compare(u32 function, const CPUState* start)
       memcpy(&x[1], &a->cpu.ps1[r], sizeof(u64));
       memcpy(&y[1], &b->cpu.ps1[r], sizeof(u64));
       if ((mask.fpr >> r & 1) && !Same64(x[0], y[0]))
-        return DIFFERENT("returns f%u %016llX, fast %016llX", r, x[0], y[0]);
+        return DIFFERENT("returns f%u %016llX, fast %016llX", r, LL(x[0]), LL(y[0]));
       if ((mask.ps1 >> r & 1) && !Same64(x[1], y[1]))
-        return DIFFERENT("returns ps1 of f%u %016llX, fast %016llX", r, x[1], y[1]);
+        return DIFFERENT("returns ps1 of f%u %016llX, fast %016llX", r, LL(x[1]), LL(y[1]));
     }
   }
   if (a->cpu.downcount != b->cpu.downcount)
-    return DIFFERENT("%lld cycles, fast %lld", start->downcount - a->cpu.downcount,
-                     start->downcount - b->cpu.downcount);
+    return DIFFERENT("%d cycles, fast %d", (int)(start->downcount - a->cpu.downcount),
+                     (int)(start->downcount - b->cpu.downcount));
   return false;
 }
 
@@ -697,33 +896,31 @@ static void RandomizeState(CPUState* cpu, u32 function, u32 run)
   cpu->downcount = SLICE;
 }
 
-int main(int argc, char** argv)
+static int CompareAll(int argc, char** argv)
 {
-  if (argc < 6)
-    return 2;
-  const HMODULE library = LoadLibraryA(argv[1]);
+  void* const library = OpenLibrary(argv[1]);
   if (!library)
-    return fprintf(stderr, "%s does not load (error %lu)\n", argv[1], GetLastError()), 1;
+    return fprintf(stderr, "%s does not load\n", argv[1]), 1;
   const StaticRecompGetFastCodeFn get_fast_code =
-      (StaticRecompGetFastCodeFn)GetProcAddress(library, STATICRECOMP_GET_FAST_CODE_SYMBOL);
+      (StaticRecompGetFastCodeFn)FindSymbol(library, STATICRECOMP_GET_FAST_CODE_SYMBOL);
   if (!get_fast_code)
     return fprintf(stderr, "this module has no fast copies\n"), 1;
-  s_module = ((StaticRecompGetModuleFn)GetProcAddress(library, STATICRECOMP_GET_MODULE_SYMBOL))();
+  s_module = ((StaticRecompGetModuleFn)FindSymbol(library, STATICRECOMP_GET_MODULE_SYMBOL))();
   s_code = get_fast_code();
   s_count = s_code->num_chunks;
   if (!ReadSites(argv[2]))
     return fprintf(stderr, "%s is not this module's\n", argv[2]), 1;
   u8* const states = malloc(s_count);
   memset(states, STATICRECOMP_CHUNK_VERIFIED, s_count);
-  ((StaticRecompSetChunkStatesFn)GetProcAddress(library, STATICRECOMP_SET_CHUNK_STATES_SYMBOL))(
+  ((StaticRecompSetChunkStatesFn)FindSymbol(library, STATICRECOMP_SET_CHUNK_STATES_SYMBOL))(
       states, s_count);
 
-  u8* const space = VirtualAlloc(NULL, 0x100000000ull + 2 * GUARD, MEM_RESERVE, PAGE_READWRITE);
+  u8* const space = Reserve(0x100000000ull + 2 * GUARD);
   if (!space)
     return fprintf(stderr, "no address space\n"), 1;
   s_memory = space + GUARD;
   *s_code->memory = s_memory;
-  AddVectoredExceptionHandler(1, HandleFault);
+  HandleFaults();
   for (u32 i = 0; i < 2; ++i)
   {
     s_runs[i].events = malloc(MAX_EVENTS * sizeof(Event));
@@ -784,6 +981,43 @@ int main(int argc, char** argv)
     }
   }
   printf("tested %u compared %u\n", tested, compared);
+  return 0;
+}
+
+#if !defined(_WIN32)
+static int s_argc;
+static char** s_argv;
+
+static void* Main(void* stack)
+{
+  s_stack_end = stack;
+  const int code = CompareAll(s_argc, s_argv);
   fflush(stdout);
-  ExitProcess(0);
+  Exit(code);
+}
+#endif
+
+int main(int argc, char** argv)
+{
+  if (argc < 6)
+    return 2;
+#if defined(_WIN32)
+  const int code = CompareAll(argc, argv);
+  fflush(stdout);
+  Exit(code);
+#else
+  s_argc = argc;
+  s_argv = argv;
+  void* const stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  mprotect(stack, 0x10000, PROT_NONE);
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setstack(&attributes, (u8*)stack + 0x10000, STACK_SIZE - 0x10000);
+  pthread_t thread;
+  if (stack == MAP_FAILED || pthread_create(&thread, &attributes, Main, stack) != 0)
+    return 1;
+  pthread_join(thread, NULL);
+  return 1;
+#endif
 }

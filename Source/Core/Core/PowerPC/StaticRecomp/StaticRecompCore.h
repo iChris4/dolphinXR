@@ -6,9 +6,9 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
-#include <utility>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -63,6 +63,7 @@ public:
   void ClearCache() override;
   void Jit(u32 em_address) override {}
   bool HandleFault(uintptr_t access_address, SContext* ctx) override;
+  void ServeFault(u64* vectors);
 
   JitBaseBlockCache* GetBlockCache() override { return &m_block_cache; }
   void EraseSingleBlock(const JitBlock& block) override {}
@@ -169,6 +170,7 @@ private:
   static bool HookSystemCall(CPUState* cpu, u32 cia);
   void UpdateFastEntry(u32 index);
   void UpdateFastEntries();
+  void CountFault(u32 index, u32 address);
   void SetChunkState(u32 index, u8 state)
   {
     m_chunk_state[index] = state;

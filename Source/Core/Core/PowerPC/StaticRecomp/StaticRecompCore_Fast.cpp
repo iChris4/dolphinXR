@@ -20,13 +20,83 @@
 #include "Core/MachineContext.h"
 #include "Core/MemTools.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/PowerPC/StaticRecomp/StaticRecompAccessArm64.h"
 #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
 #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
 #include "Core/System.h"
 
+#if defined(_M_X86_64) && !defined(_M_GENERIC)
+#define FAST_CODE_X86_64
+#elif defined(_M_ARM_64) && defined(__linux__) && !defined(_M_GENERIC)
+#define FAST_CODE_ARM_64
+#endif
+
+#if defined(FAST_CODE_ARM_64)
+// On arm64 the faults come as signals, in whose handler Dolphin's hardware code must not run: it
+// takes locks, starts threads, and may fault itself. So the handler only decodes the access and
+// sends the thread to StaticRecompFaultEntry, which makes the access and faults again at
+// StaticRecompFaultExit. There the handler puts every register back, and the game's code goes on.
+// The vector registers are kept here, as they are not where every system lets a handler write them.
+extern "C" {
+void StaticRecompFaultEntry();
+extern const u8 StaticRecompFaultExit[];
+__attribute__((visibility("hidden"), used)) void StaticRecompServeFault(void* core, u64* vectors);
+}
+__asm__(R"(
+  .text
+  .p2align 4
+  .globl StaticRecompFaultEntry
+  .hidden StaticRecompFaultEntry
+  .type StaticRecompFaultEntry, %function
+StaticRecompFaultEntry:
+  sub sp, sp, #512
+  stp q0, q1, [sp]
+  stp q2, q3, [sp, #32]
+  stp q4, q5, [sp, #64]
+  stp q6, q7, [sp, #96]
+  stp q8, q9, [sp, #128]
+  stp q10, q11, [sp, #160]
+  stp q12, q13, [sp, #192]
+  stp q14, q15, [sp, #224]
+  stp q16, q17, [sp, #256]
+  stp q18, q19, [sp, #288]
+  stp q20, q21, [sp, #320]
+  stp q22, q23, [sp, #352]
+  stp q24, q25, [sp, #384]
+  stp q26, q27, [sp, #416]
+  stp q28, q29, [sp, #448]
+  stp q30, q31, [sp, #480]
+  mov x1, sp
+  bl StaticRecompServeFault
+  ldp q0, q1, [sp]
+  ldp q2, q3, [sp, #32]
+  ldp q4, q5, [sp, #64]
+  ldp q6, q7, [sp, #96]
+  ldp q8, q9, [sp, #128]
+  ldp q10, q11, [sp, #160]
+  ldp q12, q13, [sp, #192]
+  ldp q14, q15, [sp, #224]
+  ldp q16, q17, [sp, #256]
+  ldp q18, q19, [sp, #288]
+  ldp q20, q21, [sp, #320]
+  ldp q22, q23, [sp, #352]
+  ldp q24, q25, [sp, #384]
+  ldp q26, q27, [sp, #416]
+  ldp q28, q29, [sp, #448]
+  ldp q30, q31, [sp, #480]
+  mov x0, xzr
+  .globl StaticRecompFaultExit
+  .hidden StaticRecompFaultExit
+StaticRecompFaultExit:
+  str wzr, [x0]
+  brk #0
+  .size StaticRecompFaultEntry, . - StaticRecompFaultEntry
+)");
+#endif
+
 namespace
 {
-#if defined(_M_X86_64) && !defined(_M_GENERIC)
+#if defined(FAST_CODE_X86_64)
 constexpr bool CAN_HANDLE_FAULTS = true;
 
 struct Access
@@ -127,10 +197,33 @@ u64* Register(SContext* ctx, u8 reg)
     return reinterpret_cast<u64*>(&ctx->CTX_R15);
   }
 }
+#elif defined(FAST_CODE_ARM_64)
+constexpr bool CAN_HANDLE_FAULTS = true;
+
+// The access being made for a fast copy, and the registers to put back after it. (There is one CPU
+// thread, and no guest code runs during the access.)
+struct FaultInFlight
+{
+  u32 function = 0;
+  u32 address = 0;
+  Arm64Access access{};
+  std::array<u64, 31> regs{};
+  u64 sp = 0;
+  u64 pc = 0;
+  u64 pstate = 0;
+};
+FaultInFlight s_fault;
 #else
 constexpr bool CAN_HANDLE_FAULTS = false;
 #endif
 }  // namespace
+
+#if defined(FAST_CODE_ARM_64)
+void StaticRecompServeFault(void* core, u64* vectors)
+{
+  static_cast<StaticRecompCore*>(core)->ServeFault(vectors);
+}
+#endif
 
 void StaticRecompCore::InitFastCode()
 {
@@ -329,30 +422,40 @@ void StaticRecompCore::UpdateFastEntries()
 // function goes on after it.
 bool StaticRecompCore::HandleFault(uintptr_t access_address, SContext* ctx)
 {
-#if defined(_M_X86_64) && !defined(_M_GENERIC)
+#if defined(FAST_CODE_X86_64) || defined(FAST_CODE_ARM_64)
   if (!m_fast_copies || !Core::IsCPUThread())
     return false;
+#if defined(FAST_CODE_X86_64)
+  const uintptr_t pc = static_cast<uintptr_t>(ctx->CTX_RIP);
+#else
+  const uintptr_t pc = static_cast<uintptr_t>(ctx->CTX_PC);
+  if (pc == reinterpret_cast<uintptr_t>(StaticRecompFaultExit))
+  {
+    for (size_t i = 0; i < s_fault.regs.size(); ++i)
+      ctx->CTX_REG(i) = s_fault.regs[i];
+    ctx->CTX_SP = s_fault.sp;
+    ctx->CTX_PC = s_fault.pc;
+    ctx->pstate = s_fault.pstate;
+    return true;
+  }
+#endif
   constexpr uintptr_t GUARD = 0x80000000u;
   const uintptr_t base = reinterpret_cast<uintptr_t>(*m_fast_code->memory);
   if (access_address < base - GUARD || access_address >= base + 0x100000000ull + GUARD)
     return false;
-  const uintptr_t pc = static_cast<uintptr_t>(ctx->CTX_RIP);
   const auto after = std::upper_bound(m_fast_by_host.begin(), m_fast_by_host.end(),
                                       std::pair<uintptr_t, u32>{pc, ~0u});
   constexpr uintptr_t MAX_FUNCTION_SIZE = 0x100000;
   if (after == m_fast_by_host.begin() || pc - std::prev(after)->first > MAX_FUNCTION_SIZE)
     return false;
-  const u8* const code = reinterpret_cast<const u8*>(pc);
-  const std::optional<Access> access = DecodeAccess(code);
+  const u32 index = std::prev(after)->second;
+
+#if defined(FAST_CODE_X86_64)
+  const std::optional<Access> access = DecodeAccess(reinterpret_cast<const u8*>(pc));
   if (!access)
     return false;
-
-  const u32 index = std::prev(after)->second;
-  ++m_fast_fault_count;
-  if (m_fast_faults[index] < MAX_FAST_FAULTS && ++m_fast_faults[index] == MAX_FAST_FAULTS)
-    UpdateFastEntry(index);
-
   const u32 address = static_cast<u32>(access_address - base);
+  CountFault(index, address);
   u64* const reg = Register(ctx, access->reg);
   if (access->write)
   {
@@ -369,8 +472,61 @@ bool StaticRecompCore::HandleFault(uintptr_t access_address, SContext* ctx)
       *reg = value;
   }
   ctx->CTX_RIP += access->length;
+#else
+  for (size_t i = 0; i < s_fault.regs.size(); ++i)
+    s_fault.regs[i] = ctx->CTX_REG(i);
+  s_fault.sp = ctx->CTX_SP;
+  s_fault.pc = pc + sizeof(u32);
+  s_fault.pstate = ctx->pstate;
+  if (!DecodeArm64Access(*reinterpret_cast<const u32*>(pc), s_fault.regs.data(), s_fault.sp,
+                         &s_fault.access))
+  {
+    return false;
+  }
+  s_fault.function = index;
+  s_fault.address = static_cast<u32>(s_fault.access.address - base);
+  ctx->CTX_REG(0) = reinterpret_cast<uintptr_t>(this);
+  ctx->CTX_SP = s_fault.sp & ~u64{15};
+  ctx->CTX_PC = reinterpret_cast<uintptr_t>(&StaticRecompFaultEntry);
+#endif
   return true;
 #else
   return false;
+#endif
+}
+
+void StaticRecompCore::CountFault(u32 index, u32 address)
+{
+  ++m_fast_fault_count;
+  if (m_fast_faults[index] < MAX_FAST_FAULTS && ++m_fast_faults[index] == MAX_FAST_FAULTS)
+  {
+    UpdateFastEntry(index);
+    INFO_LOG_FMT(POWERPC,
+                 "StaticRecomp: the checked copy of {:08X} from now on, it accesses {:08X}",
+                 m_module->chunk_ranges[index].start, address);
+  }
+}
+
+// The second half of HandleFault on arm64, out of the signal handler. `vectors`: q0 to q31.
+void StaticRecompCore::ServeFault(u64* vectors)
+{
+#if defined(FAST_CODE_ARM_64)
+  CountFault(s_fault.function, s_fault.address);
+  const Arm64Access& access = s_fault.access;
+  // The code swaps the bytes itself.
+  const auto swap = [&access](u64 value) {
+    return Common::swap64(value) >> (64 - 8 * access.size);
+  };
+  u64 loaded = 0;
+  if (access.write)
+  {
+    const u64 value = Arm64StoredValue(&access, s_fault.regs.data(), vectors);
+    HookExternalWrite(&m_guest, s_fault.address, swap(value), access.size);
+  }
+  else
+  {
+    loaded = swap(HookExternalRead(&m_guest, s_fault.address, access.size));
+  }
+  FinishArm64Access(&access, loaded, s_fault.regs.data(), &s_fault.sp, vectors);
 #endif
 }

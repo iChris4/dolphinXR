@@ -7,9 +7,9 @@ may not generate code, a module is what makes a game run at full speed.
 
 There are two styles of module code, and how fast a module is depends on the style:
 
-- **fast** (PC, games without movable `.rel` files): about as fast as the JIT. The guest's registers
-  live in the processor's, and guest memory is accessed directly, as the JIT does.
-- **plain** (everything else for now: Quest, Vision Pro, games with movable `.rel` files, games whose
+- **fast** (PC and Quest, games without movable `.rel` files): about as fast as the JIT. The guest's
+  registers live in the processor's, and guest memory is accessed directly, as the JIT does.
+- **plain** (everything else for now: Vision Pro, games with movable `.rel` files, games whose
   Dolphin settings maintain FPRF such as F-Zero GX and Super Monkey Ball): about a third of the JIT's
   speed. Where a JIT is allowed, use the JIT.
 
@@ -28,7 +28,13 @@ speed:
 The empty cells are games with movable `.rel` files. Videos (THP) take a fast module twice the JIT's
 time: their decoder stores quantized paired singles, which still go through a helper.
 
-On a Quest 3 in VR, Super Mario Sunshine runs at 37 FPS on its plain module and 57 on the JIT.
+On a Quest 3 in VR, in millions of processor cycles per field, at the games' own speed limit (3 to 6
+alternated runs of the fast module and of the JIT):
+
+| Game | Fast module | Plain module | JIT |
+| --- | --- | --- | --- |
+| Mario Kart Wii (race, 12 karts) | 21, 60 FPS | 55, 37 FPS | 21, 60 FPS |
+| Super Mario Sunshine | 21, 60 FPS | 37 FPS | 23, 60 FPS |
 
 A module is built per game and per platform, from **your own disc**. It contains the game's code:
 do not share it. Savestates, saves, cheats and VR patches work as on the JIT.
@@ -146,6 +152,7 @@ These lockstep reports are not errors of the module:
 - `locals.py`: rewrites the generated C into the fast and exact styles.
   `compare-copies/compare_copies.py` runs both copies of each function on random registers and memory
   and compares what they do: run it after a change to `locals.py` or to GXRuntime's `cpu_direct.h`.
+  A module of the Quest is compared on the headset, over adb.
 - `module-template/`: the CMake project that compiles a module.
 - `Externals/GXRuntime`: the guest CPU's state and helpers, part of each module.
 - `Source/Core/Core/PowerPC/StaticRecomp`: the CPU core that loads and runs them. A change to

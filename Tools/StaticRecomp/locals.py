@@ -1684,6 +1684,7 @@ class Fast(Writer):
                 return f"gxm_{op}({where}" + (f", {value})" if value is not None else ")")
         value = "v" if pre.startswith("const") else f"r{d}"
         fd, pd = s >> (F + d) & 1, s >> (P + d) & 1
+        plain = hw is False
         if kind in ("r8", "r16", "r16s", "r32"):
             code = f"r{d} = {at(kind)};"
         elif kind == "r32b":
@@ -1697,13 +1698,15 @@ class Fast(Writer):
         elif kind == "w16b":
             code = at("w16", f"bswap32({value}) >> 16") + ";"
         elif kind == "lfs":
-            code = f"x{d} = y{d} = f32_value({at('r32')}); f{d} = p{d} = (f64)x{d};"
+            single = at("rf32") if plain else f"f32_value({at('r32')})"
+            code = f"x{d} = y{d} = {single}; f{d} = p{d} = (f64)x{d};"
         elif kind == "lfd":
-            code = f"f{d} = f64_value({at('r64')});"
+            code = f"f{d} = {at('rf64')};" if plain else f"f{d} = f64_value({at('r64')});"
         elif kind == "stfs":
-            code = at("w32", f"gxfp_f32_bits(x{d})" if fd else f"gxv_to_f32(f{d})") + ";"
+            code = (at("wf32", f"x{d}") if fd and plain else
+                    at("w32", f"gxfp_f32_bits(x{d})" if fd else f"gxv_to_f32(f{d})")) + ";"
         elif kind == "stfd":
-            code = at("w64", f"f64_bits(f{d})") + ";"
+            code = (at("wf64", f"f{d}") if plain else at("w64", f"f64_bits(f{d})")) + ";"
         elif kind == "stfiw":
             code = at("w32", f"(u32)f64_bits(f{d})") + ";"
         elif kind == "lmw":
@@ -1718,13 +1721,18 @@ class Fast(Writer):
                 " ".join(f"gxm_w64(m + {8 * i}, 0u);" for i in range(4))
         elif kind == "psq_l":
             if one:
-                code = f"x{d} = f32_value({at('r32')}); y{d} = 1.0f; f{d} = (f64)x{d}; p{d} = 1.0;"
+                single = at("rf32") if plain else f"f32_value({at('r32')})"
+                code = f"x{d} = {single}; y{d} = 1.0f; f{d} = (f64)x{d}; p{d} = 1.0;"
+            elif plain:
+                code = (f"const GXVPair v = {at('rps')}; x{d} = v.first; y{d} = v.second; "
+                        f"f{d} = (f64)x{d}; p{d} = (f64)y{d};")
             else:
                 code = (f"const u64 v = {at('r64')}; x{d} = f32_value((u32)(v >> 32)); y{d} = f32_value((u32)v); "
                         f"f{d} = (f64)x{d}; p{d} = (f64)y{d};")
         elif kind == "psq_st":
             x, y = f"x{d}" if fd else f"(f32)f{d}", f"y{d}" if pd else f"(f32)p{d}"
-            code = (at("w32", f"gxm_flushed({x})") if one else at("w64", f"gxm_flushed2({x}, {y})")) + ";"
+            code = (at("w32", f"gxm_flushed({x})") if one else at("wps", f"{x}, {y}") if plain else
+                    at("w64", f"gxm_flushed2({x}, {y})")) + ";"
         return "{ " + pre + code + post + " }"
 
     def paired(self, w, a, s, hw):
@@ -1773,11 +1781,13 @@ class Fast(Writer):
         def mul(m, n):
             return f"{small(m)} * {small(n)}" if known(m, n) else f"(f32)({m} * {factor(n)})"
 
+        def term(k, subtract):
+            return (f"-gxm_sum({k})" if k[0] in "fp" else f"-gxm_sumf({k})") if subtract else k
+
         def fused(m, n, k, subtract, negative):
-            sign = "-" if subtract else ""
-            r = f"__builtin_fmaf({small(m)}, {small(n)}, {sign}{small(k)})" if known(m, n, k) else \
-                f"(f32)gxm_madds({m}, {factor(n)}, {sign}{k})"
-            return f"-{r}" if negative else r
+            r = f"__builtin_fmaf({small(m)}, {small(n)}, {term(small(k), subtract)})" if known(m, n, k) else \
+                f"(f32)gxm_madds({m}, {factor(n)}, {term(k, subtract)})"
+            return f"gxm_minusf({r})" if negative else r
 
         def rounded(n):
             return small(n) if known(n) else f"(f32){n}"
@@ -1792,7 +1802,7 @@ class Fast(Writer):
         if op == 4:
             if x10 in (0, 32, 64, 96):
                 return self.compare(w, pa if x10 & 64 else fa, pb if x10 & 64 else fb, known, small)
-            unary = {40: ("gxv_neg", "-"), 72: ("", ""), 136: ("gxv_nabs", "-__builtin_fabsf"),
+            unary = {40: ("gxm_minus", "gxm_minusf"), 72: ("", ""), 136: ("gxv_nabs", "-__builtin_fabsf"),
                      264: ("gxv_abs", "__builtin_fabsf")}
             if x10 in unary:
                 m, n = unary[x10]
@@ -1835,7 +1845,7 @@ class Fast(Writer):
         if x10 in (0, 32):
             return self.compare(w, fa, fb, known, small)
         if x10 in (40, 72, 136, 264):
-            m, n = {40: ("gxv_neg", "-"), 72: ("", ""), 136: ("gxv_nabs", "-__builtin_fabsf"),
+            m, n = {40: ("gxm_minus", "gxm_minusf"), 72: ("", ""), 136: ("gxv_nabs", "-__builtin_fabsf"),
                     264: ("gxv_abs", "__builtin_fabsf")}[x10]
             return f"f{d} = {m}({fb});" + (f" x{d} = {n}({small(fb)});" if known(fb) else "")
         if x10 == 12:
@@ -1848,7 +1858,8 @@ class Fast(Writer):
             return f"f{d} = {fa} * {fc};"
         if x5 in MADDS:
             subtract, negative = MADDS[x5]
-            return f"f{d} = {'-' if negative else ''}__builtin_fma({fa}, {fc}, {'-' if subtract else ''}{fb});"
+            r = f"__builtin_fma({fa}, {fc}, {term(fb, subtract)})"
+            return f"f{d} = gxm_minus({r});" if negative else f"f{d} = {r};"
         if x5 == 23:
             code = f"const bool k = {fa} >= -0.0; f{d} = k ? {fc} : {fb};"
             if known(fb, fc):

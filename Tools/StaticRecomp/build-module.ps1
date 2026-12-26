@@ -36,8 +36,8 @@ Dolphin's user folder, for -Install on this PC.
 Where the tools and the builds go (about 1 GB per game). Default: %LOCALAPPDATA%\DolphinXR\StaticRecomp.
 .PARAMETER CodeStyle
 fast: each function also gets a copy that keeps the guest's registers in the processor's, and that
-Dolphin's fastmem serves (locals.py). Default for Windows, not possible yet with movable .rel files or
-for games whose Dolphin settings maintain FPRF.
+Dolphin's fastmem serves (locals.py). The default, not possible yet with movable .rel files or for
+games whose Dolphin settings maintain FPRF.
 plain: DolRecomp's code, the default otherwise.
 exact: fast's code without its shortcuts, for STATICRECOMP_LOCKSTEP.
 .PARAMETER Clean
@@ -533,9 +533,8 @@ $plainOnly = ""
 if ($MovableRel.Count -ne 0) { $plainOnly = "movable .rel files" }
 if ($fprf -eq "ON") { $plainOnly = "games whose settings maintain FPRF" }
 if (-not $CodeStyle) {
-  # On the Quest, the core cannot serve the faults of the fast copies yet.
-  $CodeStyle = "plain"
-  if ($Platform -eq "windows" -and -not $plainOnly) { $CodeStyle = "fast" }
+  $CodeStyle = "fast"
+  if ($plainOnly) { $CodeStyle = "plain" }
 } elseif ($CodeStyle -ne "plain" -and $plainOnly) {
   Stop-Build "-CodeStyle $CodeStyle does not work with $plainOnly yet."
 }

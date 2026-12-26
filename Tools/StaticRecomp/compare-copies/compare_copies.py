@@ -3,7 +3,8 @@
 
 Usage: compare_copies.py MODULE.dll GENERATED_DIR [GENERATED_DIR ...] [--runs N] [--deep]
 
-Run it after a change to locals.py or to GXRuntime's cpu_direct.h and cpu_values.h (Windows). The
+Run it on Windows after a change to locals.py or to GXRuntime's cpu_direct.h and cpu_values.h. A
+module of the Quest (MODULE.so) is compared on the headset, over adb, without the app. The
 generated directories are the ones the module was built from (<WorkDir>/games/<GAMEID>/fast/main, and
 fast/rel). Both copies run on the same random registers and memory (compare_copies.c says how). A
 function that differs in most runs is wrong; one run of many may be a random pointer that points
@@ -19,6 +20,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+DEVICE = "/data/local/tmp/compare_copies"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 KINDS = ("gpr", "fpr", "ps1")
@@ -76,30 +78,55 @@ def find_clang():
     sys.exit("compare_copies.py: clang is missing (build-module.ps1 says how to install it)")
 
 
+def find_android():
+    """adb, and the NDK's clang."""
+    android = Path(os.environ.get("LOCALAPPDATA", "")) / "Android"
+    adb = shutil.which("adb") or next((str(p) for p in android.glob("Sdk/platform-tools/adb.exe")), None)
+    ndks = [Path(p) for p in (os.environ.get("ANDROID_NDK_HOME"),) if p] + \
+        sorted(android.glob("android-ndk-*"), reverse=True) + sorted(android.glob("Sdk/ndk/*"), reverse=True)
+    clang = next((str(c) for n in ndks for c in n.glob("toolchains/llvm/prebuilt/*/bin/clang.exe")), None)
+    if not adb or not clang:
+        sys.exit("compare_copies.py: adb or the Android NDK is missing")
+    return adb, clang
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("module", type=Path)
     parser.add_argument("generated", type=Path, nargs="+")
     parser.add_argument("--runs", type=int, default=24)
     parser.add_argument("--deep", action="store_true")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) * 3 // 4))
+    parser.add_argument("--jobs", type=int)
     args = parser.parse_args()
+    quest = args.module.suffix == ".so"
+    args.jobs = args.jobs or (5 if quest else max(1, (os.cpu_count() or 2) * 3 // 4))
     with tempfile.TemporaryDirectory() as folder:
         program, sites = os.path.join(folder, "compare_copies.exe"), os.path.join(folder, "sites.txt")
-        subprocess.run([find_clang(), "-O2", "-march=x86-64-v3", "-D_CRT_SECURE_NO_WARNINGS",
-                        "-I", str(ROOT / "Externals/GXRuntime/include"),
+        adb, clang = find_android() if quest else ("", find_clang())
+        target = ["--target=aarch64-linux-android29"] if quest else ["-march=x86-64-v3", "-D_CRT_SECURE_NO_WARNINGS"]
+        subprocess.run([clang, "-O2"] + target +
+                       ["-I", str(ROOT / "Externals/GXRuntime/include"),
                         "-I", str(ROOT / "Source/Core/Core/PowerPC/StaticRecomp"),
                         str(HERE / "compare_copies.c"), "-o", program], check=True)
         count = read_sites(args.generated, sites)
+        command = [program, str(args.module.resolve()), sites]
+        if quest:
+            subprocess.run([adb, "shell", f"rm -rf {DEVICE}; mkdir -p {DEVICE}"], check=True)
+            for path, name in zip(command, ("compare_copies", "module.so", "sites.txt")):
+                subprocess.run([adb, "push", path, f"{DEVICE}/{name}"], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([adb, "shell", f"chmod 755 {DEVICE}/compare_copies"], check=True)
+            command = [adb, "shell"] + [f"{DEVICE}/{name}" for name in ("compare_copies", "module.so", "sites.txt")]
 
         def run(part):
             bounds = [str(count * part // parts), str(count * (part + 1) // parts - 1)]
-            return subprocess.run([program, str(args.module.resolve()), sites, str(args.runs)] + bounds +
-                                  (["deep"] if args.deep else []), capture_output=True, text=True)
+            return subprocess.run(command + [str(args.runs)] + bounds + (["deep"] if args.deep else []),
+                                  capture_output=True, text=True)
 
         parts = args.jobs * 4
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(run, range(parts)))
+        if quest:
+            subprocess.run([adb, "shell", f"rm -rf {DEVICE}"], check=True)
     rows, tested, compared, failed = [], 0, 0, 0
     for r in results:
         end = re.search(r"^tested (\d+) compared (\d+)$", r.stdout, re.M)
